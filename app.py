@@ -104,7 +104,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if not (extra and "Cache-Control" in extra):
+            self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -152,7 +153,13 @@ class Handler(BaseHTTPRequestHandler):
             ok, err = open_with_wps(full)
             return self._json({"ok": ok, "error": err}, 200 if ok else 500)
         if route == "/api/data":
-            return self._json(refs.merge_into_scan(data.merge_into_scan(scanner.scan_library())))
+            """审计 C1 修复：userdata 缓存对象被并入 scan 后，json 序列化期间可能被
+            并发写线程（/api/pool 等）变更 → RuntimeError。在 refs→data 锁序内
+            （与 _pool_seed 嵌套方向一致）完成 dumps，杜绝竞态。"""
+            scan = refs.merge_into_scan(data.merge_into_scan(scanner.scan_library()))
+            with refs._lock, data._lock:
+                body = json.dumps(scan, ensure_ascii=False)
+            return self._send(200, body, "application/json; charset=utf-8")
         if route == "/api/refs":
             """结构化题录（2026-10-24 P1）：全量记录 + 完整度统计 + 补全进度。
             库为空时先跑一次离线构建（引用行解析+池反哺，<1s）。"""
@@ -273,7 +280,19 @@ class Handler(BaseHTTPRequestHandler):
             full = os.path.realpath(os.path.join(STATIC_DIR, route[len("/static/"):]))
             if not full.startswith(os.path.realpath(STATIC_DIR) + os.sep) or not os.path.isfile(full):
                 return self._send(404, "not found", "text/plain")
-            return self._file(full)
+            # 审计 O1：静态资源 ETag 协商缓存——内容未变时 304，刷新省 ~2.3MB
+            try:
+                st = os.stat(full)
+                etag = '"%x-%x"' % (st.st_mtime_ns, st.st_size)
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.end_headers()
+                    return None
+                return self._file(full, extra={"ETag": etag,
+                                               "Cache-Control": "must-revalidate"})
+            except OSError:
+                return self._send(404, "读取失败", "text/plain")
         if route.startswith("/file/"):
             full = self._safe_any_path(urllib.parse.unquote(route[len("/file/"):]))
             if not full or not os.path.isfile(full):
@@ -467,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
         has_filter = (topics_f or minstars or status_f or tag_f or queue_f or verified_f)
         if files_f:
             has_filter = True   # 显式文件清单优先于其它筛选（单篇引用复制用）
-        scan = data.merge_into_scan(scanner.scan_library())
+        scan = refs.merge_into_scan(data.merge_into_scan(scanner.scan_library()))   # 审计 B1：verified 筛选依赖 p.ref
         doc = refs.snapshot()["files"]
         items, skipped, seen = [], 0, set()
         for t in scan["topics"]:
@@ -577,7 +596,7 @@ class Handler(BaseHTTPRequestHandler):
         fp, safe, nbytes = export.write_text(name, text)
         return {"file": safe, "bytes": nbytes}
 
-    def _file(self, full, download=None):
+    def _file(self, full, download=None, extra=None):
         ext = os.path.splitext(full)[1].lower()
         ctype = scanner.MIMES.get(ext, "application/octet-stream")
         try:
@@ -585,9 +604,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = f.read()
         except OSError:
             return self._send(404, "读取失败", "text/plain")
-        extra = {}
         if download:
             fn = os.path.basename(full)
+            extra = dict(extra or {})
             extra["Content-Disposition"] = f"{download}; filename*=UTF-8''{urllib.parse.quote(fn)}"
         self._send(200, body, ctype, extra)
 

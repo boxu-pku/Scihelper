@@ -332,15 +332,29 @@ def _pool_seed(doc):
     import data
     added = 0
     with _lock:
-        for fn in [k for k in doc["files"] if "/" in k or "\\" in k]:
-            base = os.path.basename(fn)
-            orphan = doc["files"].pop(fn)
+        for k in list(doc["files"]):
+            if "/" not in k and "\\" not in k:
+                continue
+            base = os.path.basename(k)
+            orphan = doc["files"].pop(k)
             # 未核对的池孤儿直接删（下方从池重新播种，顺带修正 DOI 大小写/作者解析）；
             # 已核对或手填/联网的记录改名保留
             if (orphan.get("verified") or orphan.get("source") in ("manual", "crossref")) \
                     and base not in doc["files"]:
                 orphan["updated"] = _now()
                 doc["files"][base] = orphan
+        # 池 file 路径形式归一为 basename（审计 B3：改名/核销的精确匹配不再漏）
+        with data._lock:
+            u = data.load()
+            fixed = False
+            for e in u.get("pool", []):
+                ef = str(e.get("file") or "")
+                if ("/" in ef or "\\" in ef):
+                    base = os.path.basename(ef.replace("\\", "/"))
+                    e["file"] = base
+                    fixed = True
+            if fixed:
+                data._save_locked(u)
         for e in data.load().get("pool", []):
             fn = os.path.basename(str(e.get("file") or "").replace("\\", "/"))
             if not fn or e.get("status") != "downloaded" or fn in doc["files"]:
@@ -804,15 +818,31 @@ def rename_paper(old_fn, new_name):
         os.replace(old_note, _confine(new_note, data.NOTES_DIR))
         moved["note"] = True
 
-    # 池 file 字段
+    # 池 file 字段（含路径形式条目按 basename 匹配——审计 B3）
     with data._lock:
         u = data.load()
-        changed = False
+        touched = False
         for e in u.get("pool", []):
-            if e.get("file") == old_fn:
+            efile = str(e.get("file") or "")
+            if efile == old_fn or os.path.basename(efile.replace("\\", "/")) == old_fn:
                 e["file"] = new_fn
-                changed = True
-        if changed:
+                touched = True
+        # 引用边端点随迁（审计 B2：citation_links/citation_ignored 键=文件名）
+        links = u.setdefault("citation_links", {})
+        if old_fn in links:
+            links[new_fn] = links.pop(old_fn)
+            touched = True
+        for k in list(links):
+            newv = [new_fn if x == old_fn else x for x in links[k] or []]
+            if newv != links[k]:
+                links[k] = newv
+                touched = True
+        ig = u.setdefault("citation_ignored", [])
+        newig = [[new_fn if x == old_fn else x for x in pair] for pair in ig]
+        if newig != ig:
+            ig[:] = newig
+            touched = True
+        if touched:
             data._save_locked(u)
 
     # pdftext 缓存键随之失效（按 rel 路径哈希，下次构建自动重抽）

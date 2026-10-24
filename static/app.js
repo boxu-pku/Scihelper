@@ -8,6 +8,7 @@ const state = {
   data: null,
   refs: null,      // 2026-10-24 P1：/api/refs 结果（files+stats），仪表盘题录统计用
   libSearch: "",
+  libPdf: true,    // 2026-10-24 P4：文献库搜索是否含 PDF 全文（默认开）
   libFilter: { sort: "default", status: "", tag: "" },
   noteDraft: { file: "", text: "", mode: "edit", saved: "" },
 };
@@ -194,20 +195,8 @@ document.addEventListener("click", e => {
     return;
   }
 
-  /* 2026-09-28：一键复制完整引用（旧按钮兼容——引用菜单中的「纯文本」项） */
-  const cc = e.target.closest("[data-citecopy]");
-  if (cc) {
-    const p = findPaper(cc.dataset.citecopy);
-    const text = p ? plainCite(p) : "";
-    if (!text) { alert("该文献未登记引用信息（内容简介.md 的「引用」行）"); return; }
-    copyText(text).then(ok => {
-      if (!ok) { alert("复制失败，请手动选中引用文本复制"); return; }
-      cc.classList.add("done");
-      cc.textContent = "✓ 已复制";
-      setTimeout(() => { cc.classList.remove("done"); cc.textContent = "⧉ 复制引用"; }, 1800);
-    });
-    return;
-  }
+  /* 2026-10-24 P2 起「复制引用」由 data-citemenu 下拉承接；旧 data-citecopy
+     处理器已无生产者，全局审计 D2 移除（plainCite 仍用于菜单「纯文本」项） */
 
   /* 2026-10-24 P1：DOI 徽标 / citekey 徽标点击复制 */
   const dc = e.target.closest("[data-doicopy]");
@@ -943,73 +932,11 @@ document.addEventListener("drop", e => {
     intakeFiles(e.dataTransfer.files);
 });
 
-/* ------------------------------------------------ 视图：仪表盘 */
-function vDashboard() {
-  setNav("dashboard");
-  const d = state.data, s = d.stats;
-  const topicBars = d.topics.filter(t => t.papers.length);
-  const maxN = Math.max(...topicBars.map(t => t.papers.length), 1);
-  const rated = allPapers().filter(p => p.rating > 0).length;
-  const noted = allPapers().filter(p => p.has_note).length;
-
-  view().innerHTML = `
-    <h1 class="page-title">仪表盘</h1>
-    <div class="page-sub">文献库总览与最近动态（实时扫描）</div>
-    <div class="stat-row">
-      ${[[s.pdf_main, "论文正本"], [s.detail_docs, "深度详解"], [s.report_count, "检索日报"],
-         [rated, "已评定星级"], [noted, "已写笔记"], [s.pool_pending, "池待处理"]]
-        .map(([n, l]) => `<div class="stat-card"><div class="stat-num">${n}</div>
-        <div class="stat-label">${l}</div></div>`).join("")}
-    </div>
-    <div class="dash-cols">
-      <div>
-        <div class="card" style="margin-bottom:16px">
-          <div class="section-title">最新日报${s.latest_report ? " · " + s.latest_report : ""}</div>
-          ${d.reports.length ? reportCard(d.reports[0]) : '<div class="muted">暂无日报</div>'}
-        </div>
-        <div class="card chart-card">
-          <div class="section-title">主题分布（文献PDF 各文件夹篇数）</div>
-          ${barChart(topicBars, maxN)}
-        </div>
-      </div>
-      <div>
-        <div class="card" style="margin-bottom:16px">
-          <div class="section-title">最近入库</div>
-          ${s.recent.map(p => `
-            <div class="recent-item">
-              <span class="r-name"><a href="#/paper/${encodeURIComponent(p.file)}" style="color:var(--primary);text-decoration:none">${esc(p.author_year)} — ${esc(p.keywords)}</a></span>
-              <span class="r-meta">${esc(p.mtime.slice(5))} ${starRow(p, false)}</span>
-            </div>`).join("") || '<div class="muted">暂无</div>'}
-        </div>
-        <div class="card">
-          <div class="section-title">更新日志</div>
-          <ul class="timeline">
-            ${d.changelog.map(c => `<li>
-              <div class="t-date">${c.date}</div>
-              <div class="t-text">${esc(c.text).slice(0, 160)}${c.text.length > 160 ? "…" : ""}</div>
-            </li>`).join("")}
-          </ul>
-        </div>
-      </div>
-    </div>`;
-}
+/* 视图：仪表盘已于 2026-09-05 被问题面板取代（原 #/qa 位置）；
+   vDashboard/barChart 死代码于 2026-10-24 全局审计（D1）中移除，reportCard 保留（vReports 使用）。 */
 
 function allPapers() {
   return state.data.topics.flatMap(t => t.papers);
-}
-
-function barChart(topics, maxN) {
-  const W = 560, rowH = 30, labelW = 240, barMax = W - labelW - 46;
-  const H = topics.length * rowH + 10;
-  const rows = topics.map((t, i) => {
-    const y = i * rowH + 8;
-    const w = Math.max((t.papers.length / maxN) * barMax, t.papers.length ? 20 : 2);
-    const name = t.name.length > 17 ? t.name.slice(0, 16) + "…" : t.name;
-    return `<text class="bar-label" x="${labelW - 8}" y="${y + 14}" text-anchor="end">${esc(name)}</text>
-      <rect x="${labelW}" y="${y}" width="${w}" height="19" rx="3.5" fill="#17458c" opacity="${0.55 + 0.45 * (t.papers.length / maxN)}"></rect>
-      <text class="bar-label" x="${labelW + w + 7}" y="${y + 14}" fill="#4a5260">${t.papers.length}</text>`;
-  }).join("");
-  return `<svg viewBox="0 0 ${W} ${H}" role="img">${rows}</svg>`;
 }
 
 function reportCard(r) {
@@ -1424,8 +1351,8 @@ async function vPaperDetail(file) {
       if (r && r.error) { hint.textContent = "改名失败：" + r.error; return; }
       alert("改名完成 → " + r.file + (r.detail_renamed && r.detail_renamed.length
         ? "\n配套文件同步改名 " + r.detail_renamed.length + " 个" : ""));
+      await refreshData();   /* 审计 D7：先刷新数据再跳转，避免旧 state 下闪现「未找到」 */
       location.hash = "#/paper/" + encodeURIComponent(r.file);
-      await refreshData();
     } catch (e) {
       hint.textContent = "改名失败：" + (e && e.message || e);
     }
@@ -3087,7 +3014,6 @@ function router() {
   const routeChanged = h !== lastRouteKey;
   lastRouteKey = h;
   const map = {
-    dashboard: vDashboard,
     library: () => vLibrary(decodeURIComponent(arg)),
     paper: () => vPaperDetail(decodeURIComponent(arg)),
     pool: vPool,

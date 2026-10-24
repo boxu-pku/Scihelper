@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """pdftext.py — PDF 全文文本缓存与检索（2026-10-24 P4）。
 
-- 缓存：data\\pdftext\\<sha1(库内相对路径)>.json，内容 {"mtime": ts, "pages": [页文本…]}；
+- 缓存：data\\pdftext\\<sha256(库内相对路径)>.json，内容 {"mtime": ts, "pages": [页文本…]}；
   PDF mtime 变化即失效重抽（fitz 可选依赖，缺失时优雅降级为空）。
 - 构建：build() 后台线程全库抽取（260 个 PDF 约 1–3 分钟一次性），进度经 status() 查询。
 - 检索：search() 空格分词 AND（与 scanner.search 同语义），返回 {path, page, context, pdf:true}。
@@ -162,6 +162,16 @@ def _build_worker():
             _build_state["errors"] = errors
     with _lock:
         _build_state.update(running=False, finished_at=_now())
+    # 审计 A-附加：清理孤儿缓存（文件已删/改名的旧 rel 键，约 2.4MB/16 个）
+    if os.path.isdir(CACHE_DIR):
+        live = {_cache_path(rel) for rel in rels}
+        for f in os.listdir(CACHE_DIR):
+            fp = os.path.join(CACHE_DIR, f)
+            if f.endswith(".json") and os.path.isfile(fp) and fp not in live:
+                try:
+                    os.remove(fp)
+                except OSError:
+                    pass
     return {"total": len(rels), "built": built, "errors": errors}
 
 

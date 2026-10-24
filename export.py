@@ -241,13 +241,6 @@ def write_text(name, text):
     return fp, safe, len(text.encode("utf-8"))
 
 
-def write_bytes(name, data):
-    fp, safe = export_path(name)
-    from pathlib import Path
-    Path(fp).write_bytes(data)
-    return fp, safe, len(data)
-
-
 if __name__ == "__main__":
     import refs
     import scanner
