@@ -180,10 +180,21 @@ function tagChips(p, removable = true) {
 
 /* ------------------------------------------------ 全局事件委托 */
 document.addEventListener("click", e => {
+  /* 引用菜单外点按即关闭 */
+  if (document.getElementById("cite-menu") && !e.target.closest("#cite-menu")) closeCiteMenu();
+
   const pdf = e.target.closest("[data-pdf]");
   if (pdf) { e.preventDefault(); openPdf(pdf.dataset.pdf); return; }
 
-  /* 2026-09-28：一键复制完整引用（卡片/工作台引用行） */
+  /* 2026-10-24 P2：引用下拉菜单（卡片/工作台「⧉ 引用 ▾」） */
+  const cm2 = e.target.closest("[data-citemenu]");
+  if (cm2) {
+    openCiteMenu(cm2, cm2.dataset.citemenu);
+    e.stopPropagation();
+    return;
+  }
+
+  /* 2026-09-28：一键复制完整引用（旧按钮兼容——引用菜单中的「纯文本」项） */
   const cc = e.target.closest("[data-citecopy]");
   if (cc) {
     const p = findPaper(cc.dataset.citecopy);
@@ -416,6 +427,335 @@ function renderFooter() {
     $("#footer").textContent =
       `数据扫描于 ${state.data.generated_at} · 每次打开页面实时读取文献库${state.data.lib_root ? " · " + state.data.lib_root : ""}`;
   }
+}
+
+/* ------------------------------------------------ P2：样式引用（citeproc-js 本地化，2026-10-24） */
+const CITE_STYLES = [
+  { id: "gbt-numeric", file: "gbt-7714-2015-numeric.csl", label: "GB/T 7714（顺序编码）", locale: "zh-CN" },
+  { id: "gbt-ad", file: "gbt-7714-2015-author-date.csl", label: "GB/T 7714（著者-出版年）", locale: "zh-CN" },
+  { id: "aip", file: "american-institute-of-physics.csl", label: "AIP／物理期刊（APS 同形）", locale: "en-US" },
+  { id: "apa", file: "apa.csl", label: "APA 7", locale: "en-US" },
+  { id: "ieee", file: "ieee.csl", label: "IEEE", locale: "en-US" },
+  { id: "nature", file: "nature.csl", label: "Nature（顺序编码）", locale: "en-US" },
+];
+const CSL_TYPE_MAP = { "article-journal": "article-journal", "thesis": "thesis", "report": "report",
+  "book": "book", "chapter": "chapter", "paper-conference": "paper-conference",
+  "manuscript": "manuscript", "dataset": "dataset", "webpage": "webpage", "misc": "article" };
+const citeAssets = { ready: null, locales: {}, styles: {} };
+
+function loadScriptOnce(src) {
+  if (loadScriptOnce.done?.has(src)) return Promise.resolve();
+  return new Promise((ok, no) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = () => { (loadScriptOnce.done ||= new Set()).add(src); ok(); };
+    s.onerror = () => no(new Error("加载失败: " + src));
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureCiteproc() {
+  if (!citeAssets.ready) {
+    citeAssets.ready = (async () => {
+      await loadScriptOnce("/static/vendor/citeproc.js");
+      const [en, zh] = await Promise.all([
+        fetch("/static/csl/locales-en-US.xml").then(r => r.text()),
+        fetch("/static/csl/locales-zh-CN.xml").then(r => r.text()),
+      ]);
+      citeAssets.locales["en-US"] = en;
+      citeAssets.locales["zh-CN"] = zh;
+    })();
+  }
+  return citeAssets.ready;
+}
+
+async function cslXml(styleId) {
+  const st = CITE_STYLES.find(s => s.id === styleId);
+  if (!citeAssets.styles[styleId]) {
+    citeAssets.styles[styleId] = await fetch("/static/csl/" + st.file).then(r => {
+      if (!r.ok) throw new Error("样式文件缺失: " + st.file);
+      return r.text();
+    });
+  }
+  return citeAssets.styles[styleId];
+}
+
+function cslItemFromPaper(p) {
+  const r = p.ref || {};
+  const it = { id: p.file, type: CSL_TYPE_MAP[r.type] || "article" };
+  if (r.title) it.title = r.title;
+  const au = (r.authors || []).filter(a => a && a.family)
+    .map(a => a.given ? { family: a.family, given: a.given } : { family: a.family });
+  if (au.length) it.author = au;
+  if (r.container) it["container-title"] = r.container;
+  if (r["container-short"]) it["container-title-short"] = r["container-short"];
+  if (r.volume) it.volume = String(r.volume);
+  if (r.issue) it.issue = String(r.issue);
+  if (r.pages) it.page = String(r.pages);
+  if (r.publisher) it.publisher = r.publisher;
+  if (r.lang) it.language = r.lang;
+  if (r.doi) it.DOI = r.doi;
+  if (r.url) it.URL = r.url;
+  if (r.year) {
+    const parts = [parseInt(r.year, 10)];
+    const m = String(r.date || "").match(/^\d{4}[-/](\d{1,2})(?:[-/](\d{1,2}))?/);
+    if (m) { parts.push(parseInt(m[1], 10)); if (m[2]) parts.push(parseInt(m[2], 10)); }
+    it.issued = { "date-parts": [parts] };
+  }
+  return it;
+}
+
+/* papers → 该样式参考文献条目（HTML 数组）；供单条复制与批量 md 导出共用 */
+async function renderStyleBib(styleId, papers) {
+  await ensureCiteproc();
+  const st = CITE_STYLES.find(s => s.id === styleId);
+  const registry = {};
+  const ids = [];
+  for (const p of papers) {
+    const it = cslItemFromPaper(p);
+    if (!it.title && !it.author) continue;   // 空题录不进参考文献表
+    registry[it.id] = it;
+    ids.push(it.id);
+  }
+  if (!ids.length) throw new Error("所选文献均无结构化题录（先在工作台补全题录）");
+  const sys = {
+    retrieveLocale: lang => citeAssets.locales[lang] || citeAssets.locales["en-US"],
+    retrieveItem: id => registry[id],
+  };
+  const engine = new CSL.Engine(sys, await cslXml(styleId), st.locale);
+  engine.updateItems(ids);
+  const [meta, entries] = engine.makeBibliography();
+  return { entries, meta, ids };
+}
+
+function bibHtmlToMd(h) {
+  return h.replace(/<i>/g, "*").replace(/<\/i>/g, "*")
+    .replace(/<b>/g, "**").replace(/<\/b>/g, "**")
+    .replace(/<\/?span[^>]*>/g, "").replace(/<\/?div[^>]*>/g, "")
+    .replace(/<a [^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g, "[$2]($1)")
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ")
+    .trim();
+}
+
+/* 单篇引用下拉菜单（卡片/工作台共用） */
+function closeCiteMenu() { document.getElementById("cite-menu")?.remove(); }
+
+async function openCiteMenu(btn, file) {
+  closeCiteMenu();
+  const p = findPaper(file);
+  if (!p) return;
+  const r = p.ref || {};
+  const menu = document.createElement("div");
+  menu.className = "cite-menu";
+  menu.id = "cite-menu";
+  const styleItems = CITE_STYLES.map(s =>
+    `<button class="cm-item" data-cm-style="${s.id}" data-cm-file="${esc(file)}">${esc(s.label)}</button>`).join("");
+  menu.innerHTML = `
+    <div class="cm-head">复制引用 · ${esc(p.author_year)}</div>
+    <div class="cm-sec">样式化引用（citeproc 渲染）</div>
+    ${styleItems}
+    <div class="cm-sec">文本与格式</div>
+    <button class="cm-item" data-cm-plain="${esc(file)}">纯文本（现行净化，无需题录）</button>
+    <button class="cm-item" data-cm-bib="${esc(file)}" ${r.title ? "" : "disabled"}>BibTeX（.bib 条目）</button>
+    <button class="cm-item" data-cm-ris="${esc(file)}" ${r.title ? "" : "disabled"}>RIS（EndNote/Zotero 导入）</button>
+    <button class="cm-item" data-cm-json="${esc(file)}" ${r.title ? "" : "disabled"}>CSL JSON</button>
+    <div class="cm-sec">引用键与链接</div>
+    <button class="cm-item" data-cm-pandoc="${esc(file)}" ${r.citekey ? "" : "disabled"}>[@${esc(r.citekey || "")}]（pandoc 写作）</button>
+    <button class="cm-item" data-cm-doi="${esc(file)}" ${r.doi || (p.citation || "").includes("10.") ? "" : "disabled"}>DOI 链接</button>
+    <div class="cm-tip" id="cm-tip">${r.title ? "" : "⚠ 本篇无结构化题录——样式/BibTeX/RIS 不可用；可在工作台「题录信息」补全"}</div>`;
+  document.body.appendChild(menu);
+  const rect = btn.getBoundingClientRect();
+  menu.style.top = Math.min(window.innerHeight - 380, rect.bottom + 6) + "px";
+  menu.style.left = Math.max(8, Math.min(window.innerWidth - 340, rect.left - 140)) + "px";
+  menu.addEventListener("click", e => { e.stopPropagation(); onCiteMenuClick(e); });
+}
+
+async function onCiteMenuClick(e) {
+  const b = e.target.closest("button");
+  if (!b || b.disabled) return;
+  const tip = document.getElementById("cm-tip");
+  const busy = t => { tip.textContent = t; };
+  const done = t => { tip.textContent = "✓ 已复制：" + t; setTimeout(closeCiteMenu, 900); };
+  const fail = t => { tip.textContent = "✗ " + t; };
+  const file = b.dataset.cmStyle || b.dataset.cmPlain || b.dataset.cmBib || b.dataset.cmRis ||
+               b.dataset.cmJson || b.dataset.cmPandoc || b.dataset.cmDoi;
+  const p = findPaper(file);
+  if (!p) return;
+  try {
+    if (b.dataset.cmStyle) {
+      busy("渲染中…");
+      const { entries } = await renderStyleBib(b.dataset.cmStyle, [p]);
+      if (await copyText(bibHtmlToMd(entries[0] || ""))) done(b.textContent);
+    } else if (b.dataset.cmPlain) {
+      const text = plainCite(p);
+      if (!text) return fail("该文献未登记引用行");
+      if (await copyText(text)) done("纯文本");
+    } else if (b.dataset.cmBib || b.dataset.cmRis || b.dataset.cmJson) {
+      busy("生成中…");
+      const fmt = b.dataset.cmBib ? "bib" : b.dataset.cmRis ? "ris" : "json";
+      const q = "/api/export?format=" + fmt + "&files=" + encodeURIComponent(p.file) + "&name=单篇_" + fmt;
+      const r = await (await fetch(q)).json();
+      if (r.error) return fail(r.error);
+      const body = (r.content || "").replace(/^%+.*\n+/m, "").trim();
+      if (await copyText(body)) done(fmt.toUpperCase());
+    } else if (b.dataset.cmPandoc) {
+      if (await copyText("[@" + (p.ref?.citekey || "") + "]")) done("pandoc 引用");
+    } else if (b.dataset.cmDoi) {
+      const doi = p.ref?.doi || (p.citation || "").match(/10\.\d{4,9}\/[^\s)"'\]]+/)?.[0];
+      if (doi && await copyText("https://doi.org/" + doi)) done("DOI 链接");
+      else fail("未找到 DOI");
+    }
+  } catch (err) { fail(String(err && err.message || err)); }
+}
+
+/* ------------------------------------------------ 视图：导出（2026-10-24 P2） */
+function vExport() {
+  setNav("export");
+  const d = state.data;
+  const topics = d.topics.filter(t => t.papers.length);
+  const allTags = [...new Set(allPapers().flatMap(p => p.tags || []))].sort();
+  view().innerHTML = `
+    <h1 class="page-title">引用导出</h1>
+    <div class="page-sub">结构化题录 → BibTeX / RIS / CSL JSON / 参考文献表（GB/T 7714、AIP 等 6 种样式）；
+      文件落盘 文献库浏览器\\导出\\，可直接被 Zotero / EndNote / LaTeX 使用</div>
+    <div class="ex-grid">
+      <div class="card">
+        <div class="section-title">① 范围筛选</div>
+        <div class="ex-filter">
+          <div class="ex-f-row"><span class="ws-label">主题（多选）</span>
+            <div class="ex-topics">${topics.map(t =>
+              `<label class="ex-topic"><input type="checkbox" value="${esc(t.id)}">${esc(t.id)}</label>`).join("")}
+              <button class="btn ghost small" id="ex-all-topics">全选</button><button class="btn ghost small" id="ex-no-topics">清空</button></div></div>
+          <label class="mx-field"><span>星级下限</span>
+            <select id="ex-stars" style="padding:7px 8px">
+              <option value="">不限</option>${[1,2,3,4,5].map(n => `<option value="${n}">★≥${n}</option>`).join("")}
+            </select></label>
+          <label class="mx-field"><span>阅读状态</span>
+            <select id="ex-status" style="padding:7px 8px">
+              <option value="">不限</option>${Object.entries(STATUS).map(([k,v]) => `<option value="${k}">${v.label}</option>`).join("")}
+            </select></label>
+          <label class="mx-field"><span>标签</span>
+            <select id="ex-tag" style="padding:7px 8px">
+              <option value="">不限</option>${allTags.map(t => `<option>${esc(t)}</option>`).join("")}
+            </select></label>
+          <label class="ex-inline"><input type="checkbox" id="ex-queue"> 仅阅读队列</label>
+          <label class="ex-inline"><input type="checkbox" id="ex-verified"> 仅已核对题录</label>
+        </div>
+        <div class="muted small" id="ex-count" style="margin-top:8px">—</div>
+      </div>
+      <div class="card">
+        <div class="section-title">② 格式与生成</div>
+        <div class="ex-format">
+          ${[["bib", "BibTeX (.bib)", "LaTeX / Zotero"], ["ris", "RIS (.ris)", "Zotero / EndNote 导入"],
+             ["json", "CSL JSON (.json)", "通用引用交换"], ["md", "参考文献表 (.md)", "按样式渲染，贴论文/知乎"]]
+            .map(([v, l, s], i) => `<label class="ex-fmt"><input type="radio" name="ex-fmt" value="${v}" ${i===0?"checked":""}>
+              <b>${l}</b><span class="muted small">${s}</span></label>`).join("")}
+        </div>
+        <div class="ex-f-row" style="margin-top:10px"><span class="ws-label">参考文献表样式</span>
+          <select id="ex-style" style="padding:7px 8px;max-width:280px">
+            ${CITE_STYLES.map(s => `<option value="${s.id}">${esc(s.label)}</option>`).join("")}
+          </select></div>
+        <label class="mx-field" style="margin-top:10px"><span>输出文件名</span>
+          <input id="ex-name" placeholder="文献库导出_主题或日期（留空自动）"></label>
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn primary" id="ex-go">⬇ 生成并落盘</button>
+          <button class="btn" id="ex-allbib" title="重新生成全库 .bib（LaTeX 直接引用绝对路径）">📚 全库 .bib 再生成</button>
+          <span class="muted small" id="ex-hint"></span>
+        </div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px" id="ex-result" style="display:none"></div>
+    <div class="card" style="margin-top:16px">
+      <div class="section-title">📁 已生成文件（文献库浏览器\\导出\\）</div>
+      <div id="ex-files" class="muted small">加载中…</div>
+    </div>`;
+
+  const selPapers = () => {
+    const tsel = new Set([...document.querySelectorAll(".ex-topic input:checked")].map(x => x.value));
+    const stars = $("#ex-stars").value, st = $("#ex-status").value, tag = $("#ex-tag").value;
+    const q = $("#ex-queue").checked, vf = $("#ex-verified").checked;
+    const has = tsel.size || stars || st || tag || q || vf;
+    const seen = new Set(); const out = [];
+    for (const p of allPapers()) {
+      if (p.is_sm || p.is_dup || seen.has(p.file)) continue;
+      seen.add(p.file);
+      if (has) {
+        if (tsel.size && !tsel.has(p.topic)) continue;
+        if (stars && (p.rating || 0) < +stars) continue;
+        if (st && (p.status || "") !== st) continue;
+        if (tag && !(p.tags || []).includes(tag)) continue;
+        if (q && !p.queued) continue;
+        if (vf && !(p.ref || {}).verified) continue;
+      }
+      out.push(p);
+    }
+    return out;
+  };
+  const updCount = () => {
+    const sel = selPapers();
+    const withRef = sel.filter(p => (p.ref || {}).title).length;
+    $("#ex-count").textContent = `命中 ${sel.length} 篇；其中 ${withRef} 篇有题录可导出${sel.length - withRef ? `（${sel.length - withRef} 篇无题录将被跳过——待办页可补全）` : ""}`;
+  };
+  view().querySelectorAll("input,select").forEach(el => el.addEventListener("change", updCount));
+  $("#ex-all-topics").onclick = () => { document.querySelectorAll(".ex-topic input").forEach(x => x.checked = true); updCount(); };
+  $("#ex-no-topics").onclick = () => { document.querySelectorAll(".ex-topic input").forEach(x => x.checked = false); updCount(); };
+  updCount();
+
+  const showResult = (html) => { $("#ex-result").innerHTML = html; };
+  const refreshFiles = async () => {
+    const r = await (await fetch("/api/export/list")).json();
+    $("#ex-files").innerHTML = (r.files || []).length
+      ? r.files.map(f => `<div class="ex-file-row"><a href="${fileUrl("文献库浏览器/导出/" + encodeURIComponent(f.file))}" target="_blank" style="color:var(--primary)">📄 ${esc(f.file)}</a>
+          <span class="muted small">${fmtSize(f.size)} · ${esc(f.mtime)}</span></div>`).join("")
+      : "（空——尚无导出文件）";
+  };
+  refreshFiles();
+
+  $("#ex-go").onclick = async () => {
+    const fmt = view().querySelector("input[name=ex-fmt]:checked").value;
+    const hint = $("#ex-hint");
+    hint.textContent = "生成中…";
+    try {
+      if (fmt === "md") {
+        const styleId = $("#ex-style").value;
+        const sel = selPapers();
+        hint.textContent = "citeproc 渲染中（首次加载引擎约 1–2 秒）…";
+        const { entries } = await renderStyleBib(styleId, sel);
+        const stLabel = CITE_STYLES.find(s => s.id === styleId).label;
+        const name = ($("#ex-name").value.trim() || "参考文献表_" + styleId) ;
+        const text = `# 参考文献表（${stLabel}）\n\n> LitBrowser 导出 · ${new Date().toLocaleString("zh-CN", { hour12: false })} · ${entries.length} 条 · 样式文件 ${styleId}\n\n` +
+          entries.map(e => "- " + bibHtmlToMd(e)).join("\n") + "\n";
+        const r = await post("/api/export/save", { name, text });
+        if (r.error) throw new Error(r.error);
+        showResult(`<div class="section-title">✓ ${esc(r.file)}（${entries.length} 条 · ${fmtSize(r.bytes)}）</div>
+          <pre class="ex-preview">${esc(entries.slice(0, 8).map(bibHtmlToMd).join("\n"))}${entries.length > 8 ? "\n…" : ""}</pre>`);
+      } else {
+        const tsel = [...document.querySelectorAll(".ex-topic input:checked")].map(x => x.value).join(",");
+        const q = new URLSearchParams({ format: fmt });
+        if (tsel) q.set("topics", tsel);
+        if ($("#ex-stars").value) q.set("minstars", $("#ex-stars").value);
+        if ($("#ex-status").value) q.set("status", $("#ex-status").value);
+        if ($("#ex-tag").value) q.set("tag", $("#ex-tag").value);
+        if ($("#ex-queue").checked) q.set("queue", "1");
+        if ($("#ex-verified").checked) q.set("verified", "1");
+        if ($("#ex-name").value.trim()) q.set("name", $("#ex-name").value.trim());
+        const r = await (await fetch("/api/export?" + q)).json();
+        if (r.error) throw new Error(r.error);
+        showResult(`<div class="section-title">✓ ${esc(r.file)}（${r.count} 条${r.skipped ? "，跳过 " + r.skipped + " 篇无题录" : ""} · ${fmtSize(r.bytes)}）</div>
+          <pre class="ex-preview">${esc((r.content || "").split("\n").slice(0, 24).join("\n"))}…</pre>`);
+      }
+      hint.textContent = "";
+      refreshFiles();
+    } catch (err) {
+      hint.textContent = "";
+      showResult(`<div class="empty-box">生成失败：${esc(String(err && err.message || err))}</div>`);
+    }
+  };
+  $("#ex-allbib").onclick = async () => {
+    $("#ex-hint").textContent = "全库 .bib 生成中…";
+    const r = await (await fetch("/api/export?format=bib&name=文献库全库")).json();
+    $("#ex-hint").textContent = r.error ? r.error : `✓ 全库 ${r.count} 条 → 导出\\${r.file}（LaTeX 可用绝对路径引用）`;
+    refreshFiles();
+  };
 }
 
 /* ------------------------------------------------ 视图：仪表盘 */
@@ -672,7 +1012,7 @@ function paperCard(p) {
     <div class="p-widgets">${statusChip(p)} ${priorityChip(p)} ${p.has_note ? '<span class="noted-flag" title="已有我的笔记">✎ 已笔记</span>' : ""}
       <button class="btn ghost small" data-comment="${esc(p.file)}" title="添加/编辑人工评注（卡片醒目展示）">💬 评注</button></div>
     ${(p.tags || []).length ? `<div class="p-tags">${tagChips(p, false)}</div>` : ""}
-    ${citeHtml ? `<div class="p-cite"><button class="cite-copy" data-citecopy="${esc(p.file)}" title="复制完整引用文本（已去掉链接格式与库内标记）">⧉ 复制引用</button><span class="p-cite-text">${citeHtml}</span></div>` : ""}
+    ${citeHtml ? `<div class="p-cite"><button class="cite-copy" data-citemenu="${esc(p.file)}" title="复制引用：6 种样式 / BibTeX / RIS / pandoc 引用键">⧉ 引用 ▾</button><span class="p-cite-text">${citeHtml}</span></div>` : ""}
     ${(p.ref && p.ref.doi) ? `<div class="p-doi-row"><span class="doi-chip" data-doicopy="${esc(p.file)}" title="点击复制 DOI：${esc(p.ref.doi)}">🔗 DOI ${esc(p.ref.doi.length > 34 ? p.ref.doi.slice(0, 34) + "…" : p.ref.doi)}</span>${p.ref.citekey ? `<span class="citekey-chip" title="引用键（LaTeX/BibTeX）：${esc(p.ref.citekey)}" data-ckcopy="${esc(p.ref.citekey)}">${esc(p.ref.citekey)}</span>` : ""}</div>` : ""}
     ${p.intro ? `<div class="p-intro">${esc(p.intro).slice(0, 200)}${p.intro.length > 200 ? "…" : ""}</div>` : ""}
     <div class="p-actions">
@@ -713,7 +1053,7 @@ async function vPaperDetail(file) {
         <div class="p-head-stars">${starRow(p)}</div>
       </div>
       <div class="p-sub" style="font-size:1.02rem">${esc(p.keywords)}</div>
-      ${p.citation ? `<div class="p-cite"><button class="cite-copy" data-citecopy="${esc(p.file)}" title="复制完整引用文本（已去掉链接格式与库内标记）">⧉ 复制引用</button><span class="p-cite-text">${mdToHtml(p.citation).replace(/^<p>|<\/p>$/g, "")}</span></div>` : ""}
+      ${p.citation ? `<div class="p-cite"><button class="cite-copy" data-citemenu="${esc(p.file)}" title="复制引用：6 种样式 / BibTeX / RIS / pandoc 引用键">⧉ 引用 ▾</button><span class="p-cite-text">${mdToHtml(p.citation).replace(/^<p>|<\/p>$/g, "")}</span></div>` : ""}
       <div class="p-actions" style="padding-bottom:14px">
         <a class="btn primary small" href="#" data-pdf="${esc(p.path)}">打开 PDF（WPS）</a>
         <a class="btn small" href="${fileUrl(p.path)}" target="_blank">浏览器预览</a>
@@ -2496,6 +2836,7 @@ function router() {
     pool: vPool,
     queue: vQueue,
     matrix: vMatrix,
+    export: vExport,   /* 2026-10-24 P2：引用导出 */
     reports: vReports,
     report: () => vReader("文献日报/" + arg + "_文献检索日报.md"),
     qa: vQA,                                  /* 2026-09-05 issue 23:34：问题面板独立页 */

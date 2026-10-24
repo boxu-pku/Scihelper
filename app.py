@@ -20,6 +20,7 @@ import scanner  # noqa: E402
 import data  # noqa: E402
 import journal  # noqa: E402
 import refs  # noqa: E402  2026-10-24 P1：结构化题录底座
+import export  # noqa: E402  2026-10-24 P2：引用导出
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -160,6 +161,22 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/refs/progress":
             """轻量补全进度（验收 m5：轮询不再触发全库扫描）。"""
             return self._json(refs.enrich_status())
+        if route == "/api/export":
+            """批量导出（2026-10-24 P2）：format=bib|ris|json；范围参数
+            topics（csv）/minstars/status/tag/queue/verified/all；name=输出文件名。
+            返回 {count, skipped, content, file} 并落盘 导出\\。"""
+            return self._json(self._do_export(query))
+        if route == "/api/export/list":
+            """导出目录清单（前端导出页回显已生成文件）。"""
+            out = []
+            if os.path.isdir(export.EXPORT_DIR):
+                for f in sorted(os.listdir(export.EXPORT_DIR), reverse=True):
+                    fp = os.path.join(export.EXPORT_DIR, f)
+                    if os.path.isfile(fp):
+                        st = os.stat(fp)
+                        out.append({"file": f, "size": st.st_size,
+                                    "mtime": data.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
+            return self._json({"files": out[:60]})
         if route == "/api/cites":
             """引用建议边（2026-09-29 移出 /api/data：全量计算 ~1.5s 拖慢启动）。
             带详解 mtime 签名缓存，详解/内容简介未变时复用；时间线/工作台按需后台加载。"""
@@ -265,6 +282,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/refs": self._post_refs,            # 2026-10-24 P1：题录手工编辑
             "/api/refs/build": self._post_refs_build,    # P1：离线全量构建/重建
             "/api/refs/enrich": self._post_refs_enrich,  # P1：后台补全（PDF+Crossref）
+            "/api/export/save": self._post_export_save,  # P2：前端渲染的参考文献表回写
         }.get(route)
         if not writer:
             return self._json({"ok": False, "error": "未知路径"}, 404)
@@ -408,6 +426,77 @@ class Handler(BaseHTTPRequestHandler):
         return journal.save_paste_image(str(body.get("name") or ""), body.get("dataURL"))
 
     @staticmethod
+    def _do_export(query):
+        """P2 导出核心：范围筛选 → 写出器 → 落盘 导出\\。"""
+        fmt = (query.get("format") or ["bib"])[0]
+        files_f = [f for f in (query.get("files") or [""])[0].split("::") if f]
+        topics_f = set(t for t in (query.get("topics") or [""])[0].split(",") if t)
+        try:
+            minstars = int((query.get("minstars") or [""])[0] or 0)
+        except ValueError:
+            minstars = 0
+        status_f = (query.get("status") or [""])[0]
+        tag_f = (query.get("tag") or [""])[0]
+        queue_f = (query.get("queue") or [""])[0] == "1"
+        verified_f = (query.get("verified") or [""])[0] == "1"
+        has_filter = (topics_f or minstars or status_f or tag_f or queue_f or verified_f)
+        if files_f:
+            has_filter = True   # 显式文件清单优先于其它筛选（单篇引用复制用）
+        scan = data.merge_into_scan(scanner.scan_library())
+        doc = refs.snapshot()["files"]
+        items, skipped, seen = [], 0, set()
+        for t in scan["topics"]:
+            for p in t["papers"]:
+                fn = p["file"]
+                if p.get("is_sm") or p.get("is_dup") or fn in seen:
+                    continue
+                seen.add(fn)
+                if has_filter:
+                    if files_f:
+                        if fn not in files_f:
+                            continue
+                    if topics_f and p.get("topic") not in topics_f:
+                        continue
+                    if minstars and (p.get("rating") or 0) < minstars:
+                        continue
+                    if status_f and (p.get("status") or "") != status_f:
+                        continue
+                    if tag_f and tag_f not in (p.get("tags") or []):
+                        continue
+                    if queue_f and not p.get("queued"):
+                        continue
+                    if verified_f and not (p.get("ref") or {}).get("verified"):
+                        continue
+                rec = doc.get(fn)
+                if not rec or not (rec.get("title") or rec.get("doi")):
+                    skipped += 1
+                    continue
+                items.append((fn, rec, p.get("path", ""), p))
+        if not items:
+            raise ValueError("范围内没有可导出的题录（先在待办页跑离线解析/联网补全）")
+        if fmt == "bib":
+            content = export.bibtex([(a, b, c) for a, b, c, _ in items])
+            ext = "bib"
+        elif fmt == "ris":
+            meta = {fn: {"tags": p.get("tags") or [], "comment": p.get("comment") or ""}
+                    for fn, _, _, p in items}
+            content = export.ris([(a, b, c) for a, b, c, _ in items], meta=meta)
+            ext = "ris"
+        elif fmt == "json":
+            content = json.dumps(export.csl_items([(a, b, c) for a, b, c, _ in items]),
+                                 ensure_ascii=False, indent=1)
+            ext = "json"
+        else:
+            raise ValueError("未知格式: " + fmt)
+        name = (query.get("name") or [""])[0] or ("文献库导出_" + data.datetime.now().strftime("%Y%m%d_%H%M"))
+        if not name.endswith("." + ext):
+            name += "." + ext
+        fp, safe, nbytes = export.write_text(name, content)
+        return {"count": len(items), "skipped": skipped, "format": fmt,
+                "content": content if len(content) < 400000 else None,
+                "file": safe, "bytes": nbytes}
+
+    @staticmethod
     def _post_refs(body):
         """题录手工编辑：{file, patch} → refs.update（白名单字段 + verified 切换）。
         验收 m4：首次为某文件建记录时校验其确在库内（防幻影记录）。"""
@@ -433,6 +522,19 @@ class Handler(BaseHTTPRequestHandler):
         return refs.start_enrich(files if isinstance(files, list) else None,
                                  use_pdf=bool(body.get("pdf", True)),
                                  online=bool(body.get("online", True)))
+
+    @staticmethod
+    def _post_export_save(body):
+        """P2：前端 citeproc 渲染的参考文献表（markdown）回写导出目录。
+        {name, text} → 导出\\<name>，返回 {file, bytes}。"""
+        name = str(body.get("name") or "").strip()
+        text = str(body.get("text") or "")
+        if not name or not text.strip():
+            raise ValueError("缺少 name/text")
+        if not name.endswith(".md"):
+            name += ".md"
+        fp, safe, nbytes = export.write_text(name, text)
+        return {"file": safe, "bytes": nbytes}
 
     def _file(self, full, download=None):
         ext = os.path.splitext(full)[1].lower()
