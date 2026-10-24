@@ -25,7 +25,8 @@ def _confine(path, root):
 
 
 def backup_if_changed(force=False):
-    """userdata.json mtime 变化时轮换备份。返回本次是否写了新备份。"""
+    """userdata.json mtime 变化时轮换备份。返回本次是否写了新备份。
+    启动 force=True 时若 .bak.1 内容与当前一致则不轮换（防每日重启稀释历史窗口）。"""
     global _last_mtime
     with _lock:
         if not os.path.isfile(USERDATA):
@@ -35,6 +36,12 @@ def backup_if_changed(force=False):
             return False
         from pathlib import Path
         import shutil
+        bak1 = _confine(os.path.join(DATA_DIR, "userdata.bak.1"), DATA_DIR)
+        if force and os.path.isfile(bak1) and os.path.getsize(bak1) == os.path.getsize(USERDATA):
+            import filecmp
+            if filecmp.cmp(bak1, USERDATA, shallow=False):
+                _last_mtime = mtime
+                return False   # 内容未变：不动备份代际
         # 轮换：.4→.5 … .1→.2，当前→.1
         for i in range(KEEP - 1, 0, -1):
             src = _confine(os.path.join(DATA_DIR, "userdata.bak.%d" % i), DATA_DIR)
@@ -45,7 +52,7 @@ def backup_if_changed(force=False):
                 except OSError:
                     pass
         try:
-            shutil.copyfile(USERDATA, _confine(os.path.join(DATA_DIR, "userdata.bak.1"), DATA_DIR))
+            shutil.copyfile(USERDATA, bak1)
         except OSError:
             return False
         _last_mtime = mtime

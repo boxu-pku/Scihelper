@@ -412,7 +412,8 @@ async function renderMissingList() {
     <div class="miss-list">${rows || '<div class="muted small">没有缺口 🎉</div>'}</div>`;
   box.querySelectorAll("[data-miss-fix]").forEach(b => b.onclick = async () => {
     b.disabled = true; b.textContent = "…";
-    await post("/api/refs/enrich", { files: [b.dataset.missFix] });
+    const r = await post("/api/refs/enrich", { files: [b.dataset.missFix] });
+    if (r && r.started === false) { b.textContent = r.reason || "未排队"; b.disabled = false; return; }
     b.textContent = "已排队 ✓";
     setTimeout(renderMissingList, 2500);
   });
@@ -437,14 +438,17 @@ async function renderDupesList() {
 }
 
 /* P4：PDF 全文索引状态与构建 */
+let _pdfIdxTimer = null;
 async function renderPdfIndex() {
+  clearInterval(_pdfIdxTimer);
   const box = $("#ref-detail");
   const st = await (await fetch("/api/pdftext/status")).json();
   const stat = state.data.stats || {};
   box.innerHTML = `
-    <div class="section-title" style="font-size:.9rem">PDF 全文索引（文献库搜索 📄 PDF 开关的数据源）</div>
+    <div class="section-title" style="font-size:.9rem">📕 PDF 全文索引（文献库搜索 📄 PDF 开关的数据源）</div>
     <div class="ref-stat-line">已缓存 <b>${st.cached ?? 0}</b> 个 PDF（${fmtSize(st.size ?? 0)}）
-      ${st.running ? `· <span class="ref-running">构建中 ${st.done}/${st.total}…</span>` : (st.finished_at ? `· 上次构建 ${st.finished_at}` : "")}</div>
+      ${st.running ? `· <span class="ref-running">构建中 ${st.done}/${st.total}…</span>` : (st.finished_at ? `· 上次构建 ${st.finished_at}` : "")}
+      ${st.errors ? `· <span title="fitz 打不开的损坏/加密 PDF">失败 ${st.errors}</span>` : ""}</div>
     <div style="margin-top:6px">
       <button class="btn primary small" id="pdf-build" ${st.running ? "disabled" : ""}>${st.cached ? "🔄 刷新索引（增量，mtime 变化才重抽）" : "📕 构建全文索引（全库约 30 秒，后台）"}</button>
       <span class="muted small">增量更新：新入库 PDF 自动识别；文献库共 ${stat.pdf_total ?? "?"} 个 PDF</span>
@@ -453,15 +457,17 @@ async function renderPdfIndex() {
   if (b) b.onclick = async () => {
     const r = await post("/api/pdftext/build", {});
     if (!r.started) return;
-    const timer = setInterval(async () => {
-      const s2 = await (await fetch("/api/pdftext/status")).json();
-      if (!s2.running) {
-        clearInterval(timer);
-        renderPdfIndex();
-      } else {
+    _pdfIdxTimer = setInterval(async () => {
+      try {
+        const s2 = await (await fetch("/api/pdftext/status")).json();
+        if (!s2.running) {
+          clearInterval(_pdfIdxTimer);
+          if (box.querySelector(".pdf-hit, .miss-list") || box.textContent.includes("全文索引")) renderPdfIndex();
+          return;
+        }
         const hint = box.querySelector(".ref-stat-line");
         if (hint) hint.innerHTML = `构建中 <b>${s2.done}/${s2.total}</b>…`;
-      }
+      } catch (e) { /* 下轮再查 */ }
     }, 1500);
   };
 }

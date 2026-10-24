@@ -5,6 +5,8 @@
   PDF mtime 变化即失效重抽（fitz 可选依赖，缺失时优雅降级为空）。
 - 构建：build() 后台线程全库抽取（260 个 PDF 约 1–3 分钟一次性），进度经 status() 查询。
 - 检索：search() 空格分词 AND（与 scanner.search 同语义），返回 {path, page, context, pdf:true}。
+  性能口径：当前 246 缓存/26MB 零命中全扫约 0.7s（约 3ms/MB 线性），千篇规模约 3s——
+  届时如需更快再引入内存索引。
 """
 import hashlib
 import json
@@ -65,12 +67,13 @@ def _extract(pdf_path):
 
 
 def load_cached(rel, pdf_path):
-    """取缓存（mtime 命中）；失效或缺失则现场重抽并回写（单篇交互场景）。"""
-    cp = _confine(_cache_path(rel), CACHE_DIR)
+    """取缓存（mtime 命中）；失效或缺失则现场重抽并回写。
+    供未来单篇交互式抽取使用；当前全库走 build()。"""
     try:
         mtime = os.path.getmtime(pdf_path)
     except OSError:
         return None
+    cp = _confine(_cache_path(rel), CACHE_DIR)
     if os.path.isfile(cp):
         try:
             with open(cp, "r", encoding="utf-8") as f:
@@ -90,14 +93,20 @@ def load_cached(rel, pdf_path):
 
 
 def build(background=True):
-    """全库构建/刷新缓存。前台（background=False）返回统计；后台线程返回 {started}。"""
+    """全库构建/刷新缓存。前台（background=False）返回统计；后台线程返回 {started}。
+    注意：running 在锁内同步置位（防快速双击起两个 worker）。"""
+    with _lock:
+        if _build_state["running"]:
+            return {"started": False, "reason": "已有构建任务在跑"}
+        _build_state["running"] = True   # 锁内置位，线程外的并发 build 直接拒绝
     if background:
-        with _lock:
-            if _build_state["running"]:
-                return {"started": False, "reason": "已有构建任务在跑"}
         threading.Thread(target=_build_worker, daemon=True).start()
         return {"started": True}
-    return _build_worker()
+    try:
+        return _build_worker()
+    finally:
+        with _lock:
+            _build_state["running"] = False
 
 
 def _build_worker():
@@ -107,12 +116,12 @@ def _build_worker():
     seen = set()
     for t in scan["topics"]:
         for p in t["papers"]:
-            if p["file"] in seen:
-                continue
+            if p["file"] in seen or p.get("is_dup"):
+                continue   # 重复副本不入索引（search 亦不查，口径对称）
             seen.add(p["file"])
             rels.append(p["path"])
     for f in scan.get("phd", {}).get("files", []):
-        if f.get("file") not in seen:
+        if f.get("file") not in seen and not f.get("is_dup"):
             seen.add(f["file"])
             rels.append(f["path"])
     with _lock:
