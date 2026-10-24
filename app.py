@@ -22,6 +22,7 @@ import journal  # noqa: E402
 import refs  # noqa: E402  2026-10-24 P1：结构化题录底座
 import export  # noqa: E402  2026-10-24 P2：引用导出
 import pdftext  # noqa: E402  2026-10-24 P4：PDF 全文缓存检索
+import intake  # noqa: E402  2026-10-24 P5a：拖拽入库
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -305,6 +306,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/refs/enrich": self._post_refs_enrich,  # P1：后台补全（PDF+Crossref）
             "/api/export/save": self._post_export_save,  # P2：前端渲染的参考文献表回写
             "/api/pdftext/build": self._post_pdftext_build,  # P4：后台构建 PDF 全文缓存
+            "/api/intake": self._post_intake,    # P5a：拖拽入库
+            "/api/rename": self._post_rename,    # P5b：改名迁移
         }.get(route)
         if not writer:
             return self._json({"ok": False, "error": "未知路径"}, 404)
@@ -544,6 +547,17 @@ class Handler(BaseHTTPRequestHandler):
         return refs.start_enrich(files if isinstance(files, list) else None,
                                  use_pdf=bool(body.get("pdf", True)),
                                  online=bool(body.get("online", True)))
+
+    @staticmethod
+    def _post_intake(body):
+        """P5a 拖拽入库：{name, dataURL, online:true} → intake.receive。"""
+        return intake.receive(body.get("name"), body.get("dataURL"),
+                              online=bool(body.get("online", True)))
+
+    @staticmethod
+    def _post_rename(body):
+        """P5b 改名迁移：{file, to} → 文件改名 + refs/userdata/笔记/池键联动 + 详解前缀联动。"""
+        return refs.rename_paper(str(body.get("file") or ""), str(body.get("to") or ""))
 
     @staticmethod
     def _post_pdftext_build(body):

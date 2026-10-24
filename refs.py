@@ -265,7 +265,7 @@ def make_citekey(rec, filename=""):
         if fam:
             break
     if not fam:
-        m = re.match(r"([A-Za-z\-]+)", os.path.splitext(os.path.basename(filename))[0])
+        m = re.search(r"([A-Za-z][A-Za-z\-]{1,})", os.path.splitext(os.path.basename(filename))[0])
         if m:
             fam = m.group(1).lower()
     year = rec.get("year") or ""
@@ -721,6 +721,115 @@ def update(filename, patch):
         return load()["files"].get(filename, {})
 
 
+# ---------------------------------------------------------------- 改名迁移（P5b）
+
+def rename_paper(old_fn, new_name):
+    """论文改名一站式迁移：PDF 文件 + refs 键 + userdata 键 + 我的笔记文件 +
+    池 file 字段 + 配套详解/资料前缀（作者_年份 变化时同步改名）。
+    返回迁移摘要 dict；任何一步失败抛异常（文件改名失败则全部不动）。"""
+    import scanner
+    import data
+    old_fn = os.path.basename(str(old_fn or "").strip())
+    new_fn = _safe_pdf_name(new_name)
+    if not old_fn:
+        raise ValueError("缺少 file 参数")
+    if old_fn == new_fn:
+        raise ValueError("新文件名与当前相同")
+    scan = scanner.scan_library()
+    phd_files, _ = scanner.scan_phd()
+    paper = None
+    for t in scan["topics"]:
+        for p in t["papers"]:
+            if p["file"] == old_fn:
+                paper = p
+                break
+        if paper:
+            break
+    if paper is None:
+        raise ValueError("库内未找到: " + old_fn)
+    old_full = _lib_path(paper.get("path"))
+    if not old_full or not os.path.isfile(old_full):
+        raise ValueError("原文件不存在: " + str(paper.get("path")))
+    folder = os.path.dirname(old_full)
+    new_full = _confine(os.path.join(folder, new_fn), folder)
+    if os.path.exists(new_full):
+        raise ValueError("目标文件名已存在: " + new_fn)
+
+    old_stem = os.path.splitext(old_fn)[0]
+    new_stem = os.path.splitext(new_fn)[0]
+    old_prefix = _stem_prefix(old_stem)
+    new_prefix = _stem_prefix(new_stem)
+    prefix_changed = old_prefix and new_prefix and old_prefix != new_prefix
+
+    moved = {"file": True}
+    os.replace(old_full, new_full)
+
+    # 配套详解/资料：前缀变化时同文件夹内以旧前缀开头的配套文件同步改前缀
+    detail_renamed = []
+    if prefix_changed:
+        for f in sorted(os.listdir(folder)):
+            if f == old_fn or not f.startswith(old_prefix):
+                continue
+            if f.endswith(".md") or (f.lower().endswith(".pdf") and "中译对照版" in f):
+                src = _confine(os.path.join(folder, f), folder)
+                dst = os.path.join(folder, new_prefix + f[len(old_prefix):])
+                if not os.path.exists(dst):
+                    os.replace(src, _confine(dst, folder))
+                    detail_renamed.append(os.path.basename(dst))
+
+    # refs 键迁移（保留 citekey 及手填标记）
+    with _lock:
+        doc = load()
+        if old_fn in doc["files"]:
+            doc["files"][new_fn] = doc["files"].pop(old_fn)
+            _save_locked(doc)
+
+    # userdata 键迁移
+    with data._lock:
+        u = data.load()
+        if old_fn in u["papers"]:
+            u["papers"][new_fn] = u["papers"].pop(old_fn)
+            data._save_locked(u)
+
+    # 我的笔记文件改名
+    old_note = data.note_path(old_fn)
+    new_note = data.note_path(new_fn)
+    if os.path.isfile(old_note) and not os.path.exists(new_note):
+        os.replace(old_note, _confine(new_note, data.NOTES_DIR))
+        moved["note"] = True
+
+    # 池 file 字段
+    with data._lock:
+        u = data.load()
+        changed = False
+        for e in u.get("pool", []):
+            if e.get("file") == old_fn:
+                e["file"] = new_fn
+                changed = True
+        if changed:
+            data._save_locked(u)
+
+    # pdftext 缓存键随之失效（按 rel 路径哈希，下次构建自动重抽）
+    return {"file": new_fn, "path": os.path.relpath(new_full, LIB_ROOT).replace("\\", "/"),
+            "refs": True, "detail_renamed": detail_renamed,
+            "prefix_changed": prefix_changed}
+
+
+def _safe_pdf_name(name):
+    fn = os.path.basename(str(name or "").strip())
+    fn = re.sub(r'[\\/:*?"<>|]', "_", fn)
+    if not fn:
+        raise ValueError("新文件名为空")
+    if not fn.lower().endswith(".pdf"):
+        fn += ".pdf"
+    return fn[:150]
+
+
+def _stem_prefix(stem):
+    m = re.match(r"([A-Za-z\u4e00-\u9fff][\w'\-]*)\s+((?:19|20)\d{2})", stem)
+    return (m.group(1) + "_" + m.group(2)) if m else ""
+
+
 # ---------------------------------------------------------------- 扫描合并 / 统计
 
 def _initials(given):
@@ -810,11 +919,14 @@ def missing_list(scan=None):
             if not r.get("year") and not re.search(r"(19|20)\d{2}", p.get("author_year") or ""):
                 gaps.append("year")
             if gaps or not r:
+                expect = bool(p.get("is_thesis")) or "课程资料" in (p.get("topic") or "") \
+                    or "课题组论文" in (p.get("topic") or "")
                 out.append({"file": fn, "path": p.get("path", ""),
                             "label": (p.get("author_year") or "") + " " + (p.get("keywords") or "")[:60],
                             "topic": p.get("topic", ""), "is_thesis": bool(p.get("is_thesis")),
                             "gaps": gaps if r else ["doi", "title", "year"],
-                            "no_record": not bool(r)})
+                            "no_record": not bool(r),
+                            "expect_no_doi": expect})
     out.sort(key=lambda x: (-len(x["gaps"]), x["file"]))
     return {"total": len(seen), "missing": out}
 

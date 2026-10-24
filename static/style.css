@@ -669,3 +669,24 @@ a.jr-cite:hover { background: #d8e7f9; color: #17458c; }
 .miss-gaps { color: #925f00; background: #fdf3d7; border-radius: 8px; padding: 1px 8px; font-size: .74rem; white-space: nowrap; }
 .pdf-hit .pdf-page { color: var(--primary); font-weight: 600; text-decoration: none; border-bottom: 1px dotted #7ba7d9; white-space: nowrap; }
 .pdf-hit { font-size: .82rem; }
+
+/* ---- 2026-10-24 P5a/P5b：拖拽入库 + 改名迁移 ---- */
+#intake-overlay { position: fixed; inset: 0; z-index: 400; display: none;
+  background: rgba(23,69,140,.12); border: 3px dashed var(--primary); border-radius: 18px;
+  align-items: center; justify-content: center; pointer-events: none; }
+#intake-overlay.on { display: flex; }
+.io-inner { background: var(--card); border-radius: 14px; padding: 22px 34px;
+  font-size: 1.05rem; box-shadow: 0 10px 34px rgba(15,25,45,.22); }
+.intake-result { position: fixed; right: 18px; bottom: 18px; z-index: 410; width: 520px;
+  max-width: calc(100vw - 36px); max-height: 60vh; overflow-y: auto; padding: 14px 16px; }
+.io-head { font-weight: 700; margin-bottom: 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.io-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 2px;
+  border-top: 1px dashed var(--border); font-size: .84rem; }
+.io-row.bad { color: #b3261e; }
+.io-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+
+/* ---- 2026-10-24 P5c：时间线邻域聚焦（悬停高亮 1 跳引用邻域） ---- */
+svg.tl-focus .tl-node { opacity: .13; transition: opacity .15s; }
+svg.tl-focus .tl-node.nb { opacity: 1; }
+svg.tl-focus .tl-edge { opacity: .06; }
+svg.tl-focus .tl-edge.hi { opacity: 1; stroke: #17458c; stroke-width: 2.4; }

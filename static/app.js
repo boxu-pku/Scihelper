@@ -401,9 +401,9 @@ async function renderMissingList() {
   const d = await (await fetch("/api/refs/missing")).json();
   const gapLabel = { doi: "DOI", title: "题名", year: "年份" };
   const rows = (d.missing || []).slice(0, 120).map(x => `
-    <div class="miss-row">
+    <div class="miss-row" ${x.expect_no_doi ? 'style="opacity:.62"' : ""}>
       <span class="miss-label">${esc(x.label)}</span>
-      <span class="miss-gaps">${x.is_thesis ? "🎓 " : ""}${x.gaps.map(g => "缺" + (gapLabel[g] || g)).join("·")}</span>
+      <span class="miss-gaps">${x.is_thesis ? "🎓 " : ""}${x.gaps.map(g => "缺" + (gapLabel[g] || g)).join("·")}${x.expect_no_doi ? "（此类通常无 DOI，可忽略）" : ""}</span>
       <button class="btn ghost small" data-miss-fix="${esc(x.file)}" title="PDF 提取 + Crossref 补全此篇">补全</button>
     </div>`).join("");
   box.innerHTML = `
@@ -854,6 +854,90 @@ function vExport() {
   };
 }
 
+/* ------------------------------------------------ P5a：拖拽入库（2026-10-24） */
+const _dragDepth = { n: 0 };
+function intakeOverlay(show) {
+  let el = document.getElementById("intake-overlay");
+  if (show) {
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "intake-overlay";
+      el.innerHTML = '<div class="io-inner">📥 松手入库 —— PDF 将放入 <b>_待分类</b>，自动提取 DOI/题录并核销文献池</div>';
+      document.body.appendChild(el);
+    }
+    el.classList.add("on");
+  } else if (el) el.classList.remove("on");
+}
+
+async function intakeFiles(files) {
+  const pdfs = [...files].filter(f => f.name.toLowerCase().endsWith(".pdf"));
+  if (!pdfs.length) { alert("只支持 PDF 文件入库"); return; }
+  const panel = document.getElementById("intake-result") || (() => {
+    const d = document.createElement("div");
+    d.id = "intake-result";
+    d.className = "intake-result card";
+    document.body.appendChild(d);
+    return d;
+  })();
+  panel.style.display = "";
+  panel.innerHTML = `<div class="io-head">📥 入库中…（${pdfs.length} 个 PDF，含 Crossref 题录抓取，每个约 1–3 秒）</div>`;
+  const results = [];
+  for (const f of pdfs) {
+    try {
+      const dataURL = await new Promise((ok, no) => {
+        const r = new FileReader();
+        r.onload = () => ok(r.result);
+        r.onerror = no;
+        r.readAsDataURL(f);
+      });
+      const r = await post("/api/intake", { name: f.name, dataURL });
+      if (r && r.error) throw new Error(r.error);
+      results.push({ name: f.name, ok: true, ...r });
+    } catch (e) {
+      results.push({ name: f.name, ok: false, error: String(e && e.message || e) });
+    }
+    panel.innerHTML = `<div class="io-head">📥 入库中…（${results.length}/${pdfs.length}）</div>` +
+      results.map(renderIntakeRow).join("");
+  }
+  panel.innerHTML = `<div class="io-head">📥 入库完成（${results.filter(r => r.ok).length}/${pdfs.length} 成功）
+    <button class="btn ghost small" id="io-close">关闭</button>
+    <a class="btn small" href="#/library/_待分类">去 _待分类 查看</a></div>` +
+    results.map(renderIntakeRow).join("");
+  $("#io-close").onclick = () => { panel.style.display = "none"; };
+  refreshData();
+}
+
+function renderIntakeRow(r) {
+  if (!r.ok) return `<div class="io-row bad">✗ ${esc(r.name)} — ${esc(r.error)}</div>`;
+  return `<div class="io-row">
+    <a href="#/paper/${encodeURIComponent(r.file)}" style="font-weight:600;color:var(--primary)">✓ ${esc(r.file)}</a>
+    ${r.title ? `<span class="io-title">${esc(r.title)}</span>` : '<span class="muted small">（未识别题名——待办页可联网补全）</span>'}
+    ${r.doi ? `<span class="muted small">DOI ${esc(r.doi)}</span>` : ""}
+    ${r.year ? `<span class="muted small">${esc(r.year)}</span>` : ""}
+    ${r.journal ? `<span class="muted small">${esc(r.journal)}</span>` : ""}
+    ${r.pool_settled ? `<span class="badge follow">池核销×${r.pool_settled}</span>` : ""}
+    ${r.suggest_topic ? `<span class="miss-gaps" title="按池规则初判，可在文献库页移动文件到对应主题文件夹">建议归 ${esc(r.suggest_topic)}</span>` : ""}
+    ${r.citekey ? `<span class="citekey-chip">${esc(r.citekey)}</span>` : ""}
+  </div>`;
+}
+
+document.addEventListener("dragenter", e => {
+  if (![...e.dataTransfer.types].includes("Files")) return;
+  _dragDepth.n++;
+  intakeOverlay(true);
+});
+document.addEventListener("dragleave", () => {
+  if (--_dragDepth.n <= 0) { _dragDepth.n = 0; intakeOverlay(false); }
+});
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => {
+  e.preventDefault();
+  _dragDepth.n = 0;
+  intakeOverlay(false);
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length)
+    intakeFiles(e.dataTransfer.files);
+});
+
 /* ------------------------------------------------ 视图：仪表盘 */
 function vDashboard() {
   setNav("dashboard");
@@ -1211,6 +1295,7 @@ async function vPaperDetail(file) {
       <div style="margin-top:8px">
         <button class="btn primary small" id="rf-save" data-file="${esc(file)}">保存题录</button>
         <button class="btn small" id="rf-enrich" data-file="${esc(file)}" title="从 PDF 首页提取 DOI → Crossref 联网补全（需联网，约 1–3 秒）">🌐 联网补全此篇</button>
+        <button class="btn small" id="rf-rename" data-file="${esc(file)}" title="改名并迁移题录/元数据/笔记/池登记（作者_年份 前缀变化时配套详解同步改名）">✏️ 改名迁移</button>
         <span class="muted small" id="rf-hint">${p.ref ? "更新于 " + esc(p.ref.updated || "") : "暂无题录——可联网补全或手填保存"}</span>
       </div>
     </details>
@@ -1321,6 +1406,24 @@ async function vPaperDetail(file) {
     hint.textContent = "已保存 ✓";
     p.ref = r;
     setTimeout(() => { hint.textContent = "更新于 " + (r.updated || ""); }, 1800);
+  };
+  const rfRename = $("#rf-rename");
+  if (rfRename) rfRename.onclick = async () => {
+    const cur = file.replace(/\.pdf$/i, "");
+    const v = prompt("新文件名（可改作者/年份/关键词；题录、星级标签、我的笔记、池登记将随迁；\n若「作者 年份」前缀变化，配套详解等文件同步改名）：", cur);
+    if (!v || v.trim() === cur) return;
+    const hint = $("#rf-hint");
+    hint.textContent = "改名迁移中…";
+    try {
+      const r = await post("/api/rename", { file, to: v.trim() });
+      if (r && r.error) { hint.textContent = "改名失败：" + r.error; return; }
+      alert("改名完成 → " + r.file + (r.detail_renamed && r.detail_renamed.length
+        ? "\n配套文件同步改名 " + r.detail_renamed.length + " 个" : ""));
+      location.hash = "#/paper/" + encodeURIComponent(r.file);
+      await refreshData();
+    } catch (e) {
+      hint.textContent = "改名失败：" + (e && e.message || e);
+    }
   };
   const rfEnrich = $("#rf-enrich");
   if (rfEnrich) rfEnrich.onclick = async () => {
@@ -2212,7 +2315,7 @@ function tlSvgHtml(topicId) {
       const a = pos.get(e.src), b = pos.get(e.dst);
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 - Math.abs(a.y - b.y) * 0.22 - 22;
       const tt = `${(findPaper(e.src) || {}).author_year || ""} → ${(findPaper(e.dst) || {}).author_year || ""}${e.sug ? "（建议，未确认）" : ""}`;
-      return `<path d="M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}" fill="none"
+      return `<path class="tl-edge" data-src="${esc(e.src)}" data-dst="${esc(e.dst)}" d="M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}" fill="none"
         stroke="${e.sug ? "#cbd5e1" : "#64748b"}" stroke-width="${e.sug ? 1 : 1.6}"
         ${e.sug ? 'stroke-dasharray="5 4"' : 'marker-end="url(#arrow)"'} opacity="${e.sug ? 0.7 : 0.85}"><title>${esc(tt)}</title></path>`;
     }).join("");
@@ -2223,7 +2326,7 @@ function tlSvgHtml(topicId) {
     const big = (n.rating >= 4 || n.imp >= 4);
     const label = `<text x="${(pt.x + r + 5).toFixed(1)}" y="${(pt.y + 3.5).toFixed(1)}" font-size="${big ? 11 : 10}" text-anchor="start" fill="${big ? "#1e293b" : "#475569"}" font-weight="${big ? 700 : 500}">${esc(n.author_year.slice(0, 18))}</text>`;
     const title = `${n.author_year} ${n.keywords}（${n.year}｜重要度 ${n.imp.toFixed(1)}${n.is_thesis ? "｜🎓博士论文" : ""}）`;
-    return `<a href="#/paper/${encodeURIComponent(n.file)}">
+    return `<a href="#/paper/${encodeURIComponent(n.file)}" class="tl-node" data-file="${esc(n.file)}">
       ${n.is_thesis
         ? `<rect x="${(pt.x - r * 0.85).toFixed(1)}" y="${(pt.y - r * 0.85).toFixed(1)}" width="${(r * 1.7).toFixed(1)}" height="${(r * 1.7).toFixed(1)}" rx="2.5" fill="${color(n.topic)}" opacity="0.92"><title>${esc(title)}</title></rect>`
         : `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${r.toFixed(1)}" fill="${color(n.topic)}" stroke="#fff" stroke-width="1.2"><title>${esc(title)}</title></circle>`}
@@ -2247,7 +2350,7 @@ function tlSvgHtml(topicId) {
       <button class="btn small ghost" data-tlyr="recent10">近10年</button>
       <button class="btn small ghost" data-tlyr="all">全部</button>
     </span>`;
-  return `<div class="muted small" style="margin:6px 0 10px">⏱ 时间线视图（竖排）：纵轴 = 发表年份（向下，左缘刻度），横轴 = 重要度（星级×2 + 库内被引数，含建议边半权重）；每个节点右侧标注“作者 年份”（高重要度加粗）；圆点 = 期刊论文、方块 = 🎓 博士论文，节点大小 ∝ 重要度；${topicId ? "" : "颜色 = 主题（图例见顶部）；"}实线箭头 = 已确认引用、灰虚线 = 建议边（悬停看说明，详情页确认）；**画布随页面整体滚动（无内部滚动条），高度随年份跨度自动加长**。共 ${nodes.length}/${tlNodes(topicId).length} 篇 / ${nEdges} 条确认边。${yrCtl}</div>
+  return `<div class="muted small" style="margin:6px 0 10px">⏱ 时间线视图（竖排）：纵轴 = 发表年份（向下，左缘刻度），横轴 = 重要度（星级×2 + 库内被引数，含建议边半权重）；每个节点右侧标注“作者 年份”（高重要度加粗）；圆点 = 期刊论文、方块 = 🎓 博士论文，节点大小 ∝ 重要度；${topicId ? "" : "颜色 = 主题（图例见顶部）；"}实线箭头 = 已确认引用、灰虚线 = 建议边（悬停看说明，详情页确认）；**悬停节点 = 聚焦其引用邻域（2026-10-24 新增），其余淡出**；**画布随页面整体滚动（无内部滚动条），高度随年份跨度自动加长**。共 ${nodes.length}/${tlNodes(topicId).length} 篇 / ${nEdges} 条确认边。${yrCtl}</div>
     <div class="card" style="padding:8px;overflow-x:auto"><svg width="${W}" height="${H.toFixed(0)}" viewBox="0 0 ${W} ${H.toFixed(0)}"
       xmlns="http://www.w3.org/2000/svg" style="min-width:900px">
       <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
@@ -2257,6 +2360,36 @@ function tlSvgHtml(topicId) {
     </svg></div>`;
 }
 
+/* 2026-10-24 P5c：时间线邻域聚焦——悬停节点高亮其引用邻域（1 跳），其余淡出 */
+function bindTlHover() {
+  const svg = view().querySelector("svg");
+  if (!svg || svg.dataset.tlHover) return;
+  svg.dataset.tlHover = "1";
+  const reset = () => svg.classList.remove("tl-focus");
+  const nodeEls = () => [...svg.querySelectorAll(".tl-node")];
+  const edgeEls = () => [...svg.querySelectorAll(".tl-edge")];
+  svg.addEventListener("mouseover", e => {
+    const a = e.target.closest(".tl-node");
+    if (!a) return;
+    const fn = a.dataset.file;
+    const nb = new Set([fn]);
+    const inc = [];
+    for (const ed of edgeEls()) {
+      if (ed.dataset.src === fn || ed.dataset.dst === fn) {
+        nb.add(ed.dataset.src);
+        nb.add(ed.dataset.dst);
+        inc.push(ed);
+      }
+    }
+    svg.classList.add("tl-focus");
+    for (const n of nodeEls()) n.classList.toggle("nb", nb.has(n.dataset.file));
+    for (const ed of edgeEls()) ed.classList.toggle("hi", inc.includes(ed));
+  });
+  svg.addEventListener("mouseout", e => {
+    if (e.target.closest(".tl-node")) reset();
+  });
+}
+
 function bindTlYearCtl() {
   const apply = () => {
     const a = parseInt($("#tl-ymin").value, 10), b = parseInt($("#tl-ymax").value, 10);
@@ -2264,6 +2397,7 @@ function bindTlYearCtl() {
     else state.tlRange = null;
     router();   // 重渲染当前视图（library 或 timeline）
   };
+  bindTlHover();
   view().querySelectorAll("[data-tlyr]").forEach(btn => btn.onclick = () => {
     const now = new Date().getFullYear();
     if (btn.dataset.tlyr === "apply") apply();
