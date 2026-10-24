@@ -138,8 +138,9 @@ def _split_name(token):
 
 
 def parse_authors(head):
-    """引用行作者段 → [{family,given}]。剔除括号内机构/注记、et al. 与粗体星号。"""
+    """引用行作者段 → [{family,given}]。剔除括号内机构/注记、et al. 截断与粗体星号。"""
     head = re.sub(r"[（(][^（()）]*[）)]", " ", head)
+    head = re.split(r"[,，]?\s*(?:et\s+al\.?|and\s+others|等\b)", head, flags=re.I)[0]
     out = []
     for tok in re.split(r"[,，;；]", head):
         tok = tok.replace("*", "").strip()
@@ -298,7 +299,7 @@ def ensure_citekeys(doc=None):
             if k in seen:
                 base, suf = k, "a"
                 while base + suf in seen:
-                    suf = chr(ord(suf) + 1)
+                    suf = chr(ord(suf) + 1) if suf[-1] < "z" else suf + "a"   # z 后双字母，不产生非法字符
                 v["citekey"] = base + suf
                 seen[v["citekey"]] = fn
             else:
@@ -325,12 +326,23 @@ def _filename_fallback(rec, author_year):
 
 
 def _pool_seed(doc):
-    """文献池已下载条目（file 已核销）→ 播种初始题录（只建缺失记录）。"""
+    """文献池已下载条目（file 已核销）→ 播种初始题录（只建缺失记录）。
+    2026-10-24 验收 M1：池 file 字段可能是路径形式，键统一 basename 归一化；
+    存量带路径前缀的孤儿键在此一并迁移（basename 键已存在则删除孤儿）。"""
     import data
     added = 0
     with _lock:
+        for fn in [k for k in doc["files"] if "/" in k or "\\" in k]:
+            base = os.path.basename(fn)
+            orphan = doc["files"].pop(fn)
+            # 未核对的池孤儿直接删（下方从池重新播种，顺带修正 DOI 大小写/作者解析）；
+            # 已核对或手填/联网的记录改名保留
+            if (orphan.get("verified") or orphan.get("source") in ("manual", "crossref")) \
+                    and base not in doc["files"]:
+                orphan["updated"] = _now()
+                doc["files"][base] = orphan
         for e in data.load().get("pool", []):
-            fn = str(e.get("file") or "")
+            fn = os.path.basename(str(e.get("file") or "").replace("\\", "/"))
             if not fn or e.get("status") != "downloaded" or fn in doc["files"]:
                 continue
             rec = {}
@@ -374,6 +386,8 @@ def build_offline(scan=None, force=False):
                                and cur.get("source") not in ("manual", "crossref")):
                 if cur is None:
                     created += 1
+                else:
+                    filled += 1   # 验收 m1：force 替换计入"补空"口径
                 src = cur.get("source") if (cur and cur.get("source") in ("manual", "crossref")) else "parsed"
                 newrec = dict(rec)
                 newrec["source"] = src
@@ -421,15 +435,18 @@ def pdf_extract(path, want_title=False):
             if am:
                 out["arxiv"] = am.group(1)
             if want_title:
-                # 博士论文题名页：页首大字号行拼接（粗启发式，source=pdf 待人工核对）
+                # 博士论文题名页：页首大字号行拼接（粗启发式，source=pdf 待人工核对）。
+                # 验收 n5：剔除 "Submitted in Partial Fulfillment…" 类套话行
                 d = doc[0].get_text("dict")
                 spans = [(s["size"], s["text"].strip())
                          for b in d.get("blocks", []) for l in b.get("lines", [])
                          for s in l.get("spans", []) if s["text"].strip()]
+                _TIT_JUNK = re.compile(r"Submitted|Fulfillment|[Dd]issertation|[Tt]hesis\b|_by_|作者|指导教师|学位论文", re.I)
                 if spans:
                     sizes = sorted(s[0] for s in spans)
                     p90 = sizes[int(len(sizes) * 0.9)]
-                    bigs = [t for sz, t in spans if sz >= max(p90, 12) and 4 <= len(t) <= 120]
+                    bigs = [t for sz, t in spans
+                            if sz >= max(p90, 12) and 4 <= len(t) <= 120 and not _TIT_JUNK.search(t)]
                     if bigs:
                         guess = " ".join(bigs[:3]).strip()
                         if 8 <= len(guess) <= 240:
@@ -480,9 +497,8 @@ def crossref(doi):
                 cached = json.load(f)
             if cached.get("ok"):
                 return cached["rec"]
-            raise RuntimeError("缓存标记此前失败: " + cached.get("err", ""))
         except (OSError, json.JSONDecodeError):
-            pass
+            pass   # 缓存损坏按未命中处理，直接重查 Crossref
     url = _CROSSREF_HOST + urllib.request.quote(doi, safe="/")
     req = urllib.request.Request(url, headers={
         "User-Agent": "LitBrowser-refs/1.0 (local personal literature tool)",
@@ -541,6 +557,13 @@ def enrich_status():
         return dict(_enrich_state)
 
 
+def snapshot():
+    """锁内深拷贝当前题录（验收 M4：enrich 线程变更与请求线程序列化的并发防护）。"""
+    import copy
+    with _lock:
+        return copy.deepcopy(load())
+
+
 def start_enrich(files=None, use_pdf=True, online=True):
     """后台补全：PDF 提取 →（有 DOI 时）Crossref。返回 {started,total}。
     targets：files 列表；None = 全库缺 DOI/题名者。"""
@@ -568,16 +591,41 @@ def start_enrich(files=None, use_pdf=True, online=True):
         import time
         _enrich_state.update(running=True, phase="pdf", total=len(targets), done=0,
                              updated=0, errors=[], started_at=_now(), finished_at="")
+        queue_dirty = False
         try:
-            doc = load()
+            with _lock:
+                doc = load()
             for i, p in enumerate(targets):
                 fn = p["file"]
                 pdf_path = _lib_path(p.get("path"))
-                rec = doc["files"].setdefault(fn, {"source": "pdf", "verified": False,
-                                                   "updated": _now()})
-                changed = False
+                with _lock:
+                    newly = fn not in doc["files"]
+                    if newly:   # 占位（若本轮无所获，循环末撤回——验收 M2）
+                        doc["files"][fn] = {"source": "pdf", "verified": False, "updated": _now()}
+                    rec = doc["files"][fn]
+                # 网络/重活放锁外：PDF 提取 + Crossref
+                got = {}
                 if use_pdf and pdf_path and os.path.isfile(pdf_path):
                     got = pdf_extract(pdf_path, want_title=bool(p.get("is_thesis")))
+                cr = None
+                if online and rec.get("doi") and not rec.get("verified"):
+                    try:
+                        cr = crossref(rec["doi"])
+                    except Exception as ex:
+                        with _lock:
+                            _enrich_state["errors"] = (_enrich_state["errors"] +
+                                                       [fn + ": " + str(ex)])[:100]
+                        pd_ = doc.setdefault("pending_dois", [])
+                        pair = [fn, rec.get("doi", "")]
+                        if pair[1] and pair not in pd_:
+                            pd_.append(pair)
+                            queue_dirty = True   # 验收 M3：失败队列必须落盘
+                with _lock:
+                    changed = False
+                    rec = doc["files"].get(fn)
+                    if rec is None and newly:
+                        rec = doc["files"][fn] = {"source": "pdf", "verified": False,
+                                                  "updated": _now()}
                     if got.get("doi") and not rec.get("doi"):
                         rec["doi"] = got["doi"]
                         rec["source"] = "pdf"
@@ -592,9 +640,7 @@ def start_enrich(files=None, use_pdf=True, online=True):
                         rec["title"] = got["title_guess"]
                         rec["source"] = "pdf"
                         changed = True
-                if online and rec.get("doi") and not rec.get("verified"):
-                    try:
-                        cr = crossref(rec["doi"])
+                    if cr:
                         soft = rec.get("source") in ("parsed", "pdf", "pool")
                         for k, v in cr.items():
                             if v and (k not in rec or not rec.get(k) or soft):
@@ -603,23 +649,21 @@ def start_enrich(files=None, use_pdf=True, online=True):
                         if soft:
                             rec["source"] = "crossref"
                             changed = True
-                    except Exception as ex:
-                        with _lock:
-                            _enrich_state["errors"] = (_enrich_state["errors"] +
-                                                       [fn + ": " + str(ex)])[:100]
-                        pd = doc.setdefault("pending_dois", [])
-                        pair = [fn, rec.get("doi", "")]
-                        if pair[1] and pair not in pd:
-                            pd.append(pair)
-                if changed:
-                    rec["updated"] = _now()
-                    with _lock:
+                    if changed:
+                        rec["updated"] = _now()
                         _enrich_state["updated"] += 1
                         _save_locked(doc)
+                    elif newly:
+                        doc["files"].pop(fn, None)   # 验收 M2：无所获的占位撤回
+                        if queue_dirty:
+                            _save_locked(doc)   # 顺带把失败队列落盘
                 with _lock:
                     _enrich_state["done"] = i + 1
                 if online:
                     time.sleep(0.7)   # Crossref 礼貌限速
+            if queue_dirty:
+                with _lock:
+                    _save_locked(doc)   # 验收 M3：收尾兜底落盘
             ensure_citekeys(doc)
         finally:
             _enrich_state.update(running=False, phase="", finished_at=_now())
@@ -685,7 +729,7 @@ def _initials(given):
 
 def merge_into_scan(scan):
     """题录并入扫描结果：p.ref（全字段）；重建 scan.authors（结构化优先，正则兜底）。"""
-    doc = load()
+    doc = snapshot()
     files = doc["files"]
     structured_files = set()
     agg = {}
@@ -697,7 +741,7 @@ def merge_into_scan(scan):
             p["ref"] = {k: rec.get(k) for k in
                         ("type", "title", "authors", "container", "container-short",
                          "volume", "issue", "pages", "date", "year", "doi", "url",
-                         "publisher", "lang", "citekey", "source", "verified")}
+                         "publisher", "lang", "citekey", "source", "verified", "updated")}
             if rec.get("doi"):
                 structured_files.add(p["file"])
                 for a in rec.get("authors") or []:
@@ -745,30 +789,34 @@ def merge_into_scan(scan):
 
 
 def stats(scan=None):
+    """题录完整度统计。口径 = 唯一 PDF 文件（跨主题副本去重——验收 n6）。"""
     import scanner
     scan = scan or scanner.scan_library()
-    mains = [p for t in scan["topics"] for p in t["papers"]
-             if not (p.get("is_sm") or p.get("is_dup"))]
-    doc = load()
+    doc = snapshot()
     files = doc["files"]
     by_source = {}
     n_ref = n_doi = n_title = n_verified = n_full = 0
-    for p in mains:
-        r = files.get(p["file"])
-        if r:
-            n_ref += 1
-            by_source[r.get("source", "")] = by_source.get(r.get("source", ""), 0) + 1
-            if r.get("doi"):
-                n_doi += 1
-            if r.get("title"):
-                n_title += 1
-            if r.get("verified"):
-                n_verified += 1
-            if all(r.get(k) for k in ("doi", "title", "authors", "year")):
-                n_full += 1
-        elif re.search(r"10\.\d{4,9}/", p.get("citation") or ""):
-            n_doi += 1   # 引用文本里有 DOI 但尚未解析入库
-    return {"total": len(mains), "with_ref": n_ref, "with_doi": n_doi,
+    seen = set()
+    for t in scan["topics"]:
+        for p in t["papers"]:
+            if p.get("is_sm") or p.get("is_dup") or p["file"] in seen:
+                continue
+            seen.add(p["file"])
+            r = files.get(p["file"])
+            if r:
+                n_ref += 1
+                by_source[r.get("source", "")] = by_source.get(r.get("source", ""), 0) + 1
+                if r.get("doi"):
+                    n_doi += 1
+                if r.get("title"):
+                    n_title += 1
+                if r.get("verified"):
+                    n_verified += 1
+                if all(r.get(k) for k in ("doi", "title", "authors", "year")):
+                    n_full += 1
+            elif re.search(r"10\.\d{4,9}/", p.get("citation") or ""):
+                n_doi += 1   # 引用文本里有 DOI 但尚未解析入库
+    return {"total": len(seen), "with_ref": n_ref, "with_doi": n_doi,
             "with_title": n_title, "verified": n_verified, "full": n_full,
             "by_source": by_source, "pending_dois": len(doc.get("pending_dois", [])),
             "enrich": enrich_status()}

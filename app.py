@@ -155,7 +155,11 @@ class Handler(BaseHTTPRequestHandler):
             库为空时先跑一次离线构建（引用行解析+池反哺，<1s）。"""
             if not refs.load()["files"]:
                 refs.build_offline()
-            return self._json({"files": refs.load()["files"], "stats": refs.stats()})
+            doc = refs.snapshot()   # 验收 M4：锁内深拷贝，避免与补全线程竞争
+            return self._json({"files": doc["files"], "stats": refs.stats()})
+        if route == "/api/refs/progress":
+            """轻量补全进度（验收 m5：轮询不再触发全库扫描）。"""
+            return self._json(refs.enrich_status())
         if route == "/api/cites":
             """引用建议边（2026-09-29 移出 /api/data：全量计算 ~1.5s 拖慢启动）。
             带详解 mtime 签名缓存，详解/内容简介未变时复用；时间线/工作台按需后台加载。"""
@@ -405,10 +409,16 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _post_refs(body):
-        """题录手工编辑：{file, patch} → refs.update（白名单字段 + verified 切换）。"""
+        """题录手工编辑：{file, patch} → refs.update（白名单字段 + verified 切换）。
+        验收 m4：首次为某文件建记录时校验其确在库内（防幻影记录）。"""
         fn = os.path.basename(str(body.get("file") or ""))
         if not fn:
             raise ValueError("缺少 file 参数")
+        if fn not in refs.load()["files"]:
+            phd_files, _ = scanner.scan_phd()
+            topics = scanner.scan_topics(phd_files)
+            if not any(p["file"] == fn for t in topics for p in t["papers"]):
+                raise ValueError("库内不存在该文件: " + fn)
         return refs.update(fn, body.get("patch") or {})
 
     @staticmethod

@@ -380,12 +380,14 @@ let _enrichTimer = null;
 function pollEnrich() {
   clearInterval(_enrichTimer);
   _enrichTimer = setInterval(async () => {
-    await fetchRefs();
-    const e = (state.refs && state.refs.stats && state.refs.stats.enrich) || {};
-    if (!e.running) {
-      clearInterval(_enrichTimer);
-      refreshData();
-    }
+    try {
+      const e = await (await fetch("/api/refs/progress")).json();
+      if (!e.running) {
+        clearInterval(_enrichTimer);
+        await fetchRefs();
+        refreshData();
+      }
+    } catch (e) { /* 下轮再查 */ }
   }, 2000);
 }
 async function refreshNav() {
@@ -465,7 +467,6 @@ function vDashboard() {
         </div>
       </div>
     </div>`;
-  renderRefStats();
 }
 
 function allPapers() {
@@ -871,8 +872,8 @@ async function vPaperDetail(file) {
     try { await post("/api/refs/enrich", { files: [file] }); } catch (e) { /* 忽略 */ }
     const timer = setInterval(async () => {
       try {
-        const s = await (await fetch("/api/refs")).json();
-        if (!(s.stats && s.stats.enrich && s.stats.enrich.running)) {
+        const e = await (await fetch("/api/refs/progress")).json();
+        if (!e.running) {
           clearInterval(timer);
           rfEnrich.disabled = false;
           rfEnrich.textContent = "🌐 联网补全此篇";
