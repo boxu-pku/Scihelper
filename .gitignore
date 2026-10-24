@@ -1,0 +1,8 @@
+__pycache__/
+.mimosa/
+_server.log
+*.log
+data/userdata.json
+data/crossref_cache/
+data/pdftext/
+data/userdata.bak*

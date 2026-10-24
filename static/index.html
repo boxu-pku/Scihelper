@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>研究文献库浏览器</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">▍</span>研究文献库<span class="brand-sub">浏览器</span>
+  </div>
+  <nav id="nav">
+    <a href="#/library" data-nav="library">文献库</a>
+    <a href="#/authors" data-nav="authors">作者</a>
+    <a href="#/pool" data-nav="pool">文献池<span class="nav-badge" id="nav-pool-badge" style="display:none"></span></a>
+    <a href="#/queue" data-nav="queue">阅读队列<span class="nav-badge" id="nav-queue-badge" style="display:none"></span></a>
+    <a href="#/reports" data-nav="reports">日报</a>
+    <a href="#/matrix" data-nav="matrix">矩阵</a>
+    <a href="#/todos" data-nav="todos">待办</a>
+    <a href="#/qa" data-nav="qa">问题面板<span class="nav-badge" id="nav-qa-badge" style="display:none"></span></a>
+    <a href="#/journal" data-nav="journal">探索笔记</a>
+    <a href="#/knowledge" data-nav="knowledge">知识库</a>
+    <a href="#/docs" data-nav="docs">其他文档</a>
+  </nav>
+</header>
+<main id="view" class="container">
+  <div class="loading">正在扫描文献库…</div>
+</main>
+<footer id="footer" class="footer"></footer>
+<script>
+/* MathJax 配置：$...$ 行内公式、$$...$$ 独立公式；代码块跳过 */
+window.MathJax = {
+  tex: {
+    inlineMath: [["$", "$"], ["\\(", "\\)"]],
+    displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+    processEscapes: true
+  },
+  options: { skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"] },
+  svg: { fontCache: "global" },
+  startup: { typeset: false }
+};
+</script>
+<script src="/static/mathjax-tex-svg.js"></script>
+<script src="/static/marked.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

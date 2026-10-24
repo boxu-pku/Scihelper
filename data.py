@@ -1,0 +1,633 @@
+# -*- coding: utf-8 -*-
+"""data.py — 用户研究数据存储（星级/优先级/状态/标签/矩阵/笔记/速记/想读）。
+
+设计原则：
+- 开放格式：笔记为 D:\\Re-Kang\\研究文献库\\我的笔记\\<论文名>.md（Markdown，可外部编辑）；
+  其余元数据为 文献库浏览器\\data\\userdata.json（JSON，原子写入）。
+- 以 PDF 文件名（含扩展名，库内唯一）为主键——每日任务偶发的文件夹移动不影响数据。
+"""
+import json
+import os
+import re
+import threading
+from datetime import datetime
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+LIB_ROOT = os.path.dirname(APP_DIR) + os.sep
+DATA_DIR = os.path.join(APP_DIR, "data")
+USERDATA = os.path.join(DATA_DIR, "userdata.json")
+NOTES_DIR = os.path.join(LIB_ROOT, "我的笔记")
+
+_lock = threading.RLock()  # 可重入：update_paper 持锁内部还要调 load()
+_cache = None
+_cache_mtime = None   # 2026-08-23：userdata.json 被外部工具修改时自动失效缓存重读
+
+VALID_STATUS = ("unread", "skim", "deep", "reviewed")   # 未读/略读/精读/已复盘
+VALID_PRIORITY = ("", "high", "mid", "low")             # 无/高/中/低
+MATRIX_FIELDS = ("type", "material", "pressure", "facility", "diagnostics", "result")
+# 2026-08-28 issue 13:22：矩阵增加"类别"字段 type ∈ 实验/理论/模拟；
+# 理论/模拟类论文的 facility 字段语义切换为"计算方法"（前端标签联动）
+VALID_RTYPE = ("experiment", "theory", "simulation")
+POOL_STATUS = ("pending", "downloaded")        # 文献池条目状态：待处理 / 已下载入库（自动判定）
+# 相关度 rele：0=未评级；用户评 1–5。1–2=低相关（不再下载，可清空）；3–5=相关（正向偏好信号）
+
+
+def _now():
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def _safe_stem(filename):
+    """PDF 文件名 → 安全的笔记文件名主干（去扩展名、去路径分隔符与非法字符）。"""
+    stem = os.path.splitext(os.path.basename(filename))[0]
+    return re.sub(r'[\\/:*?"<>|]', "_", stem).strip()
+
+
+def _new_doc():
+    return {"papers": {}, "quick_notes": [], "wishlist": [], "pool": [], "read_log": [],
+            "followed_authors": [], "citation_links": {}, "citation_ignored": [],
+            "knowledge_dirs": []}
+
+
+def _pool_id(e):
+    """文献池条目稳定主键：优先 DOI，否则首个链接。"""
+    if e.get("doi"):
+        return "doi:" + str(e["doi"]).lower().strip()
+    return "url:" + str(e.get("url") or "")
+
+
+def load():
+    """读取（并缓存）userdata.json；文件被外部修改（mtime 变化）或不存在时（重）读。"""
+    global _cache, _cache_mtime
+    with _lock:
+        mtime = os.path.getmtime(USERDATA) if os.path.isfile(USERDATA) else None
+        if _cache is not None and mtime == _cache_mtime:
+            return _cache
+        if mtime is not None:
+            try:
+                with open(USERDATA, "r", encoding="utf-8") as f:
+                    _cache = json.load(f)
+                    _cache.setdefault("papers", {})
+                    _cache.setdefault("quick_notes", [])
+                    _cache.setdefault("wishlist", [])
+                    _cache.setdefault("pool", [])
+                    _cache.setdefault("read_log", [])
+                    # 2026-08-27 issue 批次：作者关注 / 引用边 / 知识库目录
+                    _cache.setdefault("followed_authors", [])
+                    _cache.setdefault("citation_links", {})
+                    _cache.setdefault("citation_ignored", [])
+                    _cache.setdefault("knowledge_dirs", [])
+                    # 2026-08-23 分栏：旧速记条目补 kind（默认"note"=普通速记）
+                    for q in _cache["quick_notes"]:
+                        if q.get("kind") not in QUICK_KINDS:
+                            q["kind"] = "note"
+                    # 2026-08-23 文献池：状态/相关度规范化（旧 rejected → 低相关 rele=1）
+                    for e in _cache["pool"]:
+                        if e.get("status") not in POOL_STATUS:
+                            if e.get("status") == "rejected":
+                                e.setdefault("rele", 1)
+                            e["status"] = "pending"
+                        try:
+                            e["rele"] = max(0, min(5, int(e.get("rele", 0) or 0)))
+                        except (TypeError, ValueError):
+                            e["rele"] = 0
+                        if not e.get("id"):
+                            e["id"] = _pool_id(e)
+                    _cache_mtime = mtime
+                    return _cache
+            except (OSError, json.JSONDecodeError):
+                pass  # 损坏则重建
+        doc = _new_doc()
+        _cache = doc
+        _save_locked(doc)
+        return doc
+
+
+def _save_locked(doc):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = USERDATA + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, USERDATA)
+
+
+# ---------------------------------------------------------------- 论文元数据
+
+def update_paper(filename, patch):
+    """patch: {rating,priority,status,tags,matrix,queued} 中任意子集。"""
+    with _lock:
+        doc = load()
+        rec = doc["papers"].setdefault(filename, {})
+        if "rating" in patch:
+            rec["rating"] = max(0, min(5, int(patch["rating"] or 0)))
+        if "priority" in patch:
+            p = patch["priority"] or ""
+            rec["priority"] = p if p in VALID_PRIORITY else ""
+        if "status" in patch:
+            s = patch["status"] or "unread"
+            rec["status"] = s if s in VALID_STATUS else "unread"
+        if "tags" in patch and isinstance(patch["tags"], list):
+            rec["tags"] = [str(t).strip() for t in patch["tags"] if str(t).strip()][:12]
+        if "comment" in patch:   # 2026-09-08 issue 11:23：人工评注——09-05 只接了前端/池通路，papers 后端此处漏写致卡片评注不生效
+            c = str(patch["comment"] or "").strip()
+            rec["comment"] = c[:500]
+        if "matrix" in patch and isinstance(patch["matrix"], dict):
+            m = rec.setdefault("matrix", {})
+            for k in MATRIX_FIELDS:
+                if k in patch["matrix"]:
+                    m[k] = str(patch["matrix"][k]).strip()[:200]
+            # 2026-08-29 issue 13:50：手动保存矩阵信息后清除"自动预填"标记（此后以手填为准）
+            if rec.get("matrix_auto"):
+                rec.pop("matrix_auto", None)
+        if "queued" in patch:
+            rec["queued"] = bool(patch["queued"])
+        # 2026-09-05 issue 11:08：人工评注（卡片页醒目展示）
+        if "comment" in patch:
+            c = str(patch["comment"]).strip()[:500]
+            if c:
+                rec["comment"] = c
+            else:
+                rec.pop("comment", None)
+        rec["updated"] = _now()
+        _save_locked(doc)
+        return rec
+
+
+def filter_cite_suggest(edges):
+    """引用建议边过滤：去掉已忽略/已确认的，截 400（merge_into_scan 与 /api/cites 共用）。
+
+    2026-09-29：建议边改为 /api/cites 按需提供（启动提速），过滤逻辑抽此共用。"""
+    doc = load()
+    ignored = {tuple(e) for e in doc.get("citation_ignored", [])}
+    confirmed = {(src, dst) for src, dsts in (doc.get("citation_links") or {}).items()
+                 for dst in (dsts or [])}
+    return [e for e in (edges or [])
+            if (e["src"], e["dst"]) not in ignored
+            and (e["src"], e["dst"]) not in confirmed][:400]
+
+
+def merge_into_scan(scan):
+    """把用户元数据合并进 scan_library() 的结果（就地补充 papers 字段）。"""
+    doc = load()
+    by_file = doc["papers"]
+    followed = set(doc.get("followed_authors", []))
+    import re as _re
+    for topic in scan["topics"]:
+        for p in topic["papers"]:
+            rec = by_file.get(p["file"], {})
+            p["rating"] = rec.get("rating", 0)
+            p["priority"] = rec.get("priority", "")
+            p["status"] = rec.get("status", "unread")
+            p["tags"] = rec.get("tags", [])
+            p["matrix"] = rec.get("matrix", {})
+            p["matrix_auto"] = bool(rec.get("matrix_auto"))   # 2026-08-29 issue 13:50：自动预填标记
+            # 2026-08-28 issue 13:22：文献矩阵 type 手填值覆盖 scanner 自动初判
+            mt = (rec.get("matrix") or {}).get("type")
+            if mt in VALID_RTYPE:
+                p["rtype"] = mt
+            elif not p.get("rtype"):
+                p["rtype"] = "experiment"
+            p["queued"] = bool(rec.get("queued", False))
+            p["comment"] = rec.get("comment", "")   # 2026-09-05 issue 11:08：人工评注
+            p["has_note"] = note_exists(p["file"])
+            if not p.get("is_thesis"):
+                # 关注学者徽标：citation 中出现被关注姓氏（词边界匹配）
+                p["follow_hits"] = [a for a in sorted(followed)
+                                    if _re.search(r"(?:[A-Z]\.\s*){0,3}" + _re.escape(a) + r"\b",
+                                                  p.get("citation") or "")]
+    scan["quick_notes"] = doc["quick_notes"]
+    scan["wishlist"] = doc["wishlist"]
+    scan["followed_authors"] = sorted(followed)
+    # 引用边：确认边（citation_links）+ 建议边（scanner 的 cite_suggest 减去已忽略）
+    confirmed = []
+    for src, dsts in (doc.get("citation_links") or {}).items():
+        for dst in dsts or []:
+            confirmed.append({"src": src, "dst": dst})
+    scan["citation_edges"] = confirmed
+    # 2026-09-29：cite_suggest 已移出 scan_library（启动提速），建议边走 /api/cites 按需加载
+    scan["citation_suggest"] = filter_cite_suggest(scan.pop("cite_suggest", []))
+    pool = doc.get("pool", [])
+    # 已下载自动判定：池条目 DOI 出现在库内任一论文的引用串中 → downloaded（另有每日任务按 DOI 核销）
+    doi_map = _build_doi_map(scan)
+    for e in pool:
+        if e.get("status") != "downloaded" and e.get("doi"):
+            hit = doi_map.get(str(e["doi"]).strip().lower())
+            if hit:
+                e["status"] = "downloaded"
+                e.setdefault("file", hit)
+        # 2026-09-03 issue 13:27/13:24：主题归类 + AI 重要度（每次按规则重算，规则可迭代）
+        e["theme"] = _pool_theme(e)
+        e["imp"] = _pool_imp(e)
+    scan["pool"] = pool
+    # 池中（徽标数）= 非已下载 且 （未评级 或 相关度 3–5）；低相关 1–2 不计入
+    scan["pool_pending"] = sum(
+        1 for e in pool if e.get("status") != "downloaded" and not e.get("dl_fail")
+        and (e.get("rele", 0) == 0 or e.get("rele", 0) >= 3))
+    scan["read_log"] = doc.get("read_log", [])
+    scan["queue_count"] = sum(1 for t in scan["topics"] for p in t["papers"] if p["queued"])
+    return scan
+
+
+# ------------------------------------------- 2026-08-27 issue 批次：作者关注 / 引用边 / 知识库目录
+
+def follow_author(name, on=True):
+    with _lock:
+        doc = load()
+        name = str(name).strip()[:60]
+        lst = doc.setdefault("followed_authors", [])
+        if on and name and name not in lst:
+            lst.append(name)
+        elif not on and name in lst:
+            lst.remove(name)
+        _save_locked(doc)
+
+
+def toggle_citation(src, dst, on=True):
+    """确认 / 撤销一条引用边（src 引用了 dst）。"""
+    with _lock:
+        doc = load()
+        links = doc.setdefault("citation_links", {})
+        lst = links.setdefault(str(src)[:200], [])
+        if on and dst not in lst:
+            lst.append(dst)
+        elif not on and dst in lst:
+            lst.remove(dst)
+            if not lst:
+                links.pop(src, None)
+        # 撤销同时记入忽略（建议列表不再出现）
+        ig = doc.setdefault("citation_ignored", [])
+        pair = [str(src)[:200], str(dst)[:200]]
+        if not on and pair not in ig:
+            ig.append(pair)
+        _save_locked(doc)
+
+
+def ignore_citation(src, dst):
+    with _lock:
+        doc = load()
+        ig = doc.setdefault("citation_ignored", [])
+        pair = [str(src)[:200], str(dst)[:200]]
+        if pair not in ig:
+            ig.append(pair)
+        _save_locked(doc)
+
+
+def list_knowledge_dirs():
+    """知识库目录（issue ts 17:00）：默认含 VISOPP/docs，用户可增删。"""
+    doc = load()
+    dirs = list(doc.get("knowledge_dirs") or [])
+    default = r"D:\My_app\VISOPP\docs"
+    if default not in dirs:
+        dirs.insert(0, default)
+    return [d for d in dirs if os.path.isdir(d)]
+
+
+def add_knowledge_dir(path):
+    with _lock:
+        doc = load()
+        p = os.path.normpath(str(path).strip())
+        if os.path.isdir(p):
+            lst = doc.setdefault("knowledge_dirs", [])
+            if p not in lst:
+                lst.append(p)
+            _save_locked(doc)
+            return p
+    raise ValueError("目录不存在: " + str(path))
+
+
+def remove_knowledge_dir(path):
+    with _lock:
+        doc = load()
+        lst = doc.get("knowledge_dirs") or []
+        p = os.path.normpath(str(path))
+        if p in lst:
+            lst.remove(p)
+            _save_locked(doc)
+
+
+def _build_doi_map(scan):
+    """从库内论文引用串提取 DOI → 文件名 映射（供文献池已下载自动判定）。"""
+    import re
+    m = {}
+    pat = re.compile(r'(10\.\d{4,9}/[^\s)"\]]+)')
+    for t in scan["topics"]:
+        for p in t["papers"]:
+            for doi in pat.findall(p.get("citation") or ""):
+                doi = doi.rstrip(".,;").lower()
+                m.setdefault(doi, p["file"])
+    return m
+
+
+# ---------------- 2026-09-03 issue 13:27/13:24：文献池按主题归类 + AI 重要度初判
+# 规则顺序即优先级（具体/新建主题在前，通用方法类在后）；匹配范围 topic > 标题 > 备注
+POOL_THEME_RULES = [
+    ("00_声速测量", ["声速测量", "声速", "sound velocity", "sound speed", "侧向稀疏", "侧卸载", "侧向卸载"]),  # 2026-09-08 issue 11:17：以 Li 2018 PRL 为核心新建，编号前置；"声速"自 05 规则移入
+    ("19_HOPG与六方金刚石", ["hopg", "六方金刚石", "lonsdaleite", "纤锌矿金刚石", "石墨-金刚石", "石墨→金刚石", "石墨到金刚石"]),
+    ("20_HMX与含能材料", ["hmx", "tatb", "含能材料", "含能晶体", "炸药", "pbx", "高爆炸药", "起爆", "爆轰", "detonation", "awsd", "lx-14", "lx14", "lx-04", "lx04", "energetic material"]),  # 2026-09-29 issue 18:43：HMX 专集并入主题库（原 HMX论文文献 文件夹），含能材料线
+    ("18_模拟实验对照与驱动反推", ["模拟-实验", "模拟对照", "驱动反推", "驱动标定", "反推", "辐射驱动温度", "自相似", "hohlraum", "能量失配", "后shot", "postshot", "点火标度", "ignition scal", "驱动源"]),
+    ("17_stopping_power", ["stopping power", "stopping", "阻止本领", "能量沉积"]),
+    ("16_辐射流体弹塑性与强度", ["弹塑性", "强度模型", "本构", "屈服强度", "塑性流", "scg", "ptw", "solid 模块", "solid模块", "动载响应", "spall", "层裂"]),
+    ("14_二次冲击与再压缩", ["double shock", "二次冲击", "双冲击", "再压缩", "反射冲击", "再冲击", "self-impedance", "self-im", "渡越时间", "追赶稀疏"]),
+    ("13_激光烧蚀与能量耦合", ["烧蚀", "ablation", "能量耦合", "激光等离子体", "inverse bremsstrahlung", "ib 吸收", "laser plasma"]),
+    ("12_X射线照相与成像诊断", ["x射线照相", "radiograph", "成像诊断", "xrd", "x射线衍射", "照相", "hplase", "xrts", "x射线 thomson", "背光"]),
+    ("15_纯数值模拟与复现", ["纯模拟", "纯数值模拟", "radiation hydro", "辐射流体模拟", "multi 一维", "flash 模拟", "flash模拟", "hydra"]),
+    ("05_VISAR与SOP诊断", ["visar", "sop", "条纹", "标准具", "测速", "干涉仪", "interferom", "photonic doppler", "pdi", "诊断"]),
+    ("09_LiH与空间核电源", ["lih", "lid", "锂氢", "空间核电源"]),
+    ("06_H2O与超离子冰", ["h2o", "超离子", "superionic", "冰Ⅶ", "冰vii", "钻石雨", "水-氨", "水氨", "甲烷混合", "冰巨星", "水层", "水的冲击", "水冲击"]),
+    ("04_氢氦与金属氢", ["金属氢", "氢氦", "液氘", "deuterium", "hydrogen", "helium", "氦", "氘", "氢"]),
+    ("03_碳与金刚石", ["金刚石", "diamond", "无定形碳", "类金刚石", "石墨", "carbon", "碳"]),
+    ("08_B4C与硼化物", ["b4c", "硼化", "boron"]),
+    ("02_MgO与硅酸盐_行星地幔", ["mgo", "硅酸盐", "镁橄榄石", "橄榄石", "bridgmanite", "perovskite", "brucite", "enstatite", "行星地幔", "下地幔"]),
+    ("01_非定常波与冲击波方法", ["非定常", "衰减冲击", "decaying shock", "阻抗匹配", "impedance matching", "hugoniot", "冲击波方法", "冲击波"]),
+    ("10_状态方程理论计算", ["物态方程", "状态方程", "eos", "第一性原理", "dft", "pimc", "路径积分", "机器学习势", "随机采样", "理论计算", "自由能"]),
+    ("07_实验数据分析与机器学习", ["机器学习", "深度学习", "neural", "dnn", "神经网络", "贝叶斯", "代理模型", "数据分析", "数据驱动"]),
+    ("11_破碎弹丸注入与破裂缓解", ["弹丸注入", "破碎弹丸", "破裂缓解"]),
+]
+
+# AI 重要度初判依据（可解释启发式，显式 imp 字段优先生效）
+_IMP_TOP_JOURNALS = ("nature", "science", "nat. phys", "nat. commun", "phys. rep",
+                     "rev. mod. phys", "phys. rev. lett", "prl", "phys. rev. x", "prx")
+_IMP_MARKS = ("奠基", "开创", "经典", "首个", "首次", "纪录", "里程碑", "综述", "★")
+
+
+def _pool_theme(e):
+    """文献池条目 → 文献库主题文件夹（一级归类，供池内主题筛选）。"""
+    for field in ("topic", "title", "note", "cite"):
+        text = str(e.get(field) or "").lower()
+        for theme, kws in POOL_THEME_RULES:
+            if any(kw.lower() in text for kw in kws):
+                return theme
+    return ""
+
+
+def _pool_imp(e):
+    """AI 重要度 0–5：顶刊 +2、奠基/首创/综述标记 +1、用户相关度 3/4–5 +1/+2。"""
+    text = " ".join(str(e.get(k) or "") for k in ("title", "note", "cite")).lower()
+    s = 0
+    if any(j in text for j in _IMP_TOP_JOURNALS):
+        s += 2
+    if any(k in text for k in _IMP_MARKS):
+        s += 1
+    r = int(e.get("rele", 0) or 0)
+    if r >= 4:
+        s += 2
+    elif r == 3:
+        s += 1
+    return min(5, s)
+
+
+# ---------------------------------------------------------------- 笔记
+
+def note_path(filename):
+    return os.path.join(NOTES_DIR, _safe_stem(filename) + ".md")
+
+
+def note_exists(filename):
+    return os.path.isfile(note_path(filename))
+
+
+def read_note(filename):
+    p = note_path(filename)
+    if not os.path.isfile(p):
+        return ""
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def save_note(filename, text):
+    with _lock:
+        os.makedirs(NOTES_DIR, exist_ok=True)
+        with open(note_path(filename), "w", encoding="utf-8") as f:
+            f.write(text or "")
+        return _now()
+
+
+# ---------------------------------------------------------------- 阅读队列 / 阅读记录
+
+def complete_reading(filename, title="", topic=""):
+    """标记读完：移出阅读队列，并写入永久阅读记录 read_log（成就统计用）。
+    记录带标题/主题快照，文件日后改名也能显示。
+    2026-08-31 issue 16:20：同一文献重复点击不再累积多条记录——已有条目移到最前并刷新时间戳。"""
+    with _lock:
+        doc = load()
+        rec = doc["papers"].get(filename)
+        if rec is not None and "queued" in rec:
+            rec.pop("queued", None)
+            rec["updated"] = _now()
+        log = doc.setdefault("read_log", [])
+        log[:] = [e for e in log if e.get("file") != filename]   # 去重：先移除同文件旧条目
+        log.insert(0, {"file": filename, "title": str(title)[:200],
+                       "topic": str(topic)[:60], "ts": _now()})
+        del log[2000:]
+        _save_locked(doc)
+        return log[0]
+
+
+# ---------------------------------------------------------------- 文献池（检索候选）
+
+def add_pool_entries(entries):
+    """登记检索到的候选文献（每日任务调用）：按 id 去重，只新增——
+    不改动已有条目的 status/reason/file 等用户反馈字段。返回新增条数。"""
+    added = 0
+    with _lock:
+        doc = load()
+        pool = doc.setdefault("pool", [])
+        have = {e.get("id") for e in pool}
+        for e in entries:
+            e = dict(e)
+            e["id"] = e.get("id") or _pool_id(e)
+            if e["id"] in have or e["id"] == "url:":
+                continue
+            e.setdefault("status", "pending")
+            e.setdefault("rele", 0)
+            e.setdefault("reason", "")
+            e.setdefault("file", "")
+            pool.append(e)
+            have.add(e["id"])
+            added += 1
+        if added:
+            _save_locked(doc)
+        return added
+
+
+def update_pool_entry(pid, patch):
+    """用户反馈：relevance（相关度 1–5）；status 仅内部核销用。
+    2026-08-28 issue 12:54：flag_doi=true 标记"DOI/链接错误待核查"，次日每日任务核实修正。"""
+    with _lock:
+        doc = load()
+        for e in doc.get("pool", []):
+            if e.get("id") == pid:
+                if "flag_doi" in patch:
+                    if patch["flag_doi"]:
+                        e["flag_doi"] = True
+                        e["flag_note"] = str(patch.get("flag_note") or "")[:300]
+                    else:
+                        e.pop("flag_doi", None)
+                        e.pop("flag_note", None)
+                    e["updated"] = _now()
+                # 2026-08-30 issue 12:31：dl_fail=true 标记"尝试下载但下载不了"→ 归档页签（可撤销）
+                if "dl_fail" in patch:
+                    if patch["dl_fail"]:
+                        e["dl_fail"] = True
+                        e["dl_note"] = str(patch.get("dl_note") or "")[:300]
+                    else:
+                        e.pop("dl_fail", None)
+                        e.pop("dl_note", None)
+                    e["updated"] = _now()
+                if "relevance" in patch:
+                    try:
+                        e["rele"] = max(0, min(5, int(patch["relevance"] or 0)))
+                    except (TypeError, ValueError):
+                        pass
+                if patch.get("status") in POOL_STATUS:
+                    e["status"] = patch["status"]
+                if "reason" in patch:
+                    e["reason"] = str(patch["reason"])[:500]
+                if "file" in patch:
+                    e["file"] = str(patch["file"])[:300]
+                # 2026-09-05 issue 11:08：池条目人工评注（卡片醒目展示）
+                if "comment" in patch:
+                    c = str(patch["comment"]).strip()[:500]
+                    if c:
+                        e["comment"] = c
+                    else:
+                        e.pop("comment", None)
+                e["updated"] = _now()
+                _save_locked(doc)
+                return e
+        raise ValueError("pool 条目不存在: " + str(pid))
+
+
+def purge_low_relevance():
+    """清空低相关条目（相关度 1–2，用户明确不会再下载）。返回删除条数。"""
+    with _lock:
+        doc = load()
+        before = len(doc.get("pool", []))
+        doc["pool"] = [e for e in doc.get("pool", []) if not (0 < e.get("rele", 0) < 3)]
+        removed = before - len(doc["pool"])
+        if removed:
+            _save_locked(doc)
+        return removed
+
+
+# ---------------------------------------------------------------- 速记 / 想读
+
+QUICK_KINDS = ("note", "search", "issue", "question")
+# 普通速记 note / 检索需求 search（驱动每日文献检索）/ 问题反馈 issue（驱动维护会话修复）
+
+
+def add_quick_note(text, kind="note"):
+    with _lock:
+        doc = load()
+        k = kind if kind in QUICK_KINDS else "note"
+        rec = {"ts": _now(), "text": str(text)[:2000], "kind": k}
+        if k == "issue":
+            rec["status"] = "open"   # open → resolved（由每日任务/维护会话标记）
+        doc["quick_notes"].insert(0, rec)
+        doc["quick_notes"] = doc["quick_notes"][:500]
+        _save_locked(doc)
+
+
+def resolve_quick_note(ts, resolution=""):
+    """把一条问题反馈标记为已解决（每日任务/维护会话修复后调用）。"""
+    with _lock:
+        doc = load()
+        for q in doc["quick_notes"]:
+            if q["ts"] == ts:
+                q["status"] = "resolved"
+                q["resolved_ts"] = _now()
+                q["resolution"] = str(resolution)[:500]
+        _save_locked(doc)
+
+
+def answer_quick_note(ts, answer=""):
+    """2026-09-05 issue 11:12：问题面板——给 kind:question 速记写入
+    基于文献的答案（含出处）；由每日任务/维护会话调用。不改问题原文。
+    2026-09-08 issue 10:26：ts 亦可在 follow_ups 内匹配（追问作答）。"""
+    with _lock:
+        doc = load()
+        for q in doc["quick_notes"]:
+            if q.get("kind") != "question":
+                continue
+            if q["ts"] == ts:
+                q["answer"] = str(answer)[:4000]
+                q["answer_ts"] = _now()
+            for fu in q.get("follow_ups") or []:
+                if fu.get("ts") == ts:
+                    fu["answer"] = str(answer)[:4000]
+                    fu["answer_ts"] = _now()
+        _save_locked(doc)
+
+
+def add_follow_up(ts, text=""):
+    """2026-09-08 issue 10:26：问题面板——对指定问题追加追问。
+    在该 kind:question 速记的 follow_ups 数组追加 {ts, text, answer, answer_ts}，
+    追问的回答由每日任务基于文献库补写（同主问流程）。返回是否成功。"""
+    text = str(text).strip()
+    if not text:
+        return False
+    with _lock:
+        doc = load()
+        for q in doc["quick_notes"]:
+            if q.get("kind") == "question" and q["ts"] == ts:
+                q.setdefault("follow_ups", []).append({
+                    "ts": _now(), "text": text[:500], "answer": "", "answer_ts": "",
+                })
+                _save_locked(doc)
+                return True
+        return False
+
+
+def remove_quick_note(ts):
+    with _lock:
+        doc = load()
+        doc["quick_notes"] = [q for q in doc["quick_notes"] if q["ts"] != ts]
+        _save_locked(doc)
+
+
+def archive_resolved_issues(min_age_days=7):
+    """把已解决且超过 min_age_days 的问题反馈移入 issue_archive（issue ts 22:54/23:08 归档清理）。
+    只归档带有 resolution 回复说明的条目（23:08 要求：归档前必须有给用户看的回复）；
+    速记浮层不再显示，全文保留在 userdata.json 供追溯。返回归档条数。"""
+    from datetime import datetime, timedelta
+    with _lock:
+        doc = load()
+        cutoff = (datetime.now() - timedelta(days=min_age_days)).strftime("%Y-%m-%d %H:%M")
+        keep, moved = [], []
+        for q in doc["quick_notes"]:
+            if (q.get("kind") == "issue" and q.get("status") == "resolved"
+                    and (q.get("resolved_ts") or "") < cutoff
+                    and (q.get("resolution") or "").strip()):
+                moved.append(q)
+            else:
+                keep.append(q)
+        if moved:
+            doc["quick_notes"] = keep
+            arc = doc.setdefault("issue_archive", [])
+            arc[0:0] = moved  # 新归档放前面
+            _save_locked(doc)
+        return len(moved)
+
+
+def add_wishlist(text):
+    with _lock:
+        doc = load()
+        doc["wishlist"].insert(0, {"ts": _now(), "text": str(text)[:500]})
+        doc["wishlist"] = doc["wishlist"][:300]
+        _save_locked(doc)
+
+
+def remove_wishlist(ts):
+    with _lock:
+        doc = load()
+        doc["wishlist"] = [w for w in doc["wishlist"] if w["ts"] != ts]
+        _save_locked(doc)
+
+
+if __name__ == "__main__":
+    d = load()
+    print("papers:", len(d["papers"]), "| quick:", len(d["quick_notes"]),
+          "| wishlist:", len(d["wishlist"]))
+    print("userdata:", USERDATA)
