@@ -372,18 +372,97 @@ function renderRefStats() {
     <div class="ref-stat-btns">
       <button class="btn small" id="refs-build">⚙ 离线解析（引用行+池）</button>
       <button class="btn primary small" id="refs-enrich" ${e.running ? "disabled" : ""}>🌐 联网补全（后台，Crossref）</button>
+      <button class="btn small" id="refs-missing">📋 缺口清单</button>
+      <button class="btn small" id="refs-dupes">👥 重复检测</button>
+      <button class="btn small" id="pdf-index">📕 PDF 全文索引</button>
       <span class="muted small" id="refs-hint">${e.running ? "" : (e.finished_at ? "上次补全：" + e.finished_at : "")}</span>
-    </div>`;
+    </div>
+    <div id="ref-detail" style="margin-top:10px"></div>`;
   $("#refs-build").onclick = async () => {
     $("#refs-hint").textContent = "解析中…";
     const r = await post("/api/refs/build", {});
-    $("#refs-hint").textContent = `新建 ${r.created ?? 0} 条，补空 ${r.filled ?? 0} 条 ✓`;
+    $("#refs-hint").textContent = `新建 ${r.created ?? 0} 条，补空/重建 ${r.filled ?? 0} 条 ✓`;
     await fetchRefs(); refreshData();
   };
   $("#refs-enrich").onclick = async () => {
     const r = await post("/api/refs/enrich", {});
     $("#refs-hint").textContent = r.started ? `已启动：${r.total} 篇排队（PDF 提取 + Crossref）` : (r.reason || "");
     if (r.started) pollEnrich();
+  };
+  $("#refs-missing").onclick = () => renderMissingList();
+  $("#refs-dupes").onclick = () => renderDupesList();
+  $("#pdf-index").onclick = () => renderPdfIndex();
+}
+
+/* P4：缺口清单（缺 DOI/题名/年份，可逐条或批量补全） */
+async function renderMissingList() {
+  const box = $("#ref-detail");
+  box.innerHTML = '<div class="muted small">读取缺口清单…</div>';
+  const d = await (await fetch("/api/refs/missing")).json();
+  const gapLabel = { doi: "DOI", title: "题名", year: "年份" };
+  const rows = (d.missing || []).slice(0, 120).map(x => `
+    <div class="miss-row">
+      <span class="miss-label">${esc(x.label)}</span>
+      <span class="miss-gaps">${x.is_thesis ? "🎓 " : ""}${x.gaps.map(g => "缺" + (gapLabel[g] || g)).join("·")}</span>
+      <button class="btn ghost small" data-miss-fix="${esc(x.file)}" title="PDF 提取 + Crossref 补全此篇">补全</button>
+    </div>`).join("");
+  box.innerHTML = `
+    <div class="section-title" style="font-size:.9rem">缺口清单（${(d.missing || []).length} 篇 / 共 ${d.total}；${(d.missing || []).filter(x => x.no_record).length} 篇完全无题录）</div>
+    <div class="muted small" style="margin:-4px 0 8px">「补全」走 PDF 首页提取 → Crossref 联网；批量用上方「🌐 联网补全」（全库缺口排队）</div>
+    <div class="miss-list">${rows || '<div class="muted small">没有缺口 🎉</div>'}</div>`;
+  box.querySelectorAll("[data-miss-fix]").forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "…";
+    await post("/api/refs/enrich", { files: [b.dataset.missFix] });
+    b.textContent = "已排队 ✓";
+    setTimeout(renderMissingList, 2500);
+  });
+}
+
+/* P4：重复检测报告（同 DOI / 同题名） */
+async function renderDupesList() {
+  const box = $("#ref-detail");
+  box.innerHTML = '<div class="muted small">检测中…</div>';
+  const d = await (await fetch("/api/refs/dupes")).json();
+  if (!(d.pairs || []).length) {
+    box.innerHTML = '<div class="muted small">未发现 DOI / 题名重复的条目对 ✓</div>';
+    return;
+  }
+  box.innerHTML = `
+    <div class="section-title" style="font-size:.9rem">疑似重复（${d.pairs.length} 对 · 仅报告，请人工判断后处理文件）</div>
+    ${d.pairs.map(p => `
+      <div class="miss-row" style="flex-wrap:wrap">
+        <span class="miss-gaps">${p.by === "doi" ? "同 DOI" : "同题名"}</span>
+        ${p.files.map(fn => `<a href="#/paper/${encodeURIComponent(fn)}" style="color:var(--primary);font-size:.82rem">${esc(p.meta[fn].label)}</a>`).join(" ⇄ ")}
+      </div>`).join("")}`;
+}
+
+/* P4：PDF 全文索引状态与构建 */
+async function renderPdfIndex() {
+  const box = $("#ref-detail");
+  const st = await (await fetch("/api/pdftext/status")).json();
+  const stat = state.data.stats || {};
+  box.innerHTML = `
+    <div class="section-title" style="font-size:.9rem">PDF 全文索引（文献库搜索 📄 PDF 开关的数据源）</div>
+    <div class="ref-stat-line">已缓存 <b>${st.cached ?? 0}</b> 个 PDF（${fmtSize(st.size ?? 0)}）
+      ${st.running ? `· <span class="ref-running">构建中 ${st.done}/${st.total}…</span>` : (st.finished_at ? `· 上次构建 ${st.finished_at}` : "")}</div>
+    <div style="margin-top:6px">
+      <button class="btn primary small" id="pdf-build" ${st.running ? "disabled" : ""}>${st.cached ? "🔄 刷新索引（增量，mtime 变化才重抽）" : "📕 构建全文索引（全库约 30 秒，后台）"}</button>
+      <span class="muted small">增量更新：新入库 PDF 自动识别；文献库共 ${stat.pdf_total ?? "?"} 个 PDF</span>
+    </div>`;
+  const b = $("#pdf-build");
+  if (b) b.onclick = async () => {
+    const r = await post("/api/pdftext/build", {});
+    if (!r.started) return;
+    const timer = setInterval(async () => {
+      const s2 = await (await fetch("/api/pdftext/status")).json();
+      if (!s2.running) {
+        clearInterval(timer);
+        renderPdfIndex();
+      } else {
+        const hint = box.querySelector(".ref-stat-line");
+        if (hint) hint.innerHTML = `构建中 <b>${s2.done}/${s2.total}</b>…`;
+      }
+    }, 1500);
   };
 }
 
@@ -895,13 +974,16 @@ function vLibrary(topicId) {
     <h1 class="page-title">文献库</h1>
     <div class="page-sub">顶部搜索全文并按篇目归类；点击卡片标题进入文献工作台（笔记/评级/矩阵）</div>
     <div class="search-bar lib-search">
-      <input id="lib-q" placeholder="全文搜索：关键词 + 回车（日报 / 详解 / 简介 / 我的笔记 全覆盖，结果按篇目归类）" value="${esc(q)}">
+      <input id="lib-q" placeholder="全文搜索：关键词 + 回车（日报 / 详解 / 简介 / 我的笔记 / PDF 正文 全覆盖，结果按篇目归类）" value="${esc(q)}">
+      <label class="ex-inline" title="勾选后同时检索 PDF 正文缓存（英文原文页级命中；未建索引时到待办页构建）"><input type="checkbox" id="lib-pdf" ${state.libPdf === false ? "" : "checked"}>📄 PDF</label>
       <button id="lib-go">搜索</button>
       ${q ? '<button class="btn small" id="lib-clear" style="margin-left:0">返回文献库</button>' : ""}
     </div>
     <div id="lib-body">${q ? '<div class="loading">检索中…</div>' : bodyHtml}</div>`;
 
   const input = $("#lib-q");
+  const pdfBox = $("#lib-pdf");
+  if (pdfBox) pdfBox.onchange = () => { state.libPdf = pdfBox.checked; if (input.value.trim()) vLibrary(topic.id); };
   const run = () => { state.libSearch = input.value.trim(); vLibrary(topic.id); };
   $("#lib-go").onclick = run;
   input.onkeydown = e => { if (e.key === "Enter") run(); };
@@ -965,9 +1047,12 @@ function groupTitle(path, lk) {
 
 async function runLibSearch(q) {
   const body = $("#lib-body");
-  const r = await fetch("/api/search?q=" + encodeURIComponent(q));
-  const res = (await r.json()).results || [];
-  if (!res.length) {
+  const usePdf = state.libPdf !== false;
+  const r = await fetch("/api/search?q=" + encodeURIComponent(q) + (usePdf ? "&pdf=1" : ""));
+  const d = await r.json();
+  const res = d.results || [];
+  const pdfRes = d.pdf_results || [];
+  if (!res.length && !pdfRes.length) {
     body.innerHTML = `<div class="empty-box">没有匹配「${esc(q)}」的内容</div>`;
     return;
   }
@@ -976,6 +1061,16 @@ async function runLibSearch(q) {
   for (const h of res) {
     const g = groups.find(x => x.path === h.path);
     if (g) g.hits.push(h); else groups.push({ path: h.path, hits: [h] });
+  }
+  /* 2026-10-24 P4：PDF 正文命中并入同篇分组（按文件名归并，条目带页码直达链接） */
+  const byFile = {};
+  for (const p of lk.allPapers) if (!byFile[p.file]) byFile[p.file] = p;
+  const pdfByPath = {};
+  for (const h of pdfRes) (pdfByPath[h.path] ||= []).push(h);
+  for (const [path, hits] of Object.entries(pdfByPath)) {
+    const g = groups.find(x => x.path === path);
+    if (g) { g.pdfHits = hits; continue; }
+    groups.push({ path, hits: [], pdfHits: hits });
   }
   /* 2026-09-08 issue 10:54：分词检索——逐关键词高亮（"金刚石 声速"两词都亮） */
   const hl = s => {
@@ -986,20 +1081,26 @@ async function runLibSearch(q) {
     return out;
   };
   body.innerHTML = `
-    <div class="page-sub">「${esc(q)}」命中 ${groups.length} 个篇目、共 ${res.length} 处（按篇目归类）</div>
+    <div class="page-sub">「${esc(q)}」命中 ${groups.length} 个篇目（文档 ${res.length} 处${pdfRes.length ? " · PDF 正文 " + pdfRes.length + " 处" : ""}${d.pdf_uncached ? ` · <span title="尚未建立全文缓存的 PDF 数">另有 ${d.pdf_uncached} 个 PDF 未入索引</span>` : ""}，按篇目归类）</div>
     <div class="grid" style="gap:12px">
-      ${groups.map(g => ({ ...g, _t: groupTitle(g.path, lk) }))
-              .sort((a, b) => (b._t.score - a._t.score) || (b.hits.length - a.hits.length))
+      ${groups.map(g => ({ ...g, _t: g.pdfHits && !g.hits.length
+                        ? { title: (byFile[g.path.split("/").pop()]?.author_year || "") + " — " + (byFile[g.path.split("/").pop()]?.keywords || g.path.split("/").pop()),
+                            kind: "📕 PDF 正文", link: "#/paper/" + encodeURIComponent(g.path.split("/").pop()), score: 18 }
+                        : groupTitle(g.path, lk) }))
+              .sort((a, b) => (b._t.score - a._t.score) || ((b.hits.length + (b.pdfHits?.length || 0)) - (a.hits.length + (a.pdfHits?.length || 0))))
               .map(g => {
         const t = g._t;
         const shown = g.hits.slice(0, 6);
+        const pdfShown = (g.pdfHits || []).slice(0, 4);
         return `<div class="card s-group">
           <div class="s-head">
             <span class="s-kind">${t.kind}</span>
             <a class="s-title" href="${t.link}">${esc(t.title)}</a>
-            <span class="s-count">${g.hits.length} 处</span>
+            <span class="s-count">${g.hits.length + (g.pdfHits?.length || 0)} 处</span>
           </div>
           ${shown.map(h => `<div class="s-hit">… ${hl(h.context)} …</div>`).join("")}
+          ${pdfShown.map(h => `<div class="s-hit pdf-hit">📕 <a href="${fileUrl(h.path)}#page=${h.page}" target="_blank" class="pdf-page" title="浏览器打开并定位该页">第 ${h.page} 页</a> … ${hl(h.context)} …</div>`).join("")}
+          ${(g.pdfHits?.length || 0) > 4 ? `<div class="s-more">PDF 还有 ${g.pdfHits.length - 4} 处</div>` : ""}
           ${g.hits.length > 6 ? `<div class="s-more">还有 ${g.hits.length - 6} 处 — <a href="${t.link}">打开篇目查看</a></div>` : ""}
         </div>`;
       }).join("")}

@@ -788,6 +788,80 @@ def merge_into_scan(scan):
     return scan
 
 
+def missing_list(scan=None):
+    """题录缺口清单（P4 完整度仪表）：缺 DOI / 缺题名 / 缺年份，按缺口数排序。"""
+    import scanner
+    scan = scan or scanner.scan_library()
+    doc = snapshot()
+    files = doc["files"]
+    out, seen = [], set()
+    for t in scan["topics"]:
+        for p in t["papers"]:
+            fn = p["file"]
+            if p.get("is_sm") or p.get("is_dup") or fn in seen:
+                continue
+            seen.add(fn)
+            r = files.get(fn) or {}
+            gaps = []
+            if not r.get("doi") and not re.search(r"10\.\d{4,9}/", p.get("citation") or ""):
+                gaps.append("doi")
+            if not r.get("title"):
+                gaps.append("title")
+            if not r.get("year") and not re.search(r"(19|20)\d{2}", p.get("author_year") or ""):
+                gaps.append("year")
+            if gaps or not r:
+                out.append({"file": fn, "path": p.get("path", ""),
+                            "label": (p.get("author_year") or "") + " " + (p.get("keywords") or "")[:60],
+                            "topic": p.get("topic", ""), "is_thesis": bool(p.get("is_thesis")),
+                            "gaps": gaps if r else ["doi", "title", "year"],
+                            "no_record": not bool(r)})
+    out.sort(key=lambda x: (-len(x["gaps"]), x["file"]))
+    return {"total": len(seen), "missing": out}
+
+
+def _norm_title(s):
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", str(s or "").lower())
+
+
+def dupes_list(scan=None):
+    """重复条目检测（P4）：同 DOI（小写归一）或题名归一化相同 → 报告对（不删）。"""
+    import scanner
+    scan = scan or scanner.scan_library()
+    doc = snapshot()
+    files = doc["files"]
+    by_doi, by_title = {}, {}
+    meta = {}
+    seen = set()
+    for t in scan["topics"]:
+        for p in t["papers"]:
+            fn = p["file"]
+            if p.get("is_sm") or p.get("is_dup") or fn in seen:
+                continue
+            seen.add(fn)
+            r = files.get(fn)
+            if not r:
+                continue
+            label = (p.get("author_year") or "") + " " + (p.get("keywords") or "")[:50]
+            meta[fn] = {"label": label, "path": p.get("path", ""), "topic": p.get("topic", "")}
+            if r.get("doi"):
+                by_doi.setdefault(str(r["doi"]).strip().lower(), []).append(fn)
+            if r.get("title") and len(str(r["title"])) >= 12:
+                by_title.setdefault(_norm_title(r["title"]), []).append(fn)
+    pairs = []
+    seen_pairs = set()
+    for groups in (by_doi, by_title):
+        for key, fns in groups.items():
+            if len(fns) < 2:
+                continue
+            tup = tuple(sorted(fns))
+            if tup in seen_pairs:
+                continue
+            seen_pairs.add(tup)
+            pairs.append({"by": "doi" if groups is by_doi else "title", "files": fns,
+                          "meta": {fn: meta[fn] for fn in fns}})
+    return {"pairs": pairs}
+
+
 def stats(scan=None):
     """题录完整度统计。口径 = 唯一 PDF 文件（跨主题副本去重——验收 n6）。"""
     import scanner

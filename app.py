@@ -21,6 +21,7 @@ import data  # noqa: E402
 import journal  # noqa: E402
 import refs  # noqa: E402  2026-10-24 P1：结构化题录底座
 import export  # noqa: E402  2026-10-24 P2：引用导出
+import pdftext  # noqa: E402  2026-10-24 P4：PDF 全文缓存检索
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -192,7 +193,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"file": fn, "text": data.read_note(fn)})
         if route == "/api/search":
             q = (query.get("q") or [""])[0]
-            return self._json({"query": q, "results": scanner.search(q)})
+            res = scanner.search(q)
+            out = {"query": q, "results": res}
+            if (query.get("pdf") or [""])[0] == "1":
+                pdf_hits, uncached = pdftext.search(q)
+                out["pdf_results"] = pdf_hits
+                out["pdf_uncached"] = uncached
+            return self._json(out)
+        if route == "/api/pdftext/status":
+            """PDF 全文索引状态（2026-10-24 P4）。"""
+            st = pdftext.status()
+            st.update(pdftext.cache_stats())
+            return self._json(st)
+        if route == "/api/refs/missing":
+            """题录缺口清单（P4 完整度仪表）：缺 DOI / 缺题名 / 缺年份。"""
+            return self._json(refs.missing_list())
+        if route == "/api/refs/dupes":
+            """重复条目检测（P4）：同 DOI 或题名归一化相同（仅报告，不自动删）。"""
+            return self._json(refs.dupes_list())
         if route == "/api/md":
             rel = (query.get("path") or [""])[0]
             full = self._safe_any_path(rel)
@@ -286,6 +304,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/refs/build": self._post_refs_build,    # P1：离线全量构建/重建
             "/api/refs/enrich": self._post_refs_enrich,  # P1：后台补全（PDF+Crossref）
             "/api/export/save": self._post_export_save,  # P2：前端渲染的参考文献表回写
+            "/api/pdftext/build": self._post_pdftext_build,  # P4：后台构建 PDF 全文缓存
         }.get(route)
         if not writer:
             return self._json({"ok": False, "error": "未知路径"}, 404)
@@ -527,6 +546,11 @@ class Handler(BaseHTTPRequestHandler):
                                  online=bool(body.get("online", True)))
 
     @staticmethod
+    def _post_pdftext_build(body):
+        """P4：后台构建/刷新 PDF 全文缓存（fitz）。"""
+        return pdftext.build(background=True)
+
+    @staticmethod
     def _post_export_save(body):
         """P2：前端 citeproc 渲染的参考文献表（markdown）回写导出目录。
         {name, text} → 导出\\<name>，返回 {file, bytes}。"""
@@ -585,6 +609,8 @@ def main():
     # 2026-09-01：支持 LIT_NO_BROWSER=1 静默启动（每日任务重启服务用，不打扰用户）
     if not os.environ.get("LIT_NO_BROWSER"):
         threading.Timer(0.9, lambda: webbrowser.open(url)).start()
+    import backup  # 2026-10-24 P5：userdata 轮换备份（启动一份 + 每 10 分钟检查）
+    backup.start_timer()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

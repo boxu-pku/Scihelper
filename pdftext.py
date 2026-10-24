@@ -1,0 +1,241 @@
+# -*- coding: utf-8 -*-
+"""pdftext.py — PDF 全文文本缓存与检索（2026-10-24 P4）。
+
+- 缓存：data\\pdftext\\<sha1(库内相对路径)>.json，内容 {"mtime": ts, "pages": [页文本…]}；
+  PDF mtime 变化即失效重抽（fitz 可选依赖，缺失时优雅降级为空）。
+- 构建：build() 后台线程全库抽取（260 个 PDF 约 1–3 分钟一次性），进度经 status() 查询。
+- 检索：search() 空格分词 AND（与 scanner.search 同语义），返回 {path, page, context, pdf:true}。
+"""
+import hashlib
+import json
+import os
+import re
+import threading
+from datetime import datetime
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+LIB_ROOT = os.path.dirname(APP_DIR) + os.sep
+DATA_DIR = os.path.join(APP_DIR, "data")
+CACHE_DIR = os.path.join(DATA_DIR, "pdftext")
+
+_lock = threading.RLock()
+_build_state = {"running": False, "total": 0, "done": 0, "errors": 0,
+                "started_at": "", "finished_at": ""}
+
+
+def _now():
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def _cache_path(rel):
+    key = hashlib.sha256(rel.replace("\\", "/").encode("utf-8")).hexdigest()
+    return os.path.join(CACHE_DIR, key + ".json")
+
+
+def _confine(path, root):
+    full = os.path.realpath(os.path.abspath(path))
+    rootr = os.path.realpath(os.path.abspath(root))
+    if full != rootr and not full.startswith(rootr + os.sep):
+        raise ValueError("path escapes allowed dir: " + full)
+    return full
+
+
+def _lib_path(rel):
+    if not rel or ".." in str(rel):
+        return None
+    full = os.path.realpath(os.path.join(LIB_ROOT, str(rel).replace("\\", "/")))
+    root = os.path.realpath(LIB_ROOT)
+    return full if (full == root or full.startswith(root + os.sep)) else None
+
+
+def _extract(pdf_path):
+    """fitz 抽逐页文本；fitz 缺失/损坏返回 []。"""
+    try:
+        import fitz
+    except ImportError:
+        return []
+    pages = []
+    try:
+        with fitz.open(pdf_path) as doc:
+            for i in range(doc.page_count):
+                pages.append(doc[i].get_text())
+    except Exception:
+        return []
+    return pages
+
+
+def load_cached(rel, pdf_path):
+    """取缓存（mtime 命中）；失效或缺失则现场重抽并回写（单篇交互场景）。"""
+    cp = _confine(_cache_path(rel), CACHE_DIR)
+    try:
+        mtime = os.path.getmtime(pdf_path)
+    except OSError:
+        return None
+    if os.path.isfile(cp):
+        try:
+            with open(cp, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if cached.get("mtime") == mtime:
+                return cached["pages"]
+        except (OSError, json.JSONDecodeError):
+            pass
+    pages = _extract(pdf_path)
+    if not pages:
+        return None
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    from pathlib import Path
+    Path(cp).write_text(json.dumps({"mtime": mtime, "pages": pages}, ensure_ascii=False),
+                        encoding="utf-8")
+    return pages
+
+
+def build(background=True):
+    """全库构建/刷新缓存。前台（background=False）返回统计；后台线程返回 {started}。"""
+    if background:
+        with _lock:
+            if _build_state["running"]:
+                return {"started": False, "reason": "已有构建任务在跑"}
+        threading.Thread(target=_build_worker, daemon=True).start()
+        return {"started": True}
+    return _build_worker()
+
+
+def _build_worker():
+    import scanner
+    scan = scanner.scan_library()
+    rels = []
+    seen = set()
+    for t in scan["topics"]:
+        for p in t["papers"]:
+            if p["file"] in seen:
+                continue
+            seen.add(p["file"])
+            rels.append(p["path"])
+    for f in scan.get("phd", {}).get("files", []):
+        if f.get("file") not in seen:
+            seen.add(f["file"])
+            rels.append(f["path"])
+    with _lock:
+        _build_state.update(running=True, total=len(rels), done=0, errors=0,
+                            started_at=_now(), finished_at="")
+    built = errors = 0
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    from pathlib import Path
+    for i, rel in enumerate(rels):
+        full = _lib_path(rel)
+        if not full or not os.path.isfile(full):
+            errors += 1
+        else:
+            try:
+                mtime = os.path.getmtime(full)
+                cp = _confine(_cache_path(rel), CACHE_DIR)
+                stale = True
+                if os.path.isfile(cp):
+                    try:
+                        with open(cp, "r", encoding="utf-8") as f:
+                            if json.load(f).get("mtime") == mtime:
+                                stale = False
+                    except (OSError, json.JSONDecodeError):
+                        pass
+                if stale:
+                    pages = _extract(full)
+                    if pages:
+                        Path(cp).write_text(
+                            json.dumps({"mtime": mtime, "pages": pages}, ensure_ascii=False),
+                            encoding="utf-8")
+                        built += 1
+                    else:
+                        errors += 1
+            except (OSError, ValueError):
+                errors += 1
+        with _lock:
+            _build_state["done"] = i + 1
+            _build_state["errors"] = errors
+    with _lock:
+        _build_state.update(running=False, finished_at=_now())
+    return {"total": len(rels), "built": built, "errors": errors}
+
+
+def status():
+    with _lock:
+        return dict(_build_state)
+
+
+def cache_stats():
+    n = size = 0
+    if os.path.isdir(CACHE_DIR):
+        for f in os.listdir(CACHE_DIR):
+            fp = os.path.join(CACHE_DIR, f)
+            if f.endswith(".json") and os.path.isfile(fp):
+                n += 1
+                size += os.path.getsize(fp)
+    return {"cached": n, "size": size}
+
+
+# ---------------------------------------------------------------- 检索
+
+_TOK_MIN = 2   # 过短 token（如单字母）不做 PDF 检索，防海量误报
+
+
+def _norm(s):
+    return re.sub(r"\s+", " ", s).lower()
+
+
+def search(query, limit=40):
+    """缓存内 PDF 全文检索：空格分词 AND，逐页匹配，返回页级命中。
+    只搜已缓存 PDF（未缓存在结果里以 uncached 计数提示前端）。"""
+    q = _norm(query).strip()
+    if not q:
+        return [], 0
+    toks = [t for t in q.split() if len(t) >= _TOK_MIN]
+    if not toks:
+        return [], 0
+    import scanner
+    scan = scanner.scan_library()
+    rel_of = {}
+    seen = set()
+    for t in scan["topics"]:
+        for p in t["papers"]:
+            if p.get("is_dup") or p["file"] in seen:
+                continue
+            seen.add(p["file"])
+            rel_of[p["path"]] = p
+    results, uncached = [], 0
+    for rel, p in rel_of.items():
+        cp = _confine(_cache_path(rel), CACHE_DIR)
+        if not os.path.isfile(cp):
+            uncached += 1
+            continue
+        try:
+            with open(cp, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        for pno, text in enumerate(cached.get("pages") or [], 1):
+            norm = _norm(text)
+            if not all(t in norm for t in toks):
+                continue
+            lines = text.splitlines()
+            ctx_parts = []
+            for li, line in enumerate(lines):
+                nl = _norm(line)
+                if any(t in nl for t in toks):
+                    seg = " ".join(x.strip() for x in lines[max(0, li - 1):li + 2] if x.strip())
+                    ctx_parts.append(re.sub(r"\s+", " ", seg)[:160])
+                    if len(ctx_parts) >= 3:
+                        break
+            results.append({"path": rel, "file": p["file"], "page": pno,
+                            "context": " … ".join(ctx_parts)[:300] or q, "pdf": True})
+            if len(results) >= limit:
+                return results, uncached
+    return results, uncached
+
+
+if __name__ == "__main__":
+    import time
+    t0 = time.time()
+    r = build(background=False)
+    print("build:", r, "in %.1fs" % (time.time() - t0))
+    print("cache:", cache_stats())
+    hits, unc = search("衰减冲击 石英")
+    print("search 衰减冲击 石英:", len(hits), "hits, uncached:", unc, "| first:", hits[0] if hits else None)
