@@ -764,18 +764,24 @@ def rename_paper(old_fn, new_name):
     moved = {"file": True}
     os.replace(old_full, new_full)
 
-    # 配套详解/资料：前缀变化时同文件夹内以旧前缀开头的配套文件同步改前缀
+    # 配套详解/资料：前缀变化时同文件夹内以旧前缀开头的配套文件同步改前缀。
+    # 前缀边界：后一字符须为 _/空格（防 "Li_2018" 误吞 "Li_2018b_…"）；单个文件失败跳过不中断。
     detail_renamed = []
     if prefix_changed:
         for f in sorted(os.listdir(folder)):
             if f == old_fn or not f.startswith(old_prefix):
                 continue
+            if len(f) > len(old_prefix) and f[len(old_prefix)] not in "_ 　":
+                continue   # 前缀边界：Li_2018 不匹配 Li_2018b_…
             if f.endswith(".md") or (f.lower().endswith(".pdf") and "中译对照版" in f):
-                src = _confine(os.path.join(folder, f), folder)
-                dst = os.path.join(folder, new_prefix + f[len(old_prefix):])
-                if not os.path.exists(dst):
-                    os.replace(src, _confine(dst, folder))
-                    detail_renamed.append(os.path.basename(dst))
+                try:
+                    src = _confine(os.path.join(folder, f), folder)
+                    dst = os.path.join(folder, new_prefix + f[len(old_prefix):])
+                    if not os.path.exists(dst):
+                        os.replace(src, _confine(dst, folder))
+                        detail_renamed.append(os.path.basename(dst))
+                except OSError:
+                    pass   # 单个配套文件被占用等：跳过（不阻断整体迁移）
 
     # refs 键迁移（保留 citekey 及手填标记）
     with _lock:
@@ -810,6 +816,14 @@ def rename_paper(old_fn, new_name):
             data._save_locked(u)
 
     # pdftext 缓存键随之失效（按 rel 路径哈希，下次构建自动重抽）
+    # pdftext 缓存：删旧 rel 路径键的缓存（新键下次构建自动生成——验收 P5 #4）
+    try:
+        import pdftext
+        old_cache = pdftext._cache_path(paper.get("path") or "")
+        if os.path.isfile(old_cache):
+            os.remove(old_cache)
+    except Exception:
+        pass
     return {"file": new_fn, "path": os.path.relpath(new_full, LIB_ROOT).replace("\\", "/"),
             "refs": True, "detail_renamed": detail_renamed,
             "prefix_changed": prefix_changed}

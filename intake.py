@@ -56,6 +56,8 @@ def receive(name, data_url, online=True):
     if not isinstance(data_url, str) or "base64," not in data_url:
         raise ValueError("仅支持 PDF 文件的 base64 dataURL")
     payload = data_url.split("base64,", 1)[1]
+    if len(payload) > MAX_MB * 1024 * 1024 * 4 / 3 + 1024:   # 预检：解码前按 base64 膨胀率估
+        raise ValueError("文件超过 %dMB 上限" % MAX_MB)
     try:
         blob = base64.b64decode(payload, validate=False)
     except (ValueError, TypeError):

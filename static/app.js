@@ -929,8 +929,13 @@ document.addEventListener("dragenter", e => {
 document.addEventListener("dragleave", () => {
   if (--_dragDepth.n <= 0) { _dragDepth.n = 0; intakeOverlay(false); }
 });
-document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("dragover", e => {
+  /* 仅 File 拖拽接管为入库（验收 P5 #1：文本拖拽/Vditor 编辑器内拖动不拦截） */
+  if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault();
+});
 document.addEventListener("drop", e => {
+  /* 非文件拖放（编辑器内移动文字、输入框拖入文本等）交还浏览器默认行为 */
+  if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
   e.preventDefault();
   _dragDepth.n = 0;
   intakeOverlay(false);
