@@ -483,8 +483,9 @@ function cslItemFromPaper(p) {
   const r = p.ref || {};
   const it = { id: p.file, type: CSL_TYPE_MAP[r.type] || "article" };
   if (r.title) it.title = r.title;
-  const au = (r.authors || []).filter(a => a && a.family)
-    .map(a => a.given ? { family: a.family, given: a.given } : { family: a.family });
+  const au = (r.authors || []).filter(a => a && (a.family || a.literal))
+    .map(a => a.literal ? { literal: a.literal }
+            : a.given ? { family: a.family, given: a.given } : { family: a.family });
   if (au.length) it.author = au;
   if (r.container) it["container-title"] = r.container;
   if (r["container-short"]) it["container-title-short"] = r["container-short"];
@@ -495,10 +496,11 @@ function cslItemFromPaper(p) {
   if (r.lang) it.language = r.lang;
   if (r.doi) it.DOI = r.doi;
   if (r.url) it.URL = r.url;
-  if (r.year) {
+  if (r.year && Number.isFinite(parseInt(r.year, 10))) {
     const parts = [parseInt(r.year, 10)];
     const m = String(r.date || "").match(/^\d{4}[-/](\d{1,2})(?:[-/](\d{1,2}))?/);
-    if (m) { parts.push(parseInt(m[1], 10)); if (m[2]) parts.push(parseInt(m[2], 10)); }
+    if (m) { const mo = parseInt(m[1], 10); if (Number.isFinite(mo)) { parts.push(mo);
+      if (m[2]) { const d = parseInt(m[2], 10); if (Number.isFinite(d)) parts.push(d); } } }
     it.issued = { "date-parts": [parts] };
   }
   return it;
@@ -530,9 +532,15 @@ async function renderStyleBib(styleId, papers) {
 function bibHtmlToMd(h) {
   return h.replace(/<i>/g, "*").replace(/<\/i>/g, "*")
     .replace(/<b>/g, "**").replace(/<\/b>/g, "**")
-    .replace(/<\/?span[^>]*>/g, "").replace(/<\/?div[^>]*>/g, "")
+    .replace(/<sup>/g, "^").replace(/<\/sup>/g, "")
+    .replace(/<sub>/g, "_").replace(/<\/sub>/g, "")
+    .replace(/<\/?span[^>]*>/g, "")
+    .replace(/<\/div>/g, " ")          /* second-field-align 容器 → 空格（[1] 与条目间） */
+    .replace(/<div[^>]*>/g, "")
     .replace(/<a [^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g, "[$2]($1)")
-    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ")
+    .replace(/&#38;/g, "&").replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ")
+    .replace(/\s{2,}/g, " ")
     .trim();
 }
 
@@ -548,7 +556,7 @@ async function openCiteMenu(btn, file) {
   menu.className = "cite-menu";
   menu.id = "cite-menu";
   const styleItems = CITE_STYLES.map(s =>
-    `<button class="cm-item" data-cm-style="${s.id}" data-cm-file="${esc(file)}">${esc(s.label)}</button>`).join("");
+    `<button class="cm-item" data-cm-style="${s.id}" data-cm-file="${esc(file)}" ${r.title ? "" : "disabled"}>${esc(s.label)}</button>`).join("");
   menu.innerHTML = `
     <div class="cm-head">复制引用 · ${esc(p.author_year)}</div>
     <div class="cm-sec">样式化引用（citeproc 渲染）</div>
@@ -564,7 +572,7 @@ async function openCiteMenu(btn, file) {
     <div class="cm-tip" id="cm-tip">${r.title ? "" : "⚠ 本篇无结构化题录——样式/BibTeX/RIS 不可用；可在工作台「题录信息」补全"}</div>`;
   document.body.appendChild(menu);
   const rect = btn.getBoundingClientRect();
-  menu.style.top = Math.min(window.innerHeight - 380, rect.bottom + 6) + "px";
+  menu.style.top = Math.max(8, Math.min(window.innerHeight - 380, rect.bottom + 6)) + "px";
   menu.style.left = Math.max(8, Math.min(window.innerWidth - 340, rect.left - 140)) + "px";
   menu.addEventListener("click", e => { e.stopPropagation(); onCiteMenuClick(e); });
 }
@@ -595,7 +603,10 @@ async function onCiteMenuClick(e) {
       const q = "/api/export?format=" + fmt + "&files=" + encodeURIComponent(p.file) + "&name=单篇_" + fmt;
       const r = await (await fetch(q)).json();
       if (r.error) return fail(r.error);
-      const body = (r.content || "").replace(/^%+.*\n+/m, "").trim();
+      let body = (r.content || "").trim();
+      const ty = body.indexOf("TY  -");   /* RIS：剥掉头部说明行，从 TY 开始 */
+      if (fmt === "ris" && ty > 0) body = body.slice(ty);
+      body = body.replace(/^%+.*\n+/m, "").replace(/^文献库浏览器导出.*\n+/m, "").trim();
       if (await copyText(body)) done(fmt.toUpperCase());
     } else if (b.dataset.cmPandoc) {
       if (await copyText("[@" + (p.ref?.citekey || "") + "]")) done("pandoc 引用");
@@ -663,7 +674,7 @@ function vExport() {
         </div>
       </div>
     </div>
-    <div class="card" style="margin-top:16px" id="ex-result" style="display:none"></div>
+    <div class="card" style="margin-top:16px;display:none" id="ex-result"></div>
     <div class="card" style="margin-top:16px">
       <div class="section-title">📁 已生成文件（文献库浏览器\\导出\\）</div>
       <div id="ex-files" class="muted small">加载中…</div>
@@ -692,7 +703,7 @@ function vExport() {
   };
   const updCount = () => {
     const sel = selPapers();
-    const withRef = sel.filter(p => (p.ref || {}).title).length;
+    const withRef = sel.filter(p => (p.ref || {}).title || (p.ref || {}).doi).length;
     $("#ex-count").textContent = `命中 ${sel.length} 篇；其中 ${withRef} 篇有题录可导出${sel.length - withRef ? `（${sel.length - withRef} 篇无题录将被跳过——待办页可补全）` : ""}`;
   };
   view().querySelectorAll("input,select").forEach(el => el.addEventListener("change", updCount));
@@ -700,7 +711,7 @@ function vExport() {
   $("#ex-no-topics").onclick = () => { document.querySelectorAll(".ex-topic input").forEach(x => x.checked = false); updCount(); };
   updCount();
 
-  const showResult = (html) => { $("#ex-result").innerHTML = html; };
+  const showResult = (html) => { const el = $("#ex-result"); el.style.display = ""; el.innerHTML = html; };
   const refreshFiles = async () => {
     const r = await (await fetch("/api/export/list")).json();
     $("#ex-files").innerHTML = (r.files || []).length

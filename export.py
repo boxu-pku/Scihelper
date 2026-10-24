@@ -110,9 +110,15 @@ def _tex_escape(s):
 
 def bibtex_entry(fn, rec, path=""):
     entry_type, container_field = _BIB_TYPE.get(rec.get("type"), ("article", "journal"))
-    key = rec.get("citekey") or re.sub(r"[^A-Za-z0-9]", "", fn)[:30]
+    key = rec.get("citekey")
+    if not key:
+        import refs
+        key = refs.make_citekey(rec, fn)
     lines = []
     journal = rec.get("container-short") or rec.get("container") or ""
+    if rec.get("type") == "thesis":
+        # 学位论文：机构统一进 school，container 不再作第二 school（验收 #4 双字段）
+        container_field = None
     if rec.get("authors"):
         names = []
         for a in rec["authors"]:
@@ -196,7 +202,7 @@ def ris_entry(fn, rec, tags=None, note=""):
     for t in (tags or []):
         out.append("KW  - " + str(t))
     if note:
-        out.append("N1  - " + str(note)[:400])
+        out.append("N1  - " + re.sub(r"[\r\n]+", "; ", str(note))[:400])   # 验收 #5：换行破坏行结构
     if rec.get("citekey"):
         out.append("ID  - " + str(rec["citekey"]))
     out.append("ER  - ")
@@ -222,6 +228,8 @@ def export_path(name):
     safe = re.sub(r'[\\/:*?"<>|]', "_", str(name or "export")).strip()
     if not safe or safe.startswith("."):
         safe = "export_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+    if re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.[^.]*)?", safe):
+        safe = "_" + safe   # Windows 保留名（验收 #12）
     return _confine(os.path.join(EXPORT_DIR, safe), EXPORT_DIR), safe
 
 

@@ -165,7 +165,10 @@ class Handler(BaseHTTPRequestHandler):
             """批量导出（2026-10-24 P2）：format=bib|ris|json；范围参数
             topics（csv）/minstars/status/tag/queue/verified/all；name=输出文件名。
             返回 {count, skipped, content, file} 并落盘 导出\\。"""
-            return self._json(self._do_export(query))
+            try:
+                return self._json(self._do_export(query))
+            except (ValueError, OSError) as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
         if route == "/api/export/list":
             """导出目录清单（前端导出页回显已生成文件）。"""
             out = []
