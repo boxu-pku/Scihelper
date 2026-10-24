@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scanner  # noqa: E402
 import data  # noqa: E402
 import journal  # noqa: E402
+import refs  # noqa: E402  2026-10-24 P1：结构化题录底座
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -148,7 +149,13 @@ class Handler(BaseHTTPRequestHandler):
             ok, err = open_with_wps(full)
             return self._json({"ok": ok, "error": err}, 200 if ok else 500)
         if route == "/api/data":
-            return self._json(data.merge_into_scan(scanner.scan_library()))
+            return self._json(refs.merge_into_scan(data.merge_into_scan(scanner.scan_library())))
+        if route == "/api/refs":
+            """结构化题录（2026-10-24 P1）：全量记录 + 完整度统计 + 补全进度。
+            库为空时先跑一次离线构建（引用行解析+池反哺，<1s）。"""
+            if not refs.load()["files"]:
+                refs.build_offline()
+            return self._json({"files": refs.load()["files"], "stats": refs.stats()})
         if route == "/api/cites":
             """引用建议边（2026-09-29 移出 /api/data：全量计算 ~1.5s 拖慢启动）。
             带详解 mtime 签名缓存，详解/内容简介未变时复用；时间线/工作台按需后台加载。"""
@@ -251,6 +258,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/journal/rename": self._post_journal_rename,   # 第二批：改显示名
             "/api/journal/delete": self._post_journal_delete,   # 第二批：删除入回收站
             "/api/journal/paste-image": self._post_journal_paste_image,  # 第二批：截图落盘附件夹
+            "/api/refs": self._post_refs,            # 2026-10-24 P1：题录手工编辑
+            "/api/refs/build": self._post_refs_build,    # P1：离线全量构建/重建
+            "/api/refs/enrich": self._post_refs_enrich,  # P1：后台补全（PDF+Crossref）
         }.get(route)
         if not writer:
             return self._json({"ok": False, "error": "未知路径"}, 404)
@@ -392,6 +402,27 @@ class Handler(BaseHTTPRequestHandler):
     def _post_journal_paste_image(body):
         """探索笔记粘贴截图落盘：{name, dataURL} → 附件/<主题>/时间戳.png，返回相对路径。"""
         return journal.save_paste_image(str(body.get("name") or ""), body.get("dataURL"))
+
+    @staticmethod
+    def _post_refs(body):
+        """题录手工编辑：{file, patch} → refs.update（白名单字段 + verified 切换）。"""
+        fn = os.path.basename(str(body.get("file") or ""))
+        if not fn:
+            raise ValueError("缺少 file 参数")
+        return refs.update(fn, body.get("patch") or {})
+
+    @staticmethod
+    def _post_refs_build(body):
+        """离线全量构建：{force:true} 重建非手填/非联网/未核对记录。"""
+        return refs.build_offline(force=bool(body.get("force")))
+
+    @staticmethod
+    def _post_refs_enrich(body):
+        """后台补全：{files:[…]|缺省=全库缺口, online:true|false, pdf:true|false}。"""
+        files = body.get("files")
+        return refs.start_enrich(files if isinstance(files, list) else None,
+                                 use_pdf=bool(body.get("pdf", True)),
+                                 online=bool(body.get("online", True)))
 
     def _file(self, full, download=None):
         ext = os.path.splitext(full)[1].lower()

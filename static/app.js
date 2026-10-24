@@ -6,6 +6,7 @@ const state = {
   libView: "cards",
   tlRange: null,   // {min, max} 年份范围；null = 全部
   data: null,
+  refs: null,      // 2026-10-24 P1：/api/refs 结果（files+stats），仪表盘题录统计用
   libSearch: "",
   libFilter: { sort: "default", status: "", tag: "" },
   noteDraft: { file: "", text: "", mode: "edit", saved: "" },
@@ -97,6 +98,13 @@ const PRIORITY = {
 };
 const PRIO_ORDER = ["", "high", "mid", "low"];
 
+/* 2026-10-24 P1：题录类型/来源标签 */
+const REF_TYPES = [["article-journal", "期刊论文"], ["thesis", "学位论文"], ["report", "报告"],
+                   ["book", "专著"], ["chapter", "书章"], ["paper-conference", "会议论文"],
+                   ["manuscript", "预印本"], ["dataset", "数据集"], ["webpage", "网页"], ["misc", "其他"]];
+const REF_SOURCE_LABEL = { parsed: "引用行解析", pool: "文献池反哺", crossref: "Crossref",
+                           pdf: "PDF 提取", manual: "手工" };
+
 function findPaper(file) {
   for (const t of state.data.topics)
     for (const p of t.papers)
@@ -186,6 +194,30 @@ document.addEventListener("click", e => {
       cc.classList.add("done");
       cc.textContent = "✓ 已复制";
       setTimeout(() => { cc.classList.remove("done"); cc.textContent = "⧉ 复制引用"; }, 1800);
+    });
+    return;
+  }
+
+  /* 2026-10-24 P1：DOI 徽标 / citekey 徽标点击复制 */
+  const dc = e.target.closest("[data-doicopy]");
+  if (dc) {
+    const p = findPaper(dc.dataset.doicopy);
+    const doi = p && p.ref && p.ref.doi;
+    if (!doi) return;
+    copyText(doi).then(ok => {
+      dc.classList.add("done");
+      const old = dc.textContent;
+      dc.textContent = "✓ 已复制";
+      setTimeout(() => { dc.classList.remove("done"); dc.textContent = old; }, 1500);
+    });
+    return;
+  }
+  const ck = e.target.closest("[data-ckcopy]");
+  if (ck) {
+    copyText(ck.dataset.ckcopy).then(ok => {
+      const old = ck.textContent;
+      ck.textContent = "✓ 已复制";
+      setTimeout(() => { ck.textContent = old; }, 1500);
     });
     return;
   }
@@ -303,7 +335,58 @@ async function refreshData() {
   if (!state.data.citation_suggest && prevCites) state.data.citation_suggest = prevCites;
   renderFooter(); refreshNav();
   fetchCites();   /* 后台刷新建议边（详解/忽略清单可能已变） */
+  fetchRefs();    /* 2026-10-24 P1：后台拉题录统计（卡片/工作台用 p.ref，此为仪表盘统计） */
   router();
+}
+
+/* 2026-10-24 P1：题录统计（/api/data 已带各篇 p.ref；这里只补全库统计与补全进度） */
+async function fetchRefs() {
+  try {
+    const r = await fetch("/api/refs");
+    state.refs = await r.json();
+    if ((location.hash || "").startsWith("#/todos")) renderRefStats();
+  } catch (e) { /* 题录统计加载失败不阻断页面 */ }
+}
+
+function renderRefStats() {
+  const box = $("#ref-stats");
+  if (!box || !state.refs) return;
+  const s = state.refs.stats || {};
+  const e = s.enrich || {};
+  const pct = s.total ? Math.round(s.with_ref * 100 / s.total) : 0;
+  box.innerHTML = `
+    <div class="ref-stat-line">有题录 <b>${s.with_ref ?? 0}</b>/${s.total ?? 0}（${pct}%）
+      · 含 DOI <b>${s.with_doi ?? 0}</b> · 完整题录 <b>${s.full ?? 0}</b> · 已核对 <b>${s.verified ?? 0}</b>
+      ${e.running ? `· <span class="ref-running">补全中 ${e.done}/${e.total}…</span>` : ""}</div>
+    <div class="ref-stat-btns">
+      <button class="btn small" id="refs-build">⚙ 离线解析（引用行+池）</button>
+      <button class="btn primary small" id="refs-enrich" ${e.running ? "disabled" : ""}>🌐 联网补全（后台，Crossref）</button>
+      <span class="muted small" id="refs-hint">${e.running ? "" : (e.finished_at ? "上次补全：" + e.finished_at : "")}</span>
+    </div>`;
+  $("#refs-build").onclick = async () => {
+    $("#refs-hint").textContent = "解析中…";
+    const r = await post("/api/refs/build", {});
+    $("#refs-hint").textContent = `新建 ${r.created ?? 0} 条，补空 ${r.filled ?? 0} 条 ✓`;
+    await fetchRefs(); refreshData();
+  };
+  $("#refs-enrich").onclick = async () => {
+    const r = await post("/api/refs/enrich", {});
+    $("#refs-hint").textContent = r.started ? `已启动：${r.total} 篇排队（PDF 提取 + Crossref）` : (r.reason || "");
+    if (r.started) pollEnrich();
+  };
+}
+
+let _enrichTimer = null;
+function pollEnrich() {
+  clearInterval(_enrichTimer);
+  _enrichTimer = setInterval(async () => {
+    await fetchRefs();
+    const e = (state.refs && state.refs.stats && state.refs.stats.enrich) || {};
+    if (!e.running) {
+      clearInterval(_enrichTimer);
+      refreshData();
+    }
+  }, 2000);
 }
 async function refreshNav() {
   const pb = $("#nav-pool-badge");
@@ -382,6 +465,7 @@ function vDashboard() {
         </div>
       </div>
     </div>`;
+  renderRefStats();
 }
 
 function allPapers() {
@@ -588,6 +672,7 @@ function paperCard(p) {
       <button class="btn ghost small" data-comment="${esc(p.file)}" title="添加/编辑人工评注（卡片醒目展示）">💬 评注</button></div>
     ${(p.tags || []).length ? `<div class="p-tags">${tagChips(p, false)}</div>` : ""}
     ${citeHtml ? `<div class="p-cite"><button class="cite-copy" data-citecopy="${esc(p.file)}" title="复制完整引用文本（已去掉链接格式与库内标记）">⧉ 复制引用</button><span class="p-cite-text">${citeHtml}</span></div>` : ""}
+    ${(p.ref && p.ref.doi) ? `<div class="p-doi-row"><span class="doi-chip" data-doicopy="${esc(p.file)}" title="点击复制 DOI：${esc(p.ref.doi)}">🔗 DOI ${esc(p.ref.doi.length > 34 ? p.ref.doi.slice(0, 34) + "…" : p.ref.doi)}</span>${p.ref.citekey ? `<span class="citekey-chip" title="引用键（LaTeX/BibTeX）：${esc(p.ref.citekey)}" data-ckcopy="${esc(p.ref.citekey)}">${esc(p.ref.citekey)}</span>` : ""}</div>` : ""}
     ${p.intro ? `<div class="p-intro">${esc(p.intro).slice(0, 200)}${p.intro.length > 200 ? "…" : ""}</div>` : ""}
     <div class="p-actions">
       <a class="btn primary small" href="#" data-pdf="${esc(p.path)}">打开 PDF</a>
@@ -635,6 +720,41 @@ async function vPaperDetail(file) {
         <button class="btn ghost small" data-done="${esc(p.file)}" title="移出队列并计入阅读成就">✅ 标记读完</button>
       </div>
     </div>
+
+    <details class="card" style="margin-bottom:16px" id="ref-box" ${(p.ref && p.ref.title) ? "open" : ""}>
+      <summary style="cursor:pointer;font-weight:600">🧾 题录信息（结构化 · 引用与导出的数据源，2026-10-24 新增）
+        ${p.ref ? `<span class="ref-badge src-${esc(p.ref.source || "")}">${esc(REF_SOURCE_LABEL[p.ref.source] || p.ref.source || "—")}</span>` : ""}
+      </summary>
+      <div class="ref-grid">
+        <label class="mx-field"><span>类型</span>
+          <select id="rf-type" style="padding:7px 8px">
+            ${REF_TYPES.map(([v, l]) => `<option value="${v}" ${(p.ref ? p.ref.type : "") === v ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+        </label>
+        <label class="mx-field"><span>年份</span><input id="rf-year" value="${esc(p.ref ? p.ref.year : "")}" placeholder="2018"></label>
+        <label class="mx-field"><span>卷</span><input id="rf-volume" value="${esc(p.ref ? p.ref.volume : "")}" placeholder="120"></label>
+        <label class="mx-field"><span>期</span><input id="rf-issue" value="${esc(p.ref ? p.ref.issue : "")}" placeholder="5"></label>
+        <label class="mx-field"><span>页</span><input id="rf-pages" value="${esc(p.ref ? p.ref.pages : "")}" placeholder="215703 / 104–110"></label>
+        <label class="mx-field"><span>出版日期</span><input id="rf-date" value="${esc(p.ref ? p.ref.date : "")}" placeholder="2018-05-25"></label>
+        <label class="mx-field" style="grid-column:span 3"><span>题名</span><input id="rf-title" value="${esc(p.ref ? p.ref.title : "")}" placeholder="论文英文原题"></label>
+        <label class="mx-field" style="grid-column:span 3"><span>作者（逗号分隔，名在前姓在后）</span><input id="rf-authors" value="${esc((p.ref && p.ref.authors || []).map(a => [a.given, a.family].filter(Boolean).join(" ")).join(", "))}" placeholder="Mu Li, Shuai Zhang, Raymond Jeanloz"></label>
+        <label class="mx-field" style="grid-column:span 2"><span>期刊全称</span><input id="rf-container" value="${esc(p.ref ? p.ref.container : "")}" placeholder="Physical Review Letters"></label>
+        <label class="mx-field"><span>期刊缩写</span><input id="rf-cshort" value="${esc(p.ref ? p.ref["container-short"] : "")}" placeholder="Phys. Rev. Lett."></label>
+        <label class="mx-field" style="grid-column:span 2"><span>DOI</span><input id="rf-doi" value="${esc(p.ref ? p.ref.doi : "")}" placeholder="10.1103/…"></label>
+        <label class="mx-field"><span>出版社</span><input id="rf-publisher" value="${esc(p.ref ? p.ref.publisher : "")}" placeholder="APS"></label>
+        <label class="mx-field" style="grid-column:span 2"><span>链接</span><input id="rf-url" value="${esc(p.ref ? p.ref.url : "")}" placeholder="https://…"></label>
+        <label class="mx-field"><span>语言</span><input id="rf-lang" value="${esc(p.ref ? p.ref.lang : "")}" placeholder="en"></label>
+        <label class="mx-field"><span>引用键 citekey</span><input id="rf-citekey" value="${esc(p.ref ? p.ref.citekey : "")}" placeholder="li2018continuous" title="留空自动生成；手填后固定不再自动改"></label>
+        <label class="mx-field" style="grid-column:span 3"><span>核对状态</span>
+          <label style="display:flex;align-items:center;gap:6px;font-weight:400"><input type="checkbox" id="rf-verified" ${(p.ref && p.ref.verified) ? "checked" : ""}> 已人工核对（核对后联网补全不再覆盖此条）</label>
+        </label>
+      </div>
+      <div style="margin-top:8px">
+        <button class="btn primary small" id="rf-save" data-file="${esc(file)}">保存题录</button>
+        <button class="btn small" id="rf-enrich" data-file="${esc(file)}" title="从 PDF 首页提取 DOI → Crossref 联网补全（需联网，约 1–3 秒）">🌐 联网补全此篇</button>
+        <span class="muted small" id="rf-hint">${p.ref ? "更新于 " + esc(p.ref.updated || "") : "暂无题录——可联网补全或手填保存"}</span>
+      </div>
+    </details>
 
     <div class="card ws-meta" style="margin-bottom:16px" >
       ${p.comment ? `<div class="user-comment big" style="margin-bottom:10px"><button class="uc-edit" data-comment="${esc(p.file)}">✎</button>💬 ${esc(p.comment)}</div>` : ""}
@@ -722,6 +842,45 @@ async function vPaperDetail(file) {
 
   /* --- 交互绑定 --- */
   bindTagInput("#tagadd", file);
+
+  /* 题录面板（2026-10-24 P1）：保存 + 单篇联网补全 */
+  const rfSave = $("#rf-save");
+  if (rfSave) rfSave.onclick = async () => {
+    const patch = {
+      type: $("#rf-type").value, title: $("#rf-title").value,
+      authors: $("#rf-authors").value,
+      container: $("#rf-container").value, "container-short": $("#rf-cshort").value,
+      volume: $("#rf-volume").value, issue: $("#rf-issue").value, pages: $("#rf-pages").value,
+      year: $("#rf-year").value, date: $("#rf-date").value,
+      doi: $("#rf-doi").value, url: $("#rf-url").value,
+      publisher: $("#rf-publisher").value, lang: $("#rf-lang").value,
+      citekey: $("#rf-citekey").value, verified: $("#rf-verified").checked,
+    };
+    const r = await post("/api/refs", { file, patch });
+    const hint = $("#rf-hint");
+    if (r && r.error) { hint.textContent = "保存失败：" + r.error; return; }
+    hint.textContent = "已保存 ✓";
+    p.ref = r;
+    setTimeout(() => { hint.textContent = "更新于 " + (r.updated || ""); }, 1800);
+  };
+  const rfEnrich = $("#rf-enrich");
+  if (rfEnrich) rfEnrich.onclick = async () => {
+    rfEnrich.disabled = true;
+    rfEnrich.textContent = "补全中…（PDF→Crossref）";
+    $("#rf-hint").textContent = "联网补全运行中（每篇约 1–3 秒）…";
+    try { await post("/api/refs/enrich", { files: [file] }); } catch (e) { /* 忽略 */ }
+    const timer = setInterval(async () => {
+      try {
+        const s = await (await fetch("/api/refs")).json();
+        if (!(s.stats && s.stats.enrich && s.stats.enrich.running)) {
+          clearInterval(timer);
+          rfEnrich.disabled = false;
+          rfEnrich.textContent = "🌐 联网补全此篇";
+          await refreshData();
+        }
+      } catch (e) { /* 下轮再查 */ }
+    }, 1200);
+  };
 
   /* 引用关系区（2026-08-27）：确认边/建议边管理 */
   const shortName = f => { const q = findPaper(f); return q ? `${q.author_year} ${q.keywords}`.slice(0, 60) : f; };
@@ -1314,6 +1473,10 @@ function vTodos() {
   view().innerHTML = `
     <h1 class="page-title">任务待办与速记</h1>
     <div class="page-sub">上半部分：日报解析的下载建议与遗留事项；下半部分：速记分两栏（右下角 ✎ 记录时选择栏别；问题类速记请到「问题面板」页）</div>
+    <div class="card" style="margin-bottom:16px" id="ref-stats-card">
+      <div class="section-title">🧾 题录完整度（2026-10-24 新增 · 引用/导出的数据底座）</div>
+      <div id="ref-stats">${state.refs ? "" : '<div class="muted small">题录统计加载中…</div>'}</div>
+    </div>
     <div class="card" style="margin-bottom:16px">
       <div class="section-title">下载建议 / 遗留事项</div>
       ${todos.length ? todos.map((t, i) => `
@@ -1349,6 +1512,8 @@ function vTodos() {
       cb.closest(".todo-item").classList.toggle("done", cb.checked);
     };
   });
+  renderRefStats();   /* 2026-10-24 P1：题录完整度卡（本页顶部） */
+  if (!state.refs) fetchRefs();   /* 初次直入本页时 boot 的后台请求可能未返回 */
 }
 
 /* ------------------------------------------------ 视图：问题面板（2026-09-05 issue 11:12 → 23:34 独立成页，原仪表盘位置）
@@ -2373,5 +2538,6 @@ async function boot() {
   window.addEventListener("hashchange", router);
   router();
   fetchCites();   /* 建议边后台加载（时间线/工作台用，不阻塞首页渲染） */
+  fetchRefs();    /* 2026-10-24 P1：题录统计后台加载（待办页/补全进度用） */
 }
 boot();

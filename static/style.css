@@ -607,3 +607,29 @@ a.jr-cite:hover { background: #d8e7f9; color: #17458c; }
 .jr-e-human .jr-date { background: #e7f6ef; color: #0b7a55; }
 .jr-me { background: #e7f6ef; color: #0b7a55; font-size: .7rem; font-weight: 700; border-radius: 9px; padding: 1px 8px; letter-spacing: .5px; }
 .jr-entry .md-content { font-size: .95rem; }
+
+/* ---- 2026-10-24 P1：题录底座（DOI 徽标 / citekey / 工作台题录面板 / 仪表盘题录统计） ---- */
+.p-doi-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 20px 0; }
+.doi-chip { display: inline-flex; align-items: center; gap: 4px; background: #eef4fb; color: #1d5fa8;
+  border: 1px solid #cfe0f4; border-radius: 8px; padding: 1px 9px; font-size: .76rem; cursor: pointer;
+  font-variant-numeric: tabular-nums; max-width: 100%; overflow: hidden; }
+.doi-chip:hover { background: #dfeaf9; }
+.doi-chip.done { background: #e7f6ef; color: #0b7a55; border-color: #b7e4cf; }
+.citekey-chip { display: inline-flex; align-items: center; background: #f4f0fa; color: #6b3fa0;
+  border: 1px solid #e0d4f2; border-radius: 8px; padding: 1px 9px; font-size: .76rem; cursor: pointer;
+  font-family: Consolas, monospace; }
+.citekey-chip:hover { background: #ebe3f7; }
+.ref-badge { display: inline-block; border-radius: 9px; padding: 1px 9px; font-size: .74rem;
+  font-weight: 600; margin-left: 8px; vertical-align: 1px; }
+.ref-badge.src-parsed   { background: #eef2f7; color: #5a6572; }
+.ref-badge.src-pool     { background: #e7f6ef; color: #0b7a55; }
+.ref-badge.src-crossref { background: #e8f1fb; color: #1d5fa8; }
+.ref-badge.src-pdf      { background: #fdf3d7; color: #925f00; }
+.ref-badge.src-manual   { background: #f4f0fa; color: #6b3fa0; }
+.ref-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin: 14px 0 4px; }
+.ref-grid .mx-field { grid-column: span 1; }
+@media (max-width: 1020px) { .ref-grid { grid-template-columns: repeat(3, 1fr); } }
+.ref-stat-line { font-size: .92rem; margin-bottom: 10px; }
+.ref-stat-line b { color: var(--primary-dark); font-variant-numeric: tabular-nums; }
+.ref-stat-btns { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.ref-running { color: #925f00; font-weight: 600; }
