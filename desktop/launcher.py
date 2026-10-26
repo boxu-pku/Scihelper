@@ -37,8 +37,29 @@ def main() -> None:
     ap.add_argument("--headless", action="store_true", help="不弹窗口，只起 HTTP 服务")
     ap.add_argument("--webview", action="store_true", help="用 pywebview 原生窗口（默认即此；点 ✕ 即时退出）")
     ap.add_argument("--browser", action="store_true", help="改用 Edge --app 应用窗口（关窗数秒后自动退出）")
+    ap.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--port", type=int, default=0, help="覆盖端口（默认取 config.toml）")
     args = ap.parse_args()
+
+    if args.bootstrap and not args.headless:
+        # 自举：以 DETACHED_PROCESS 重启自身——python.exe 拥有隐形控制台（无任务栏、
+        # 无窗口；pythonw 在本机各种启动方式下均不稳定）。GUI 窗口照常创建。
+        try:
+            child = subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__)],
+                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                cwd=os.path.dirname(os.path.abspath(__file__)),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            Path(config.desktop_data_dir() / "bootstrap.log").write_text(
+                time.strftime("%Y-%m-%d %H:%M:%S") + " spawned pid=" + str(child.pid)
+                + " exe=" + sys.executable + "\n", encoding="utf-8")
+        except Exception:
+            import traceback
+            Path(config.desktop_data_dir() / "bootstrap.log").write_text(
+                traceback.format_exc(), encoding="utf-8")
+        return
 
     sc = config.server_cfg()
     host, port = sc["host"], args.port or sc["port"]
