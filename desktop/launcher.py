@@ -110,6 +110,10 @@ def main() -> None:
                                            min_size=(ui["min_width"], ui["min_height"]),
                                            maximized=True)   # 启动即最大化；width/height 保留为还原尺寸
             window.events.closed += lambda: setattr(server, "should_exit", True)
+            # 任务栏图标：声明独立 AppUserModelID（否则与 python.exe 分组、显示进程
+            # exe 图标），配合 start(icon=) 的窗口大/小图标 → 任务栏显示我们的图标
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReKang.LitLib")
             # 应用图标（窗口左上角 + 任务栏；否则继承 python.exe 的图标）
             ico = Path(__file__).resolve().parent / "_build" / "app.ico"
             webview.start(icon=str(ico) if ico.is_file() else None)
