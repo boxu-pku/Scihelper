@@ -1,7 +1,7 @@
-"""backend/main.py — FastAPI 应用装配（P0 骨架）。
+"""backend/main.py — FastAPI 应用装配（P1：全端点挂载）。
 
-P0 仅提供 /health 与前端静态托管；P1 起挂载全部 routers。
-静态资源来自 frontend_dist（Vite 构建产物，提交入库，无 Node 环境也可运行）。
+API 路由与老版 app.py 行为对齐（audit.py 逐字节审计）；/static/ 挂老版
+静态目录（老前端回归验收用），/ 挂 frontend_dist（新前端）。
 """
 from __future__ import annotations
 
@@ -10,8 +10,13 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import config
+from backend.routers import api_get, api_post, files
 
-app = FastAPI(title="文献库桌面版", version="0.1.0-P0")
+app = FastAPI(title="文献库桌面版", version="0.2.0-P1")
+
+app.include_router(api_get.router)
+app.include_router(api_post.router)
+app.include_router(files.router)
 
 
 @app.get("/health")
@@ -29,7 +34,12 @@ def health() -> JSONResponse:
     })
 
 
-# 前端静态托管（构建产物存在时挂载；SPA 回退由 StaticFiles(html=True) 的 index 兜底）
+# 老版静态目录（老 app.js 原样指向新后端做全功能回归验收；正式前端为 frontend_dist）
+_legacy_static = config.app_root() / "static"
+if (_legacy_static / "index.html").is_file():
+    app.mount("/static", StaticFiles(directory=_legacy_static, html=True), name="legacy_static")
+
+# 新前端构建产物（SPA，html=True 提供 index 兜底）
 _dist = config.frontend_dist()
 if (_dist / "index.html").is_file():
     app.mount("/", StaticFiles(directory=_dist, html=True), name="frontend")

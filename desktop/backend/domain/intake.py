@@ -1,0 +1,135 @@
+# -*- coding: utf-8 -*-
+# [P1-2026-10-26] 自老版根目录移植入 backend.domain：路径常量改 config；逻辑零改动
+"""intake.py — 拖拽入库（2026-10-24 P5a，Zotero「导入」的轻量对应物）。
+
+流程：拖 PDF 到页面任意处 → POST /api/intake {name, dataURL}：
+  ① 落盘 文献PDF\\_待分类\\<名>（重名自动加序号）
+  ② fitz 首页提取 DOI/arXiv →（联网时）Crossref 权威题录
+  ③ 播种 refs 题录（citekey 自动）
+  ④ 文献池按 DOI 核销（status=downloaded + file）
+  ⑤ 主题归属建议（复用池的主题规则）
+全部离线可用（Crossref 仅可选增强，失败不阻塞入库）。
+"""
+from backend import config
+import base64
+import os
+import re
+
+APP_DIR = str(config.app_root())
+LIB_ROOT = str(config.library_root()) + os.sep
+PDF_DIR = os.path.join(LIB_ROOT, "文献PDF")
+INBOX = os.path.join(PDF_DIR, "_待分类")
+MAX_MB = 80
+
+
+def _confine(path, root):
+    full = os.path.realpath(os.path.abspath(path))
+    rootr = os.path.realpath(os.path.abspath(root))
+    if full != rootr and not full.startswith(rootr + os.sep):
+        raise ValueError("path escapes allowed dir: " + full)
+    return full
+
+
+def _safe_name(name):
+    """入库文件名净化：去路径、去非法字符、必须 .pdf 结尾。"""
+    fn = os.path.basename(str(name or "")).strip()
+    fn = re.sub(r'[\\/:*?"<>|]', "_", fn)
+    if not fn:
+        raise ValueError("文件名为空")
+    if not fn.lower().endswith(".pdf"):
+        fn += ".pdf"
+    return fn[:150]
+
+
+def _dedupe(fp):
+    """已存在时加「 2」「 3」…序号，返回不冲突的完整路径与最终文件名。"""
+    if not os.path.isfile(fp):
+        return fp, os.path.basename(fp)
+    stem, ext = os.path.splitext(fp)
+    for i in range(2, 100):
+        cand = "%s (%d)%s" % (stem, i, ext)
+        if not os.path.isfile(cand):
+            return cand, os.path.basename(cand)
+    raise ValueError("同名文件过多，请先清理 _待分类")
+
+
+def receive(name, data_url, online=True):
+    """入库一个 PDF（dataURL），返回结果 dict。"""
+    if not isinstance(data_url, str) or "base64," not in data_url:
+        raise ValueError("仅支持 PDF 文件的 base64 dataURL")
+    payload = data_url.split("base64,", 1)[1]
+    if len(payload) > MAX_MB * 1024 * 1024 * 4 / 3 + 1024:   # 预检：解码前按 base64 膨胀率估
+        raise ValueError("文件超过 %dMB 上限" % MAX_MB)
+    try:
+        blob = base64.b64decode(payload, validate=False)
+    except (ValueError, TypeError):
+        raise ValueError("base64 解码失败")
+    if not blob.startswith(b"%PDF"):
+        raise ValueError("不是 PDF 文件（缺少 %PDF 头）")
+    if len(blob) > MAX_MB * 1024 * 1024:
+        raise ValueError("文件超过 %dMB 上限" % MAX_MB)
+    os.makedirs(INBOX, exist_ok=True)
+    fn = _safe_name(name)
+    fp = _confine(os.path.join(INBOX, fn), INBOX)
+    fp, fn = _dedupe(fp)
+    from pathlib import Path
+    Path(fp).write_bytes(blob)
+
+    # ② PDF 首页提取 →（可选）Crossref
+    from backend.domain import refs
+    got = refs.pdf_extract(fp, want_title=False)
+    rec = {"source": "pdf", "verified": False, "updated": refs._now()}
+    if got.get("doi"):
+        rec["doi"] = got["doi"]
+    if got.get("arxiv"):
+        rec["container-short"] = "arXiv"
+        rec["url"] = "https://arxiv.org/abs/" + got["arxiv"]
+        rec["type"] = "manuscript"
+    if online and got.get("doi"):
+        try:
+            cr = refs.crossref(got["doi"])
+            rec.update({k: v for k, v in cr.items() if v})
+            rec["source"] = "crossref"
+        except Exception:
+            pass   # 断网/查无：保留 PDF 提取结果
+    if not rec.get("title"):
+        rec.pop("title", None)
+    # ③ 播种 refs（绕过 update 的库内校验——文件刚落进 _待分类，scan 能看到）
+    with refs._lock:
+        doc = refs.load()
+        doc["files"][fn] = rec
+        refs._save_locked(doc)
+    refs.ensure_citekeys()
+
+    # ④ 池核销（同 DOI 且未核销的条目 → downloaded + file）
+    from backend.domain import data
+    settled = 0
+    doi_low = (rec.get("doi") or "").lower()
+    if doi_low:
+        with data._lock:
+            d = data.load()
+            for e in d.get("pool", []):
+                if e.get("status") != "downloaded" and str(e.get("doi") or "").strip().lower() == doi_low:
+                    e["status"] = "downloaded"
+                    e.setdefault("file", fn)
+                    settled += 1
+            if settled:
+                data._save_locked(d)
+
+    # ⑤ 主题建议（复用池规则）
+    text = " ".join(str(rec.get(k) or "") for k in ("title", "container", "container-short"))
+    theme = data._pool_theme({"title": text}) if text else ""
+
+    return {
+        "file": fn,
+        "path": os.path.relpath(fp, LIB_ROOT).replace("\\", "/"),
+        "size": len(blob),
+        "doi": rec.get("doi", ""),
+        "title": rec.get("title", ""),
+        "journal": rec.get("container-short") or rec.get("container", ""),
+        "year": rec.get("year", ""),
+        "citekey": refs.load()["files"].get(fn, {}).get("citekey", ""),
+        "source": rec["source"],
+        "pool_settled": settled,
+        "suggest_topic": theme,
+    }
