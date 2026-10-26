@@ -1,40 +1,43 @@
-/* tokens.css — 文献库桌面版设计系统 tokens（P2）
+/* tokens.css — 文献库桌面版设计系统 tokens（v3 视觉升级 2026-10-26）
+   规范来源：Balsamiq/Baymard 按钮最佳实践 + Fluent/Material 分层阴影共识
    亮暗双主题：默认跟随系统，手动切换持久化于 localStorage(lit-theme) */
 :root {
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", Consolas, "Courier New", monospace;
 
-  --bg: #f4f6fa;
-  --bg-soft: #eceff6;
+  --bg: #f3f5fa;
+  --bg-soft: #e9edf5;
   --bg-card: #ffffff;
-  --bg-hover: #eef2f9;
-  --bg-inset: #f7f9fc;
+  --bg-hover: #e8eef8;
+  --bg-inset: #f6f8fc;
 
-  --text: #1c2333;
-  --text-2: #5a6577;
-  --text-3: #8b95a7;
+  --text: #1a2233;
+  --text-2: #46526b;
+  --text-3: #6e7891;
 
-  --border: #e3e8f0;
-  --border-strong: #ccd4e0;
+  --border: #dbe1ec;
+  --border-strong: #b9c3d6;
 
-  --primary: #2e6be6;
-  --primary-strong: #1d4fc4;
-  --primary-soft: #e8effd;
+  --primary: #2b63d9;
+  --primary-strong: #1f52c4;
+  --primary-soft: #e4edfd;
   --primary-contrast: #ffffff;
 
-  --danger: #d2453c;
+  --danger: #cc3f36;
   --danger-soft: #fdeeec;
-  --warn: #b07a08;
-  --warn-soft: #fdf6e3;
-  --ok: #2e9e5b;
-  --ok-soft: #e9f7ef;
+  --warn: #9c6d07;
+  --warn-soft: #fdf5e0;
+  --ok: #23854f;
+  --ok-soft: #e6f5ec;
   --star: #f5a623;
-  --info-soft: #e8f1fb;
+  --info-soft: #e6effb;
 
   --radius: 12px;
   --radius-s: 8px;
-  --shadow-1: 0 1px 2px rgba(16, 24, 40, .05), 0 1px 3px rgba(16, 24, 40, .08);
-  --shadow-2: 0 6px 18px rgba(16, 24, 40, .12);
+  --shadow-1: 0 1px 2px rgba(23, 32, 56, .06), 0 2px 6px rgba(23, 32, 56, .07);
+  --shadow-2: 0 2px 6px rgba(23, 32, 56, .08), 0 10px 28px rgba(23, 32, 56, .14);
+  --shadow-btn: 0 1px 2px rgba(23, 32, 56, .10);
+  --shadow-primary: 0 1px 2px rgba(43, 99, 217, .28), inset 0 1px 0 rgba(255, 255, 255, .16);
 
   --nav-w: 236px;
   --detail-w: 348px;
@@ -44,31 +47,33 @@
 [data-theme="dark"] {
   --bg: #12141b;
   --bg-soft: #171a23;
-  --bg-card: #1b1f2a;
-  --bg-hover: #232838;
+  --bg-card: #1c202b;
+  --bg-hover: #252b3a;
   --bg-inset: #161a24;
 
-  --text: #dde2ec;
-  --text-2: #9aa5b8;
-  --text-3: #6b7688;
+  --text: #e2e7f1;
+  --text-2: #a7b1c5;
+  --text-3: #7c8699;
 
-  --border: #2a3040;
-  --border-strong: #3a4256;
+  --border: #2c3345;
+  --border-strong: #414b61;
 
-  --primary: #5b8ff0;
-  --primary-strong: #7aa5f5;
-  --primary-soft: #1f2c48;
-  --primary-contrast: #0e1320;
+  --primary: #6b97f2;
+  --primary-strong: #89aaf6;
+  --primary-soft: #20304e;
+  --primary-contrast: #0e1421;
 
-  --danger: #e0685f;
-  --danger-soft: #3a2321;
-  --warn: #d9a441;
-  --warn-soft: #383020;
-  --ok: #58bd85;
-  --ok-soft: #1d3328;
+  --danger: #e67268;
+  --danger-soft: #3c2422;
+  --warn: #dca94b;
+  --warn-soft: #3a301e;
+  --ok: #60c08b;
+  --ok-soft: #1e3529;
   --star: #f5b642;
-  --info-soft: #1d2c44;
+  --info-soft: #1f2f4a;
 
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, .35);
-  --shadow-2: 0 6px 18px rgba(0, 0, 0, .5);
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, .40);
+  --shadow-2: 0 4px 10px rgba(0, 0, 0, .45), 0 14px 34px rgba(0, 0, 0, .55);
+  --shadow-btn: 0 1px 2px rgba(0, 0, 0, .45);
+  --shadow-primary: 0 1px 3px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .10);
 }
