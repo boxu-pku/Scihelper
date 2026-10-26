@@ -48,7 +48,8 @@ def Path_read(full: str) -> bytes:
 
 @router.get("/file/{rel:path}")
 def file_inline(rel: str):
-    full = safe_any_path(unquote(rel))
+    # Starlette 已对 path param 做一次解码；safe_any_path 内部再解码一次——与老版两遍口径一致
+    full = safe_any_path(rel)
     if not full or not os.path.isfile(full):
         return Response("文件不存在", status_code=404, media_type="text/plain; charset=utf-8")
     return _serve(full, download="inline")
