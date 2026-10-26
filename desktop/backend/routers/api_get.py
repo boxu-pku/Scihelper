@@ -12,11 +12,23 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Request, Response
 
+from backend import watchdog
 from backend.domain import data, export as export_mod, journal, pdftext, refs, scanner
 from backend.litjson import lit_json, qp
 from backend.safepath import safe_any_path
 
 router = APIRouter()
+
+
+@router.post("/api/watchdog")
+async def api_watchdog():
+    watchdog.beat()
+    return lit_json({"ok": True})
+
+
+@router.get("/api/watchdog")
+def api_watchdog_status():
+    return lit_json(watchdog.status())
 
 
 @router.get("/api/ping")

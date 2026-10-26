@@ -75,6 +75,13 @@ onMounted(() => {
       document.querySelector(".global-search")?.focus()
     }
   })
+  // 软件窗口心跳：launcher 以 Edge --app 打开时 URL 带 ?app=1；窗口关闭 → 心跳消失
+  // → 后端看门狗自动完全退出。普通浏览器访问（无标记）不启用，服务常驻。
+  if (new URLSearchParams(location.search).get("app") === "1") {
+    const beat = () => fetch("/api/watchdog", { method: "POST" }).catch(() => {})
+    beat()
+    setInterval(beat, 2000)
+  }
 })
 </script>
 

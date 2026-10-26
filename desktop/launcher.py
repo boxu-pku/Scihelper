@@ -114,7 +114,12 @@ def main() -> None:
     browser = _find_browser()
     if browser:
         print("[launcher] 应用窗口:", browser)
-        subprocess.Popen([browser, "--app=" + url + "/", "--window-size=1440,900"])
+        # 软件窗口标记 ?app=1：前端据此启用心跳看门狗（点 ✕ 即完全退出）
+        target = url + "/?app=1"
+        params = '--app="' + target + '" --window-size=1440,900'
+        import ctypes
+        # ShellExecuteW 系统原生启动（url 为本进程自建 127.0.0.1 地址，非外部输入）
+        ctypes.windll.shell32.ShellExecuteW(0, "open", browser, params, None, 1)
     else:
         print("[launcher] 未找到 Edge/Chrome，用默认浏览器", file=sys.stderr)
         import webbrowser
