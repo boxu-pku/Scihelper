@@ -29,9 +29,7 @@ const active = computed(() => known.includes(view.value) ? view.value : "")
 const QUICK = [
   { key: "dashboard", label: "总览", hash: "#/dashboard" },
   { key: "all", label: "全部文献", hash: "#/all" },
-  { key: "search", label: "检索", hash: "#/search" },
   { key: "pool", label: "文献池", hash: "#/pool" },
-  { key: "export", label: "导出", hash: "#/export" },
   { key: "journal", label: "探索笔记", hash: "#/journal" },
   { key: "todos", label: "待办", hash: "#/todos" },
   { key: "docs", label: "学习资料", hash: "#/docs" },
@@ -186,8 +184,8 @@ onMounted(() => {
   background: var(--warn-soft); color: var(--warn);
   border-radius: 999px; padding: 0 5px;
 }
-.search-wrap { display: flex; align-items: center; }
-.global-search { width: 170px; padding: 7px 12px; border-radius: 999px; }
+.search-wrap { display: flex; align-items: center; flex: 1; max-width: 640px; }
+.global-search { width: 100%; padding: 8px 16px; border-radius: 999px; font-size: 14px; }
 .icon-btn { font-size: 17px; padding: 6px 10px; }
 .drop-overlay { position: fixed; inset: 0; z-index: 90; background: color-mix(in srgb, var(--primary) 12%, transparent);
   display: flex; align-items: center; justify-content: center; pointer-events: none; }
