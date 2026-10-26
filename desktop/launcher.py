@@ -110,7 +110,9 @@ def main() -> None:
                                            min_size=(ui["min_width"], ui["min_height"]),
                                            maximized=True)   # 启动即最大化；width/height 保留为还原尺寸
             window.events.closed += lambda: setattr(server, "should_exit", True)
-            webview.start()
+            # 应用图标（窗口左上角 + 任务栏；否则继承 python.exe 的图标）
+            ico = Path(__file__).resolve().parent / "_build" / "app.ico"
+            webview.start(icon=str(ico) if ico.is_file() else None)
             # webview.start() 返回 = 窗口已关闭：整进程退出（正牌桌面语义，即时）
             server.should_exit = True
             t.join(timeout=3)
