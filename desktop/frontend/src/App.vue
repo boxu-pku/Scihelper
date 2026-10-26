@@ -26,6 +26,16 @@ const searchQ = ref("")
 const view = computed(() => state.route.view)
 const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart"]
 const active = computed(() => known.includes(view.value) ? view.value : "")
+const QUICK = [
+  { key: "dashboard", label: "总览", hash: "#/dashboard" },
+  { key: "all", label: "全部文献", hash: "#/all" },
+  { key: "search", label: "检索", hash: "#/search" },
+  { key: "pool", label: "文献池", hash: "#/pool" },
+  { key: "export", label: "导出", hash: "#/export" },
+  { key: "journal", label: "探索笔记", hash: "#/journal" },
+  { key: "todos", label: "待办", hash: "#/todos" },
+  { key: "docs", label: "学习资料", hash: "#/docs" },
+]
 
 // 拖拽入库（P5a 移植）：仅拦截文件拖拽（Files types 守卫，不影响输入框文字拖动）
 const dragDepth = ref(0)
@@ -99,18 +109,24 @@ onMounted(() => {
     <div v-if="intakeMsg || intakeBusy" class="intake-toast">{{ intakeBusy ? "入库中…" : intakeMsg }}</div>
     <div v-if="menuMsg" class="intake-toast" @click="menuMsg = ''">{{ menuMsg }}</div>
     <header class="topbar">
-      <div class="brand">
-        <span class="brand-logo">📚</span>
-        <span class="brand-name">文献库</span>
+      <div class="tb-row">
+        <MenuBar @action="m => menuMsg = m" />
+        <span class="tb-flex"></span>
+        <button class="ghost icon-btn" :title="state.theme === 'dark' ? '切换亮色' : '切换暗色'"
+                @click="toggleTheme">{{ state.theme === "dark" ? "☀️" : "🌙" }}</button>
       </div>
-      <MenuBar @action="m => menuMsg = m" />
-      <div class="search-wrap">
-        <input
-          v-model="searchQ" class="global-search" placeholder="检索…（Ctrl+K）"
-          @keydown.enter="doSearch" />
+      <div class="tb-row">
+        <nav class="menubar">
+          <a v-for="m in QUICK" :key="m.key" :href="m.hash"
+             :class="{ on: active === m.key }">{{ m.label }}<template v-if="m.key === 'pool' && state.data?.pool_pending">
+<span class="menu-badge">{{ state.data.pool_pending }}</span></template></a>
+        </nav>
+        <span class="tb-flex"></span>
+        <div class="search-wrap">
+          <input v-model="searchQ" class="global-search" placeholder="检索…（Ctrl+K）"
+                 @keydown.enter="doSearch" />
+        </div>
       </div>
-      <button class="ghost icon-btn" :title="state.theme === 'dark' ? '切换亮色' : '切换暗色'"
-              @click="toggleTheme">{{ state.theme === "dark" ? "☀️" : "🌙" }}</button>
     </header>
 
     <div class="layout">
@@ -146,12 +162,16 @@ onMounted(() => {
 <style scoped>
 .app-shell { height: 100%; display: flex; flex-direction: column; }
 .topbar {
-  height: var(--topbar-h);
-  display: flex; align-items: center; gap: 16px;
-  padding: 0 18px;
+  display: flex; flex-direction: column;
   background: var(--bg-card);
   border-bottom: 1px solid var(--border);
 }
+.tb-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 4px 14px;
+}
+.tb-row + .tb-row { border-top: 1px solid var(--border); }
+.tb-flex { flex: 1; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; }
 .brand-logo { font-size: 20px; }
 .menubar { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; flex-wrap: wrap; }
