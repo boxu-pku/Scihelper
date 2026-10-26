@@ -8,12 +8,56 @@ import AllPapers from "./views/AllPapers.vue"
 import Search from "./views/Search.vue"
 import Pool from "./views/Pool.vue"
 import Workbench from "./views/Workbench.vue"
+import Todos from "./views/Todos.vue"
+import Export from "./views/Export.vue"
+import Journal from "./views/Journal.vue"
+import Docs from "./views/Docs.vue"
 import Placeholder from "./components/Placeholder.vue"
+import { apiPost } from "./api"
 import { state, initRouter, refreshData, applyTheme, toggleTheme, nav } from "./store"
 
 const searchQ = ref("")
 const view = computed(() => state.route.view)
-const known = ["dashboard", "topic", "all", "search", "pool", "workbench"]
+const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "export", "journal", "docs"]
+
+// 拖拽入库（P5a 移植）：仅拦截文件拖拽（Files types 守卫，不影响输入框文字拖动）
+const dragDepth = ref(0)
+const intakeBusy = ref(false)
+const intakeMsg = ref("")
+function onDragEnter(e) {
+  if (![...(e.dataTransfer?.types || [])].includes("Files")) return
+  dragDepth.value++
+}
+function onDragOver(e) {
+  if (![...(e.dataTransfer?.types || [])].includes("Files")) return
+  e.preventDefault()
+}
+function onDragLeave() { if (dragDepth.value > 0) dragDepth.value-- }
+async function onDrop(e) {
+  if (![...(e.dataTransfer?.types || [])].includes("Files")) return
+  e.preventDefault()
+  dragDepth.value = 0
+  const files = [...(e.dataTransfer?.files || [])].filter(f => /\.pdf$/i.test(f.name))
+  if (!files.length) { intakeMsg.value = "只支持 PDF 文件"; setTimeout(() => intakeMsg.value = "", 2500); return }
+  intakeBusy.value = true
+  try {
+    for (const f of files) {
+      const dataURL = await new Promise((ok, no) => {
+        const r = new FileReader()
+        r.onload = () => ok(r.result); r.onerror = no
+        r.readAsDataURL(f)
+      })
+      const r = await apiPost("/api/intake", { name: f.name, dataURL, online: true })
+      intakeMsg.value = "✓ " + f.name + (r.file ? " → " + r.file : "") + (r.theme ? "（建议主题：" + r.theme + "）" : "")
+    }
+    await refreshData()
+  } catch (err) {
+    intakeMsg.value = "✗ 入库失败：" + err.message
+  } finally {
+    intakeBusy.value = false
+    setTimeout(() => intakeMsg.value = "", 5000)
+  }
+}
 const active = computed(() => known.includes(view.value) ? view.value : "")
 
 function doSearch() {
@@ -35,7 +79,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
+    <div v-if="dragDepth" class="drop-overlay">
+      <div class="drop-hint">📥 松手入库（PDF → _待分类，自动 DOI→Crossref→题录→池核销）</div>
+    </div>
+    <div v-if="intakeMsg || intakeBusy" class="intake-toast">{{ intakeBusy ? "入库中…" : intakeMsg }}</div>
     <header class="topbar">
       <div class="brand">
         <span class="brand-logo">📚</span>
@@ -63,6 +111,10 @@ onMounted(() => {
           <Search v-else-if="view === 'search'" />
           <Pool v-else-if="view === 'pool'" />
           <Workbench v-else-if="view === 'workbench'" />
+          <Todos v-else-if="view === 'todos'" />
+          <Export v-else-if="view === 'export'" />
+          <Journal v-else-if="view === 'journal'" />
+          <Docs v-else-if="view === 'docs'" />
           <Placeholder v-else :view="view" />
         </template>
         <div v-else class="empty-box">正在加载文献库数据…</div>
@@ -92,6 +144,13 @@ onMounted(() => {
   pointer-events: none;
 }
 .icon-btn { font-size: 17px; padding: 6px 10px; }
+.drop-overlay { position: fixed; inset: 0; z-index: 90; background: color-mix(in srgb, var(--primary) 12%, transparent);
+  display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.drop-hint { font-size: 16px; font-weight: 600; color: var(--primary); background: var(--bg-card);
+  border: 2px dashed var(--primary); border-radius: var(--radius); padding: 18px 34px; }
+.intake-toast { position: fixed; right: 20px; bottom: 20px; z-index: 95; background: var(--bg-card);
+  border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-2);
+  padding: 10px 16px; font-size: 13px; max-width: 420px; }
 .layout { flex: 1; display: flex; min-height: 0; }
 .content { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px; }
 </style>

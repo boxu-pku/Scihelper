@@ -22,6 +22,10 @@ const poolPending = computed(() => state.data?.pool_pending || 0)
       <a class="nav-item" href="#/pool">
         📥 文献池 <span v-if="poolPending" class="cnt amber">{{ poolPending }}</span>
       </a>
+      <a class="nav-item" href="#/export">📤 引用导出</a>
+      <a class="nav-item" href="#/journal">🧭 探索笔记</a>
+      <a class="nav-item" href="#/todos">✅ 待办速记</a>
+      <a class="nav-item" href="#/docs">📚 学习资料</a>
     </div>
     <div class="nav-sec nav-topics">
       <div class="nav-sec-title">主题（{{ topics.length }}）</div>
