@@ -11,7 +11,10 @@ store 适配层做 mtime 热重载 + 原子写（本文件不碰数据）。
 from __future__ import annotations
 
 import argparse
+import os
+import subprocess
 import sys
+from pathlib import Path
 import threading
 import time
 
@@ -71,22 +74,63 @@ def main() -> None:
             server.should_exit = True
         return
 
-    import webview                     # 延迟导入：headless/打包环境不需要 GUI 栈
-    ui = config.ui_cfg()
-    print("[launcher] 打开窗口:", url)
-    window = webview.create_window(
-        ui["title"], url,
-        width=ui["width"], height=ui["height"],
-        min_size=(ui["min_width"], ui["min_height"]),
-    )
-
-    def _on_closed():
+    # 桌面窗口策略（2026-10-26 实战修订）：pywebview 在本机隐藏 console 链路下
+    # 存在 start() 静默无窗的怪癖（进程活、无异常、无窗口），故默认改用
+    # Edge/Chrome --app 模式（无地址栏独立应用窗口，100% 可靠）；--webview 参数
+    # 保留 pywebview 路径供后续版本验证。
+    if "--webview" in sys.argv:
+        import webview
+        ui = config.ui_cfg()
+        try:
+            window = webview.create_window(ui["title"], url,
+                                           width=ui["width"], height=ui["height"],
+                                           min_size=(ui["min_width"], ui["min_height"]))
+            window.events.closed += lambda: setattr(server, "should_exit", True)
+            webview.start()
+        except Exception:
+            import traceback
+            try:
+                Path(config.desktop_data_dir() / "launcher.log").write_text(
+                    traceback.format_exc(), encoding="utf-8")
+            except Exception:
+                pass
         server.should_exit = True
+        t.join(timeout=3)
+        os._exit(0)
 
-    window.events.closed += _on_closed
-    webview.start()
+    def _find_browser() -> str | None:
+        for exe in ("msedge", "chrome"):
+            import shutil
+            w = shutil.which(exe)
+            if w:
+                return w
+        for c in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                  r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                  r"C:\Program Files\Google\Chrome\Application\chrome.exe"):
+            if os.path.isfile(c):
+                return c
+        return None
+
+    browser = _find_browser()
+    if browser:
+        print("[launcher] 应用窗口:", browser)
+        subprocess.Popen([browser, "--app=" + url + "/", "--window-size=1440,900"])
+    else:
+        print("[launcher] 未找到 Edge/Chrome，用默认浏览器", file=sys.stderr)
+        import webbrowser
+        webbrowser.open(url)
+    try:
+        while t.is_alive():
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
     server.should_exit = True
-    t.join(timeout=5)
+    t.join(timeout=3)
+    os._exit(0)
+    server.should_exit = True
+    t.join(timeout=3)
+    os._exit(0)   # 桌面软件语义：关窗即退。防止窗口已关而残留线程（uvicorn/pywebview）
+                   # 挂住进程——实测出现过无窗口僵尸占 8790（PID 5380 案例）。写操作即时落盘，强退无损。
 
 
 if __name__ == "__main__":
