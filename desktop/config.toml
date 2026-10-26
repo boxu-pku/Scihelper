@@ -1,0 +1,21 @@
+# 文献库桌面版配置（desktop 软件私有；老浏览器版不受影响）
+# 库根默认自动探测（desktop/ 上三级 = 研究文献库），探测失败时才需要手动填绝对路径。
+[server]
+host = "127.0.0.1"
+port = 8790
+# 与老浏览器版（8765-8780 段）错开，保证两个应用可同时运行。
+
+[paths]
+# library_root = "D:/Re-Kang/研究文献库"   # 仅自动探测失败时取消注释填写
+
+[data]
+# 软件私有数据目录（相对库根）：SQLite 全文索引、日志、私有状态。
+# 全部可重建——删除该目录不影响文献与老版数据。
+desktop_dir = "文献库浏览器/data/desktop"
+
+[ui]
+window_width = 1440
+window_height = 900
+window_min_width = 1100
+window_min_height = 700
+title = "文献库"

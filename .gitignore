@@ -6,4 +6,11 @@ data/userdata.json
 data/crossref_cache/
 data/pdftext/
 data/userdata.bak*
+data/desktop/
+data/golden_*/
 导出/
+
+# desktop 软件版（desktop/）
+desktop/frontend/node_modules/
+desktop/frontend/dist/
+desktop/_build/
