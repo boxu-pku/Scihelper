@@ -11,8 +11,12 @@ const names = {
   journal: "探索笔记",
   todos: "待办速记",
 }
-// 模板里不能直接引用 window/location（编译为 _ctx.*），在 setup 里取
-const legacyHref = computed(() => "/static/index.html" + location.hash)
+// 从响应式 state.route 构造（模板里 location.hash 非响应式且组件被复用时会陈旧）
+const legacyHref = computed(() => {
+  const r = state.route
+  const head = r.id ? r.view + "/" + encodeURIComponent(r.id) : r.view
+  return "/static/index.html#/" + head + (r.q ? "?q=" + encodeURIComponent(r.q) : "")
+})
 </script>
 
 <template>
