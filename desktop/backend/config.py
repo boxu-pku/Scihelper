@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import sys
 import tomllib
 from pathlib import Path
 
@@ -26,17 +27,23 @@ def _load_toml() -> dict:
 
 
 def library_root() -> Path:
-    """库根目录。优先 config.toml 显式配置，否则探测 + 特征校验。"""
+    """库根目录。优先 config.toml 显式配置；否则多锚点向上探测 + 特征校验。
+
+    锚点：desktop/ 源码位置（开发）与 sys.executable（PyInstaller 打包后
+    exe 位于 .../desktop/dist/软件名/ 下，向上 3 级即库根）。
+    """
     cfg = _load_toml().get("paths", {}).get("library_root", "")
     if cfg:
         return Path(cfg).resolve()
-    root = DEFAULT_LIBRARY_ROOT
-    if all((root / m).is_dir() for m in LIBRARY_MARKERS):
-        return root
+    anchors = [DEFAULT_LIBRARY_ROOT.parent, DEFAULT_LIBRARY_ROOT, *DEFAULT_LIBRARY_ROOT.parents[:3]]
+    if getattr(sys, "frozen", False):
+        anchors.insert(0, Path(sys.executable).resolve().parents[2])
+    for root in anchors:
+        if all((root / m).is_dir() for m in LIBRARY_MARKERS):
+            return root
     raise RuntimeError(
-        "库根探测失败：未找到特征目录 %s（在 %s）。"
-        "请在 desktop/config.toml 的 [paths].library_root 手动填写库根绝对路径。"
-        % (LIBRARY_MARKERS, root)
+        "库根探测失败：未找到特征目录 %s。请在 desktop/config.toml 的 [paths].library_root"
+        " 手动填写库根绝对路径。" % (LIBRARY_MARKERS,)
     )
 
 
