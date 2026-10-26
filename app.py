@@ -155,11 +155,32 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/data":
             """审计 C1 修复：userdata 缓存对象被并入 scan 后，json 序列化期间可能被
             并发写线程（/api/pool 等）变更 → RuntimeError。在 refs→data 锁序内
-            （与 _pool_seed 嵌套方向一致）完成 dumps，杜绝竞态。"""
+            （与 _pool_seed 嵌套方向一致）完成 dumps，杜绝竞态。
+            2026-10-24 O3 瘦身：池明细走 /api/pool 懒加载（本接口只留 pool_pending）；
+            intro 截 260 字（卡片只用前 200）、related 前端零使用不再下发。"""
             scan = refs.merge_into_scan(data.merge_into_scan(scanner.scan_library()))
+            scan.pop("pool", None)
+            for t in scan["topics"]:
+                for p in t["papers"]:
+                    p.pop("related", None)
+                    iv = p.get("intro") or ""
+                    if len(iv) > 260:
+                        p["intro"] = iv[:260] + "…（详见内容简介）"
             with refs._lock, data._lock:
                 body = json.dumps(scan, ensure_ascii=False)
             return self._send(200, body, "application/json; charset=utf-8")
+        if route == "/api/pool":
+            """池明细懒加载端点（O3）：vPool 页按需拉取，含 theme/imp 装饰。
+            验收 #2：池条目为 data 缓存共享对象，dumps 须在 data 锁内（同 /api/data 的 C1 防护）。"""
+            scan = data.merge_into_scan(scanner.scan_library())
+            with data._lock:
+                body = json.dumps({"pool": scan.get("pool", []),
+                                   "pool_pending": scan.get("pool_pending", 0)},
+                                  ensure_ascii=False)
+            return self._send(200, body, "application/json; charset=utf-8")
+        if route == "/api/study":
+            """学习资料文件夹清单（2026-10-24 根目录归集件，其他文档页展示）。"""
+            return self._json(scanner.scan_study_materials())
         if route == "/api/refs":
             """结构化题录（2026-10-24 P1）：全量记录 + 完整度统计 + 补全进度。
             库为空时先跑一次离线构建（引用行解析+池反哺，<1s）。"""

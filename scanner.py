@@ -303,6 +303,39 @@ def scan_root_docs():
     return docs
 
 
+def scan_study_materials():
+    """学习资料\\ 清单（2026-10-24 根目录归集件，其他文档页展示）。
+    子文件夹一组、顶层文件一组；只列文件不下发内容。"""
+    base = os.path.join(LIB_ROOT, "学习资料")
+    groups = []
+    if os.path.isdir(base):
+        def _gather(sub):
+            out = []
+            d = os.path.join(base, sub) if sub else base
+            if not os.path.isdir(d):
+                return out
+            for root, dirs, names in os.walk(d):
+                dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+                for n in sorted(names):
+                    if n.startswith("._"):
+                        continue
+                    fp = os.path.join(root, n)
+                    if os.path.isfile(fp):
+                        out.append({"file": n, "path": _rel(fp), **_finfo(fp)})
+            return out
+        for sub in sorted(os.listdir(base)):
+            if sub.startswith("."):
+                continue
+            if os.path.isdir(os.path.join(base, sub)):
+                files = _gather(sub)
+                if files:
+                    groups.append({"name": sub, "files": files})
+        top = [f for f in _gather("") if "/" not in f["path"].split("学习资料/", 1)[-1]]
+        if top:
+            groups.append({"name": "（顶层）", "files": top})
+    return {"groups": groups}
+
+
 def parse_changelog():
     """从 已下载文献总索引.md 的 ## 更新日志 一节抽时间线。"""
     text = _read(os.path.join(LIB_ROOT, "已下载文献总索引.md"))

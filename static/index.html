@@ -43,8 +43,9 @@ window.MathJax = {
   startup: { typeset: false }
 };
 </script>
-<script src="/static/mathjax-tex-svg.js"></script>
 <script src="/static/marked.min.js"></script>
 <script src="/static/app.js"></script>
+<!-- MathJax 2.1MB 改为按需加载（2026-10-24 O2）：见 app.js ensureMathJax；
+     配置保留于此，正文含 $…$ 时才注入脚本。探索笔记 Vditor 用自带 KaTeX，不受影响。 -->
 </body>
 </html>

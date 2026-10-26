@@ -7,8 +7,11 @@ const state = {
   tlRange: null,   // {min, max} 年份范围；null = 全部
   data: null,
   refs: null,      // 2026-10-24 P1：/api/refs 结果（files+stats），仪表盘题录统计用
+  pool: null,      // 2026-10-24 O3：池明细懒加载（vPool 用，/api/pool）
+  study: null,     // 2026-10-24：学习资料清单（/api/study，其他文档页）
   libSearch: "",
   libPdf: true,    // 2026-10-24 P4：文献库搜索是否含 PDF 全文（默认开）
+  cardCompact: localStorage.getItem("lit-card-compact") !== "0",   // 2026-10-24 卡片紧凑模式（默认开）
   libFilter: { sort: "default", status: "", tag: "" },
   noteDraft: { file: "", text: "", mode: "edit", saved: "" },
 };
@@ -149,12 +152,34 @@ function fallbackMd(text) {
   return "<p>" + h + "</p>";
 }
 
+/* MathJax 按需加载（2026-10-24 O2）：2.1MB 脚本只在正文含公式标记时注入一次。
+   探索笔记 Vditor 编辑器用自带 KaTeX 渲染，不依赖全局 MathJax。 */
+let _mathJaxReady = null;
+function mathJaxNeeded(el) {
+  const t = el && el.textContent || "";
+  return t.includes("$") || t.includes("\\(");
+}
+async function ensureMathJax() {
+  if (window.MathJax && MathJax.typesetPromise) return;
+  if (!_mathJaxReady) {
+    _mathJaxReady = new Promise((ok, no) => {
+      const s = document.createElement("script");
+      s.src = "/static/mathjax-tex-svg.js";
+      s.onload = ok;
+      s.onerror = () => { _mathJaxReady = null; s.remove(); no(new Error("MathJax 加载失败")); };
+      document.head.appendChild(s);
+    });
+  }
+  await _mathJaxReady;
+}
+
 async function typesetMath(el) {
-  if (!window.MathJax || !MathJax.typesetPromise) return;
+  if (!el || !mathJaxNeeded(el)) return;
   try {
+    await ensureMathJax();
     if (MathJax.startup && MathJax.startup.promise) await MathJax.startup.promise;
     await MathJax.typesetPromise([el]);
-  } catch (e) { /* 公式语法错误不阻断页面 */ }
+  } catch (e) { /* 公式语法错误/脚本缺失不阻断页面 */ }
 }
 
 /* ------------------------------------------------ 小部件 HTML */
@@ -183,6 +208,13 @@ function tagChips(p, removable = true) {
 document.addEventListener("click", e => {
   /* 引用菜单外点按即关闭 */
   if (document.getElementById("cite-menu") && !e.target.closest("#cite-menu")) closeCiteMenu();
+
+  /* 2026-10-24 紧凑模式：点击引用行文本展开/收起本卡（链接点击不拦截） */
+  const cexp = e.target.closest(".paper-card.compact .p-cite-text");
+  if (cexp && e.target.tagName !== "A") {
+    cexp.closest(".paper-card").classList.toggle("expand");
+    return;
+  }
 
   const pdf = e.target.closest("[data-pdf]");
   if (pdf) { e.preventDefault(); openPdf(pdf.dataset.pdf); return; }
@@ -268,9 +300,10 @@ document.addEventListener("click", e => {
   /* 2026-09-05 issue 11:08：文献池条目评注编辑 */
   const pc = e.target.closest("[data-pcomment]");
   if (pc) {
-    const entry = (state.data.pool || []).find(x => x.id === pc.dataset.pcomment);
+    const entry = (state.pool || []).find(x => x.id === pc.dataset.pcomment);
     const v = prompt("人工评注（池卡片醒目展示，留空清除；≤500 字）：", entry ? (entry.comment || "") : "");
-    if (v !== null) post("/api/pool", { id: pc.dataset.pcomment, comment: v }).then(refreshData).then(router);
+    if (v !== null) post("/api/pool", { id: pc.dataset.pcomment, comment: v })
+      .then(() => fetchPool(true)).then(refreshData).then(router);
     return;
   }
   /* 2026-09-05 issue 11:12：问题面板——库内即时检索（离线 AI 代餐） */
@@ -337,6 +370,16 @@ async function refreshData() {
   fetchCites();   /* 后台刷新建议边（详解/忽略清单可能已变） */
   fetchRefs();    /* 2026-10-24 P1：后台拉题录统计（卡片/工作台用 p.ref，此为仪表盘统计） */
   router();
+}
+
+/* 2026-10-24 O3：池明细懒加载（/api/data 不再携带 pool 数组） */
+async function fetchPool(force = false) {
+  if (state.pool && !force) return state.pool;
+  try {
+    const r = await fetch("/api/pool");
+    state.pool = (await r.json()).pool || [];
+  } catch (e) { state.pool = null; }   // 失败保持 null：vPool 显示错误态并可重试
+  return state.pool;
 }
 
 /* 2026-10-24 P1：题录统计（/api/data 已带各篇 p.ref；这里只补全库统计与补全进度） */
@@ -981,6 +1024,7 @@ function vLibrary(topicId) {
             <label>标签 <select id="f-tag">${opt("", "全部", f.tag)}${tagUniverse.map(t => opt(t, "#" + t, f.tag)).join("")}</select></label>
             <span class="muted small">${papers.length}/${topic.papers.length} 篇</span>
             <span class="view-toggle">
+              <button class="btn small ${state.cardCompact ? "" : "ghost"}" id="card-compact" title="紧凑模式：引用行折叠 2 行、隐藏简介与文件元信息（点击引用行可展开本卡）；关闭后显示全部信息">${state.cardCompact ? "▦ 紧凑" : "▤ 详细"}</button>
               <button class="btn small ${state.libView === "cards" ? "" : "ghost"}" data-lv="cards">🗂 卡片</button>
               <button class="btn small ${state.libView === "tl" ? "" : "ghost"}" data-lv="tl">⏱ 时间线</button>
             </span>
@@ -1020,6 +1064,12 @@ function vLibrary(topicId) {
     $("#f-sort").onchange = e => { state.libFilter.sort = e.target.value; vLibrary(topic.id); };
     $("#f-status").onchange = e => { state.libFilter.status = e.target.value; vLibrary(topic.id); };
     $("#f-tag").onchange = e => { state.libFilter.tag = e.target.value; vLibrary(topic.id); };
+    const ccBtn = $("#card-compact");
+    if (ccBtn) ccBtn.onclick = () => {
+      state.cardCompact = !state.cardCompact;
+      localStorage.setItem("lit-card-compact", state.cardCompact ? "1" : "0");
+      vLibrary(topic.id);
+    };
   } else {
     runLibSearch(q);
   }
@@ -1136,7 +1186,7 @@ function paperCard(p) {
     (p.is_sm ? '<span class="badge sm">补充材料</span>' : "") +
     (p.is_dup ? '<span class="badge dup">重复副本</span>' : "") +
     ((p.follow_hits || []).map(a => `<span class="badge follow">⭐ ${esc(a)}</span>`).join(""));
-  return `<div class="card paper-card ${STATUS[p.status]?.cls || ""}-border ${p.is_thesis ? "thesis-card" : ""}">
+  return `<div class="card paper-card ${STATUS[p.status]?.cls || ""}-border ${p.is_thesis ? "thesis-card" : ""}${state.cardCompact ? " compact" : ""}">
     <div class="p-head">
       <div class="p-title"><a href="#/paper/${encodeURIComponent(p.file)}" style="color:inherit;text-decoration:none">${esc(p.author_year)}</a>${badges}</div>
       <div class="p-head-stars">${starRow(p)}</div>
@@ -1843,9 +1893,17 @@ function poolRelRow(e) {
       `<span class="pr-star ${i <= r ? "on" : ""}" data-pool-rel="${esc(e.id)}" data-rel="${i}">★</span>`).join("") +
     `<span class="muted small">${r ? r + " 度" : "未评级"}</span></span>`;
 }
-function vPool() {
+async function vPool() {
   setNav("pool");
-  let pool = [...(state.data.pool || [])];
+  if (!state.pool) {
+    view().innerHTML = '<div class="loading">文献池加载中…</div>';
+    await fetchPool();
+    if (!Array.isArray(state.pool)) {
+      view().innerHTML = '<div class="empty-box">文献池加载失败——请刷新重试</div>';
+      return;
+    }
+  }
+  let pool = [...(state.pool || [])];
   const isDl = e => e.status === "downloaded";
   const isFail = e => !isDl(e) && !!e.dl_fail;
   const inMain = e => !isDl(e) && !isFail(e) && (e.rele === 0 || e.rele >= 3);
@@ -1909,29 +1967,29 @@ function vPool() {
   $("#pool-sort").onchange = e => { poolSort = e.target.value; vPool(); };         // issue 13:24
   view().querySelectorAll("[data-pool-rel]").forEach(s => s.onclick = async () => {
     await post("/api/pool", { id: s.dataset.poolRel, relevance: +s.dataset.rel });
-    await refreshData(); refreshNav();
+    await fetchPool(true); await refreshData(); vPool();
   });
   // 2026-08-28 issue 12:54：DOI/链接错误标记（次日每日任务核查）
   view().querySelectorAll("[data-pool-flag]").forEach(b => b.onclick = async () => {
     const pid = b.dataset.poolFlag;
-    const cur = (state.data.pool || []).find(x => x.id === pid);
+    const cur = (state.pool || []).find(x => x.id === pid);
     await post("/api/pool", { id: pid, flag_doi: !cur?.flag_doi,
       flag_note: cur?.flag_doi ? "" : "用户标记于 " + new Date().toISOString().slice(0, 16).replace("T", " ") });
-    await refreshData(); vPool();
+    await fetchPool(true); await refreshData(); vPool();
   });
   // 2026-08-30 issue 12:31：尝试下载但下载不了 → dl_fail 归档标记（可撤销）
   view().querySelectorAll("[data-pool-dlfail]").forEach(b => b.onclick = async () => {
     const pid = b.dataset.poolDlfail;
-    const cur = (state.data.pool || []).find(x => x.id === pid);
+    const cur = (state.pool || []).find(x => x.id === pid);
     await post("/api/pool", { id: pid, dl_fail: !cur?.dl_fail,
       dl_note: cur?.dl_fail ? "" : "用户标记于 " + new Date().toISOString().slice(0, 16).replace("T", " ") });
-    await refreshData(); refreshNav(); vPool();
+    await fetchPool(true); await refreshData(); refreshNav(); vPool();
   });
   const pg = $("#pool-purge");
   if (pg) pg.onclick = async () => {
     if (!confirm("确定清空全部低相关（1–2 度）条目？此操作不可恢复。")) return;
     await post("/api/pool", { purge_low: true });
-    await refreshData(); refreshNav();
+    await fetchPool(true); await refreshData(); refreshNav(); vPool();
   };
 }
 
@@ -2947,9 +3005,15 @@ function vPhd() {
 function vDocs() {
   setNav("docs");
   const d = state.data;
+  /* 2026-10-24：学习资料文件夹（根目录归集件）——后端 /api/study 提供清单 */
+  const studyCard = state.study ? renderStudyFiles(state.study) : '<div class="muted small">学习资料清单加载中…</div>';
   view().innerHTML = `
     <h1 class="page-title">其他文档</h1>
     <div class="page-sub">库根目录的索引、综述与总览笔记（Markdown 阅读器打开）</div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="section-title">📚 学习资料（2026-10-24 根目录归集：年报/阅读副本/调研报告/书籍，详见内容简介与总索引例外表）</div>
+      <div id="study-files">${studyCard}</div>
+    </div>
     <div class="card">
       ${d.root_docs.map(f => `
         <div class="doc-item">
@@ -2957,6 +3021,29 @@ function vDocs() {
           <span class="d-meta">${fmtSize(f.size)} · ${esc(f.mtime)}</span>
         </div>`).join("")}
     </div>`;
+  if (!state.study) {
+    fetch("/api/study").then(r => r.json()).then(j => {
+      state.study = j;
+      const box = document.getElementById("study-files");
+      if (box) box.innerHTML = renderStudyFiles(j);
+    }).catch(() => {
+      const box = document.getElementById("study-files");
+      if (box) box.innerHTML = '<div class="muted small">学习资料清单加载失败（/api/study）——刷新重试</div>';
+    });
+  }
+}
+
+function renderStudyFiles(j) {
+  const groups = j.groups || [];
+  if (!groups.length) return '<div class="muted small">（空）</div>';
+  return groups.map(g => `
+    <div style="margin:10px 0 4px;font-weight:600;font-size:.88rem">📁 ${esc(g.name)}</div>
+    ${g.files.map(f => `
+      <div class="doc-item">
+        <span class="d-name"><a href="${fileUrl(f.path)}" target="_blank" style="color:var(--primary);text-decoration:none">${esc(f.file)}</a></span>
+        <span class="d-meta">${fmtSize(f.size)} · ${esc(f.mtime)}</span>
+      </div>`).join("")}`).join("") +
+    `<div class="muted small" style="margin-top:8px">共 ${groups.reduce((a, g) => a + g.files.length, 0)} 件；位于 研究文献库\\学习资料\\（文件管理器可直接打开；论文阅读副本为库内正本的重复件，不入文献库）</div>`;
 }
 
 /* ------------------------------------------------ 速记浮层 */
