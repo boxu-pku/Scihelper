@@ -12,28 +12,25 @@ import Todos from "./views/Todos.vue"
 import Export from "./views/Export.vue"
 import Journal from "./views/Journal.vue"
 import Docs from "./views/Docs.vue"
+import Authors from "./views/Authors.vue"
+import Dupes from "./views/Dupes.vue"
+import Missing from "./views/Missing.vue"
+import Help from "./views/Help.vue"
+import Smart from "./views/Smart.vue"
+import MenuBar from "./components/MenuBar.vue"
 import Placeholder from "./components/Placeholder.vue"
 import { apiPost } from "./api"
 import { state, initRouter, refreshData, applyTheme, toggleTheme, nav } from "./store"
 
 const searchQ = ref("")
 const view = computed(() => state.route.view)
-const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "export", "journal", "docs"]
+const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart"]
 const active = computed(() => known.includes(view.value) ? view.value : "")
-const MENUS = [
-  { key: "dashboard", label: "总览", hash: "#/dashboard" },
-  { key: "all", label: "全部文献", hash: "#/all" },
-  { key: "search", label: "检索", hash: "#/search" },
-  { key: "pool", label: "文献池", hash: "#/pool" },
-  { key: "export", label: "导出", hash: "#/export" },
-  { key: "journal", label: "探索笔记", hash: "#/journal" },
-  { key: "todos", label: "待办", hash: "#/todos" },
-  { key: "docs", label: "学习资料", hash: "#/docs" },
-]
 
 // 拖拽入库（P5a 移植）：仅拦截文件拖拽（Files types 守卫，不影响输入框文字拖动）
 const dragDepth = ref(0)
 const intakeBusy = ref(false)
+const menuMsg = ref("")
 const intakeMsg = ref("")
 function onDragEnter(e) {
   if (![...(e.dataTransfer?.types || [])].includes("Files")) return
@@ -100,16 +97,13 @@ onMounted(() => {
       <div class="drop-hint">📥 松手入库（PDF → _待分类，自动 DOI→Crossref→题录→池核销）</div>
     </div>
     <div v-if="intakeMsg || intakeBusy" class="intake-toast">{{ intakeBusy ? "入库中…" : intakeMsg }}</div>
+    <div v-if="menuMsg" class="intake-toast" @click="menuMsg = ''">{{ menuMsg }}</div>
     <header class="topbar">
       <div class="brand">
         <span class="brand-logo">📚</span>
         <span class="brand-name">文献库</span>
       </div>
-      <nav class="menubar">
-        <a v-for="m in MENUS" :key="m.key" :href="m.hash"
-           :class="{ on: active === m.key }">{{ m.label }}<template v-if="m.key === 'pool' && state.data?.pool_pending">
-<span class="menu-badge">{{ state.data.pool_pending }}</span></template></a>
-      </nav>
+      <MenuBar @action="m => menuMsg = m" />
       <div class="search-wrap">
         <input
           v-model="searchQ" class="global-search" placeholder="检索…（Ctrl+K）"
@@ -135,6 +129,11 @@ onMounted(() => {
           <Export v-else-if="view === 'export'" />
           <Journal v-else-if="view === 'journal'" />
           <Docs v-else-if="view === 'docs'" />
+          <Authors v-else-if="view === 'authors'" />
+          <Dupes v-else-if="view === 'dupes'" />
+          <Missing v-else-if="view === 'missing'" />
+          <Help v-else-if="view === 'help'" />
+          <Smart v-else-if="view === 'smart'" />
           <Placeholder v-else :view="view" />
         </template>
         <div v-else class="empty-box">正在加载文献库数据…</div>

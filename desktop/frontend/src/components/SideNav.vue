@@ -1,15 +1,35 @@
 <script setup>
 import { computed } from "vue"
-import { state } from "../store"
+import { state, allPapers } from "../store"
 
 defineProps({ active: String })
 
 const topics = computed(() => (state.data?.topics || []))
 const poolPending = computed(() => state.data?.pool_pending || 0)
+const smartCnt = computed(() => {
+  const ps = allPapers()
+  return {
+    queue: ps.filter(p => p.queued).length,
+    star4: ps.filter(p => (p.rating || 0) >= 4).length,
+    deep: ps.filter(p => p.status === "deep").length,
+    reviewed: ps.filter(p => p.status === "reviewed").length,
+  }
+})
 </script>
 
 <template>
   <aside class="sidenav">
+    <div class="nav-sec">
+      <div class="nav-sec-title">智能集合</div>
+      <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'queue' }"
+         href="#/smart/queue">📥 阅读队列 <span class="cnt">{{ smartCnt.queue }}</span></a>
+      <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'star4' }"
+         href="#/smart/star4">⭐ ★4 及以上 <span class="cnt">{{ smartCnt.star4 }}</span></a>
+      <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'deep' }"
+         href="#/smart/deep">📖 精读中 <span class="cnt">{{ smartCnt.deep }}</span></a>
+      <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'reviewed' }"
+         href="#/smart/reviewed">✅ 已复盘 <span class="cnt">{{ smartCnt.reviewed }}</span></a>
+    </div>
     <div class="nav-sec nav-topics">
       <div class="nav-sec-title">我的主题（{{ topics.length }}）</div>
       <a v-for="t in topics" :key="t.id" class="nav-item"
