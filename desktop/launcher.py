@@ -86,7 +86,8 @@ def main() -> None:
         try:
             window = webview.create_window(ui["title"], url,
                                            width=ui["width"], height=ui["height"],
-                                           min_size=(ui["min_width"], ui["min_height"]))
+                                           min_size=(ui["min_width"], ui["min_height"]),
+                                           maximized=True)   # 启动即最大化；width/height 保留为还原尺寸
             window.events.closed += lambda: setattr(server, "should_exit", True)
             webview.start()
             # webview.start() 返回 = 窗口已关闭：整进程退出（正牌桌面语义，即时）
