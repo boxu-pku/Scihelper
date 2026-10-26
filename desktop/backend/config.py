@@ -42,8 +42,9 @@ def library_root() -> Path:
         if all((root / m).is_dir() for m in LIBRARY_MARKERS):
             return root
     raise RuntimeError(
-        "库根探测失败：未找到特征目录 %s。请在 desktop/config.toml 的 [paths].library_root"
-        " 手动填写库根绝对路径。" % (LIBRARY_MARKERS,)
+        "库根探测失败：未找到特征目录 %s。请编辑软件目录下的 config.toml"
+        "（便携版 app/config.toml；开发版 desktop/config.toml），在 [paths].library_root"
+        " 填写库根绝对路径。" % (LIBRARY_MARKERS,)
     )
 
 

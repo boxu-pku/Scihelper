@@ -11,6 +11,7 @@ store 适配层做 mtime 热重载 + 原子写（本文件不碰数据）。
 from __future__ import annotations
 
 import argparse
+import sys
 import threading
 import time
 
@@ -28,8 +29,19 @@ def main() -> None:
     sc = config.server_cfg()
     host, port = sc["host"], args.port or sc["port"]
 
-    # 库根探测在起服务前完成（失败即早退，带明确指引）
-    lib = config.library_root()
+    # 库根探测在起服务前完成（失败即早退，带明确指引；无控制台场景弹窗提示——P4-minor#3）
+    try:
+        lib = config.library_root()
+    except Exception as e:
+        print("[launcher] 错误:", e, file=sys.stderr)
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                0, "文献库启动失败：\n\n%s\n\n请把软件文件夹放到「研究文献库」内/旁，"
+                   "或按提示编辑 config.toml 填写库根路径。" % e, "文献库", 0x10)
+        except Exception:
+            pass
+        raise SystemExit(1)
     print("[launcher] 库根:", lib)
 
     uconf = uvicorn.Config("backend.main:app", host=host, port=port, log_level="warning")
