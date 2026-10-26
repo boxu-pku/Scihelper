@@ -1,0 +1,212 @@
+<script setup>
+import { computed, ref, watch } from "vue"
+import { state, allPapers, nav } from "../store"
+import { apiGet } from "../api"
+
+const q = ref(state.route.q)
+const withPdf = ref(localStorage.getItem("lit-search-pdf") !== "0")
+const loading = ref(false)
+const result = ref(null)
+
+const SRC_META = {
+  detail: { tag: "📖 详解" },
+  pdf: { tag: "📕 PDF 正文" },
+  note: { tag: "✎ 我的笔记" },
+  trans: { tag: "⇔ 逐页翻译" },
+  extra: { tag: "📋 相关资料" },
+}
+
+// 篇目归属映射（自老版 paperLookups 移植）
+const lk = computed(() => {
+  const byDetail = {}, byNote = {}, byExtra = {}, byFile = {}
+  for (const p of allPapers()) {
+    if (p.detail) byDetail[p.detail] = p
+    byNote[p.file.replace(/\.pdf$/i, "") + ".md"] = p
+    for (const x of (p.extra || [])) byExtra[x.file] = p
+    if (!byFile[p.file]) byFile[p.file] = p
+  }
+  return { byDetail, byNote, byExtra, byFile }
+})
+
+function ownsPaper(h) {
+  const base = h.path.split("/").pop()
+  const L = lk.value
+  if (h.path.startsWith("我的笔记/") && L.byNote[base]) return [L.byNote[base], "note"]
+  if (base.endsWith("详解.md") && L.byDetail[base]) return [L.byDetail[base], "detail"]
+  if (base.includes("逐页中文翻译") && L.byExtra[base]) return [L.byExtra[base], "trans"]
+  if (h.path.startsWith("文献PDF/") && L.byExtra[base]) return [L.byExtra[base], "extra"]
+  return null
+}
+
+// 合并条目：file -> { p, src: {detail|note|trans|extra|pdf: [hit]} }
+const merged = computed(() => {
+  if (!result.value) return { papers: [], docs: [] }
+  const res = result.value.results || []
+  const pdfRes = result.value.pdf_results || []
+  const papers = new Map()
+  const addHit = (p, src, h) => {
+    let e = papers.get(p.file)
+    if (!e) { e = { p, src: {} }; papers.set(p.file, e) }
+    (e.src[src] ||= []).push(h)
+  }
+  for (const h of res) {
+    const own = ownsPaper(h)
+    if (own) addHit(own[0], own[1], h)
+  }
+  for (const h of pdfRes) {
+    const p = lk.value.byFile[h.file]
+    if (p) addHit(p, "pdf", h)
+  }
+  const docs = []
+  for (const h of res) {
+    if (ownsPaper(h)) continue
+    const g = docs.find(x => x.path === h.path)
+    if (g) g.hits.push(h); else docs.push({ path: h.path, hits: [h] })
+  }
+  const totalOf = e => Object.values(e.src).reduce((a, b) => a + b.length, 0)
+  const paperList = [...papers.values()].sort((a, b) =>
+    totalOf(b) - totalOf(a) || Object.keys(b.src).length - Object.keys(a.src).length
+    || (b.p.rating || 0) - (a.p.rating || 0))
+  docs.sort((a, b) => b.hits.length - a.hits.length)
+  return { papers: paperList, docs }
+})
+
+function hl(s) {
+  // 先转义 & 与 <（> 随之无害），再按分词加 <mark>——自造 HTML 仅含 mark 标签，可安全 v-html
+  let out = String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+  const query = q.value || ""
+  for (const t of query.trim().split(/\s+/).filter(Boolean)) {
+    out = out.replace(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), m => "<mark>" + m + "</mark>")
+  }
+  return out
+}
+
+async function run() {
+  const query = (q.value || "").trim()
+  if (!query) return
+  lastQ = query
+  if (location.hash !== "#/search?q=" + encodeURIComponent(query))
+    nav("/search?q=" + encodeURIComponent(query))
+  loading.value = true
+  try {
+    result.value = await apiGet("/api/search?q=" + encodeURIComponent(query) + (withPdf.value ? "&pdf=1" : ""))
+    localStorage.setItem("lit-search-pdf", withPdf.value ? "1" : "0")
+  } finally {
+    loading.value = false
+  }
+}
+let lastQ = ""
+watch(() => state.route.q, v => {
+  if (v && v !== lastQ) { q.value = v; run() }
+}, { immediate: true })
+
+function paperTitle(p) {
+  return p.ref?.title || ((p.author_year || "") + " " + (p.keywords || "")).trim() || p.file
+}
+function ctxOf(e) {
+  // 每来源至多 2 条、合计 6 条（老版口径）
+  const out = []
+  for (const k of Object.keys(SRC_META)) {
+    for (const h of (e.src[k] || []).slice(0, 2)) {
+      if (out.length >= 6) return out
+      out.push({ k, h, page: h.page })
+    }
+  }
+  return out
+}
+function openPdf(p) {
+  if (p.path) window.open("/open?path=" + encodeURIComponent(p.path), "_blank")
+}
+function previewPdf(p) {
+  if (p.path) window.open("/file/" + encodeURIComponent(p.path), "_blank")
+}
+</script>
+
+<template>
+  <div>
+    <div class="head-row">
+      <h1 class="page-title">全局检索</h1>
+      <label class="pdf-toggle muted">
+        <input type="checkbox" v-model="withPdf" /> 含 PDF 正文
+      </label>
+    </div>
+    <div class="search-bar card">
+      <input v-model="q" class="big-input" placeholder="关键词（空格分词，中文/英文/DOI）…"
+             @keydown.enter="run" />
+      <button class="primary" @click="run">检索</button>
+    </div>
+
+    <div v-if="loading" class="muted" style="padding:24px;text-align:center">检索中…</div>
+    <div v-else-if="result && !merged.papers.length && !merged.docs.length" class="empty-box">
+      没有匹配「{{ q }}」的内容
+    </div>
+
+    <template v-if="result && (merged.papers.length || merged.docs.length)">
+      <div class="muted small" style="margin:10px 2px">
+        命中 <b>{{ merged.papers.length }}</b> 篇文献（已按文献合并：详解/笔记/翻译/资料/PDF 正文归并）
+        ＋ <b>{{ merged.docs.length }}</b> 个文档，文献在前
+      </div>
+
+      <div v-for="e in merged.papers" :key="e.p.file" class="card paper-hit" @click="state.selFile = e.p.file">
+        <div class="ph-head">
+          <a class="ph-title" :title="paperTitle(e.p)" @click.stop.prevent="openPdf(e.p)">{{ paperTitle(e.p) }}</a>
+          <span class="muted small">{{ e.p.ref?.year || "" }}</span>
+        </div>
+        <div class="ph-badges">
+          <span v-for="(m, k) in SRC_META" :key="k" v-show="e.src[k]?.length"
+                class="src-badge" :class="'sb-' + k">{{ m.tag }} {{ e.src[k]?.length || 0 }}</span>
+          <span v-if="e.p.rating" class="muted small">★{{ e.p.rating }}</span>
+        </div>
+        <div v-for="(c, i) in ctxOf(e)" :key="i" class="s-hit muted">
+          <span class="src-mini" :class="'sb-' + c.k">{{ SRC_META[c.k].tag }}</span>
+          <template v-if="c.k === 'pdf'">
+            <a class="pdf-page" target="_blank"
+               :href="'/file/' + encodeURIComponent(c.h.path) + '#page=' + c.h.page">第 {{ c.h.page }} 页</a>
+          </template>
+          <span class="ctx">…<span v-html="hl(c.h.context)"></span>…</span>
+        </div>
+        <div class="ph-foot" @click.stop>
+          <button class="primary small" @click="openPdf(e.p)">📕 打开 PDF</button>
+          <button class="small" @click="previewPdf(e.p)">浏览器预览</button>
+          <button class="ghost small" @click="nav('/workbench/' + encodeURIComponent(e.p.file))">工作台</button>
+        </div>
+      </div>
+
+      <div class="doc-sec-title muted" v-if="merged.docs.length">文档</div>
+      <div v-for="g in merged.docs" :key="g.path" class="card doc-hit">
+        <a class="dh-title" target="_blank" :href="'/file/' + encodeURIComponent(g.path)">{{ g.path }}</a>
+        <div class="s-hit muted">…<span v-html="hl(g.hits[0].context)"></span>…</div>
+      </div>
+    </template>
+    <div v-else-if="!loading && !result" class="empty-box" style="margin-top:14px">输入关键词开始检索</div>
+  </div>
+</template>
+
+<style scoped>
+.head-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.page-title { font-size: 21px; }
+.pdf-toggle { display: flex; align-items: center; gap: 5px; font-size: 12.5px; }
+.search-bar { display: flex; gap: 8px; padding: 12px; margin-bottom: 12px; }
+.big-input { flex: 1; font-size: 14px; padding: 9px 14px; }
+.paper-hit { padding: 13px 16px; margin-bottom: 10px; cursor: default; }
+.ph-head { display: flex; align-items: baseline; gap: 10px; }
+.ph-title { flex: 1; min-width: 0; font-weight: 600; font-size: 14.5px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.ph-title:hover { color: var(--primary); }
+.ph-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.src-badge { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.sb-detail { background: var(--primary-soft); color: var(--primary); }
+.sb-pdf { background: var(--danger-soft); color: var(--danger); }
+.sb-note { background: var(--ok-soft); color: var(--ok); }
+.sb-trans { background: var(--warn-soft); color: var(--warn); }
+.sb-extra { background: var(--bg-soft); color: var(--text-2); }
+.s-hit { font-size: 12.5px; margin: 3px 0; display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.s-hit .ctx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-hit :deep(mark) { background: var(--warn-soft); color: var(--warn); padding: 0 2px; border-radius: 3px; }
+.src-mini { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.pdf-page { white-space: nowrap; font-size: 12.5px; }
+.ph-foot { display: flex; gap: 6px; margin-top: 8px; }
+.doc-sec-title { font-size: 12.5px; margin: 16px 2px 8px; text-transform: uppercase; letter-spacing: .06em; }
+.doc-hit { padding: 10px 14px; margin-bottom: 8px; }
+.dh-title { font-size: 13px; font-weight: 600; }
+</style>

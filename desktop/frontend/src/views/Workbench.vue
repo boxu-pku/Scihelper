@@ -1,0 +1,218 @@
+<script setup>
+import { computed, ref } from "vue"
+import { apiGet, apiPost } from "../api"
+import { state, refreshData, nav } from "../store"
+import { CITE_STYLES, renderStyleBib, bibHtmlToMd, ensureCiteproc } from "../cite"
+
+const file = computed(() => decodeURIComponent(state.route.id))
+const paper = computed(() => {
+  if (!state.data) return null
+  for (const t of state.data.topics) {
+    const p = t.papers.find(x => x.file === file.value)
+    if (p) return { ...p, topicName: t.name }
+  }
+  return null
+})
+
+// 题录编辑
+const editOpen = ref(false)
+const form = ref({})
+const EDIT_FIELDS = [
+  ["title", "题名"], ["container", "期刊"], ["volume", "卷"], ["issue", "期"], ["pages", "页码"],
+  ["year", "年份"], ["date", "日期"], ["doi", "DOI"], ["url", "URL"], ["publisher", "出版者"],
+  ["lang", "语言"], ["citekey", "citekey"],
+]
+const TYPES = [["article-journal", "期刊论文"], ["thesis", "学位论文"], ["report", "报告"],
+               ["book", "著作"], ["chapter", "章节"], ["paper-conference", "会议论文"],
+               ["manuscript", "预印本"], ["dataset", "数据集"], ["webpage", "网页"], ["misc", "其它"]]
+function startEdit() {
+  const r = paper.value?.ref || {}
+  form.value = {
+    type: r.type || "article-journal",
+    authors: (r.authors || []).map(a => (a.given ? a.given + " " : "") + a.family).join("; "),
+    ...Object.fromEntries(EDIT_FIELDS.map(([k]) => [k, r[k] || ""])),
+    verified: !!r.verified,
+  }
+  editOpen.value = true
+}
+async function saveEdit() {
+  const patch = { type: form.value.type, authors: form.value.authors, verified: form.value.verified }
+  for (const [k] of EDIT_FIELDS) patch[k] = form.value[k]
+  try {
+    await apiPost("/api/refs", { file: file.value, patch })
+    editOpen.value = false
+    await refreshData()
+  } catch (e) { alert("保存失败：" + e.message) }
+}
+
+// 引用复制
+const citeOpen = ref(false)
+const citeTip = ref("")
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true }
+  catch {
+    const ta = document.createElement("textarea")
+    ta.value = t; document.body.appendChild(ta); ta.select()
+    const ok = document.execCommand("copy"); ta.remove(); return ok
+  }
+}
+async function copyStyle(styleId) {
+  citeTip.value = "渲染中…"
+  try {
+    const { entries } = await renderStyleBib(styleId, [paper.value])
+    const md = bibHtmlToMd(entries[0] || "")
+    if (await copyText(md)) { citeTip.value = "✓ 已复制（" + styleId + "）"; setTimeout(() => citeTip.value = "", 1500) }
+  } catch (e) { citeTip.value = "✗ " + e.message }
+}
+async function copyRaw(kind) {
+  const p = paper.value
+  const r = p.ref || {}
+  try {
+    if (kind === "plain") { await copyText((p.citation || "").trim()); citeTip.value = "✓ 已复制纯文本" }
+    else if (kind === "pandoc" && r.citekey) { await copyText("[@" + r.citekey + "]"); citeTip.value = "✓ 已复制 [@citekey]" }
+    else if (kind === "doi") {
+      const m = (p.citation || "").match(/10\.\d{4,9}\/[^\s)"\]]+/)
+      const doi = r.doi || (m ? m[0] : "")
+      if (doi) { await copyText("https://doi.org/" + doi); citeTip.value = "✓ 已复制 DOI 链接" }
+    } else if (kind === "bib" || kind === "ris" || kind === "json") {
+      const fmt = kind === "bib" ? "bib" : kind === "ris" ? "ris" : "json"
+      const d = await apiGet("/api/export?format=" + fmt + "&files=" + encodeURIComponent(file.value))
+      await copyText(d.content || "")
+      citeTip.value = "✓ 已复制 " + fmt.toUpperCase()
+    }
+    setTimeout(() => citeTip.value = "", 1500)
+  } catch (e) { citeTip.value = "✗ " + e.message }
+}
+
+// 改名迁移
+const renameOpen = ref(false)
+const newName = ref("")
+async function doRename() {
+  try {
+    const r = await apiPost("/api/rename", { file: file.value, to: newName.value })
+    renameOpen.value = false
+    await refreshData()
+    nav("/workbench/" + encodeURIComponent(r.file))
+    alert("改名完成：" + r.file + (r.detail_renamed?.length ? "（配套文件同步改名 " + r.detail_renamed.length + " 个）" : ""))
+  } catch (e) { alert("改名失败：" + e.message) }
+}
+
+// 详解/笔记
+const detailMd = ref(null)
+async function loadDetail() {
+  if (!paper.value?.detail) return
+  const d = await apiGet("/api/md?path=" + encodeURIComponent(
+    (paper.value.path || "").replace(/[^/]+$/, "") + paper.value.detail))
+  detailMd.value = d.text
+}
+const noteText = ref(null)
+const noteSaving = ref(false)
+async function loadNote() {
+  const d = await apiGet("/api/note?file=" + encodeURIComponent(file.value))
+  noteText.value = d.text
+}
+async function saveNote() {
+  noteSaving.value = true
+  try {
+    await apiPost("/api/note", { file: file.value, text: noteText.value })
+    await refreshData()
+  } finally { noteSaving.value = false }
+}
+const tab = ref("intro")
+function windowOpen(url) { window.open(url, "_blank") }
+</script>
+
+<template>
+  <div v-if="paper">
+    <div class="head-row">
+      <h1 class="page-title">{{ paper.ref?.title || file }}</h1>
+      <span class="chip">{{ paper.topicName }}</span>
+    </div>
+
+    <div class="ops card">
+      <button class="primary small" @click="paper.path && windowOpen('/open?path=' + encodeURIComponent(paper.path))">📕 打开 PDF</button>
+      <button class="small" @click="paper.path && windowOpen('/file/' + encodeURIComponent(paper.path))">浏览器预览</button>
+      <button class="small" @click="citeOpen = !citeOpen">❝ 复制引用</button>
+      <button class="small" @click="startEdit">✎ 编辑题录</button>
+      <button class="small" @click="renameOpen = true; newName = file.replace(/\.pdf$/i, '')">🪪 改名迁移</button>
+      <span v-if="paper.ref?.verified" class="chip green">已核对</span>
+    </div>
+
+    <div v-if="citeOpen" class="card cite-panel">
+      <div class="muted small" style="margin-bottom:8px">样式化引用（citeproc 渲染，复制为 Markdown）</div>
+      <div class="cite-grid">
+        <button v-for="s in CITE_STYLES" :key="s.id" class="small" :disabled="!paper.ref?.title"
+                @click="copyStyle(s.id)">{{ s.label }}</button>
+      </div>
+      <div class="muted small" style="margin:10px 0 6px">文本与格式</div>
+      <div class="cite-grid">
+        <button class="small" @click="copyRaw('plain')">纯文本引用</button>
+        <button class="small" :disabled="!paper.ref?.title" @click="copyRaw('bib')">BibTeX</button>
+        <button class="small" :disabled="!paper.ref?.title" @click="copyRaw('ris')">RIS</button>
+        <button class="small" :disabled="!paper.ref?.title" @click="copyRaw('json')">CSL JSON</button>
+        <button class="small" :disabled="!paper.ref?.citekey" @click="copyRaw('pandoc')">[@citekey]</button>
+        <button class="small" @click="copyRaw('doi')">DOI 链接</button>
+      </div>
+      <div v-if="citeTip" class="cite-tip">{{ citeTip }}</div>
+      <div v-if="!paper.ref?.title" class="muted small">⚠ 本篇无结构化题录——样式/BibTeX 不可用，先编辑题录</div>
+    </div>
+
+    <div v-if="editOpen" class="card edit-panel">
+      <div class="grid2">
+        <label>类型 <select v-model="form.type"><option v-for="[v, l] in TYPES" :key="v" :value="v">{{ l }}</option></select></label>
+        <label>作者（姓在前用逗号，多人分号隔开）<input v-model="form.authors" style="width:100%" /></label>
+        <label v-for="[k, l] in EDIT_FIELDS" :key="k">{{ l }}<input v-model="form[k]" style="width:100%" /></label>
+      </div>
+      <label class="veri"><input type="checkbox" v-model="form.verified" /> 已人工核对（verified）</label>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="primary small" @click="saveEdit">保存</button>
+        <button class="small" @click="editOpen = false">取消</button>
+      </div>
+    </div>
+
+    <div v-if="renameOpen" class="card edit-panel">
+      <div class="muted small" style="margin-bottom:8px">改名迁移：PDF 文件 + 题录键 + 笔记 + 池条目 + 配套详解前缀一次联动</div>
+      <input v-model="newName" style="width:100%" placeholder="新文件名（可省略 .pdf）" />
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="primary small" @click="doRename">迁移</button>
+        <button class="small" @click="renameOpen = false">取消</button>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button v-for="t in [['intro','内容简介'],['note','我的笔记'],['citation','引用行']]" :key="t[0]"
+              :class="{ small: true, primary: tab === t[0] }" @click="tab = t[0]; t[0]==='note' && noteText===null && loadNote()">{{ t[1] }}</button>
+    </div>
+
+    <div v-if="tab === 'intro'" class="card pane">
+      <p class="intro-text">{{ paper.intro || "（无内容简介）" }}</p>
+    </div>
+    <div v-else-if="tab === 'note'" class="card pane">
+      <textarea v-model="noteText" class="note-editor" placeholder="这篇文献的笔记…（自动保存到 我的笔记/）"></textarea>
+      <div style="margin-top:8px">
+        <button class="primary small" :disabled="noteSaving" @click="saveNote">{{ noteSaving ? "保存中…" : "保存笔记" }}</button>
+      </div>
+    </div>
+    <div v-else class="card pane">
+      <p class="intro-text mono">{{ paper.citation || "（无引用行）" }}</p>
+    </div>
+  </div>
+  <div v-else class="empty-box">文献不存在（{{ file }}）</div>
+</template>
+
+<style scoped>
+.head-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.page-title { font-size: 19px; flex: 1; min-width: 300px; }
+.ops { display: flex; gap: 6px; padding: 10px 12px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
+.cite-panel, .edit-panel { padding: 12px 14px; margin-bottom: 10px; }
+.cite-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.cite-tip { margin-top: 8px; color: var(--ok); font-size: 12.5px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+.grid2 label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-2); }
+.grid2 label.full { grid-column: 1 / -1; }
+.veri { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12.5px; }
+.tabs { display: flex; gap: 6px; margin: 4px 0 10px; }
+.pane { padding: 16px 18px; }
+.intro-text { white-space: pre-wrap; font-size: 13.5px; line-height: 1.75; }
+.note-editor { width: 100%; min-height: 320px; font-family: var(--font-mono); font-size: 13px; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-s); background: var(--bg-inset); color: var(--text); resize: vertical; }
+</style>

@@ -5,12 +5,15 @@ import DetailPanel from "./components/DetailPanel.vue"
 import Dashboard from "./views/Dashboard.vue"
 import TopicView from "./views/TopicView.vue"
 import AllPapers from "./views/AllPapers.vue"
+import Search from "./views/Search.vue"
+import Pool from "./views/Pool.vue"
+import Workbench from "./views/Workbench.vue"
 import Placeholder from "./components/Placeholder.vue"
 import { state, initRouter, refreshData, applyTheme, toggleTheme, nav } from "./store"
 
 const searchQ = ref("")
 const view = computed(() => state.route.view)
-const known = ["dashboard", "topic", "all"]
+const known = ["dashboard", "topic", "all", "search", "pool", "workbench"]
 const active = computed(() => known.includes(view.value) ? view.value : "")
 
 function doSearch() {
@@ -57,6 +60,9 @@ onMounted(() => {
           <Dashboard v-if="view === 'dashboard'" />
           <TopicView v-else-if="view === 'topic'" />
           <AllPapers v-else-if="view === 'all'" />
+          <Search v-else-if="view === 'search'" />
+          <Pool v-else-if="view === 'pool'" />
+          <Workbench v-else-if="view === 'workbench'" />
           <Placeholder v-else :view="view" />
         </template>
         <div v-else class="empty-box">正在加载文献库数据…</div>
