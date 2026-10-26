@@ -1,3 +1,3 @@
 @echo off
-rem Desktop app launcher (dev). Packaged exe replaces this in P4.
-start "LitLib" /B pythonw "%~dp0launcher.py"
+rem LitLib desktop launcher - double-click me
+wscript.exe "%~dp0start_litlib.vbs"
