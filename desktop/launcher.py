@@ -20,6 +20,15 @@ import uvicorn
 from backend import config
 
 
+def _alert(msg: str) -> None:
+    """无控制台场景（pythonw/双击 bat）的可见错误提示。"""
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, msg, "文献库", 0x10)
+    except Exception:
+        pass
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="文献库桌面版启动器")
     ap.add_argument("--headless", action="store_true", help="不弹窗口，只起 HTTP 服务")
@@ -34,13 +43,8 @@ def main() -> None:
         lib = config.library_root()
     except Exception as e:
         print("[launcher] 错误:", e, file=sys.stderr)
-        try:
-            import ctypes
-            ctypes.windll.user32.MessageBoxW(
-                0, "文献库启动失败：\n\n%s\n\n请把软件文件夹放到「研究文献库」内/旁，"
-                   "或按提示编辑 config.toml 填写库根路径。" % e, "文献库", 0x10)
-        except Exception:
-            pass
+        _alert("文献库启动失败：\n\n%s\n\n请把软件文件夹放到「研究文献库」内/旁，"
+               "或按提示编辑 config.toml 填写库根路径。" % e)
         raise SystemExit(1)
     print("[launcher] 库根:", lib)
 
@@ -52,6 +56,8 @@ def main() -> None:
     # 否则主线程静默挂起（pythonw 无控制台，用户毫无提示）。验收 P0-minor#1。
     while not server.started:
         if not t.is_alive():
+            _alert("文献库启动失败：端口 %d 可能被占用。\n\n若软件已在运行，请直接使用已有窗口；"
+                   "否则换端口启动：命令行加 --port 8791" % port)
             raise SystemExit("[launcher] 服务启动失败：端口 %d 可能被占用（试试 --port 换端口）" % port)
         time.sleep(0.05)
 
