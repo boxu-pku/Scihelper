@@ -1,0 +1,100 @@
+<script setup>
+import { computed, ref, watch } from "vue"
+import PaperCard from "../components/PaperCard.vue"
+import { state, topicById, STATUS } from "../store"
+
+const topic = computed(() => topicById(state.route.id))
+const sort = ref(localStorage.getItem("lit-sort") || "default")
+const statusF = ref("")
+const tagF = ref("")
+const tagUniverse = computed(() => {
+  const s = new Set()
+  for (const p of topic.value?.papers || []) for (const t of p.tags || []) s.add(t)
+  return [...s].sort((a, b) => a.localeCompare(b, "zh"))
+})
+const papers = computed(() => {
+  let list = [...(topic.value?.papers || [])]
+  if (statusF.value) list = list.filter(p => (p.status || "unread") === statusF.value)
+  if (tagF.value) list = list.filter(p => (p.tags || []).includes(tagF.value))
+  if (sort.value === "recent")
+    list.sort((a, b) => (b.added || "").localeCompare(a.added || ""))
+  return list
+})
+watch(sort, v => localStorage.setItem("lit-sort", v))
+function setView(v) {
+  state.cardView = v
+  localStorage.setItem("lit-card-view", v)
+}
+</script>
+
+<template>
+  <div v-if="topic">
+    <div class="topic-head">
+      <h1 class="page-title">{{ topic.name }}</h1>
+      <span class="chip blue">{{ topic.papers.length }} 篇</span>
+    </div>
+
+    <div class="filter-bar">
+      <label>排序
+        <select v-model="sort">
+          <option value="default">默认</option>
+          <option value="recent">最近入库</option>
+        </select>
+      </label>
+      <label>状态
+        <select v-model="statusF">
+          <option value="">全部</option>
+          <option v-for="(m, k) in STATUS" :key="k" :value="k">{{ m.label }}</option>
+        </select>
+      </label>
+      <label v-if="tagUniverse.length">标签
+        <select v-model="tagF">
+          <option value="">全部</option>
+          <option v-for="t in tagUniverse" :key="t" :value="t">#{{ t }}</option>
+        </select>
+      </label>
+      <span class="muted small">{{ papers.length }}/{{ topic.papers.length }} 篇</span>
+      <span class="view-toggle">
+        <button :class="{ small: true, primary: state.cardView === 'cards' }" @click="setView('cards')">🗂 卡片</button>
+        <button :class="{ small: true, primary: state.cardView === 'compact' }" @click="setView('compact')">☰ 紧凑</button>
+        <button :class="{ small: true, primary: state.cardView === 'table' }" @click="setView('table')">▤ 表格</button>
+      </span>
+    </div>
+
+    <div v-if="papers.length" class="cards-area" :class="{ grid: state.cardView === 'cards', list: state.cardView === 'compact' }">
+      <template v-if="state.cardView !== 'table'">
+        <PaperCard v-for="p in papers" :key="p.file" :paper="p" :view="state.cardView" />
+      </template>
+      <table v-else class="card table-view">
+        <thead>
+          <tr><th>题名</th><th>年份</th><th>期刊</th><th>星级</th><th>状态</th><th>文件</th></tr>
+        </thead>
+        <tbody>
+          <PaperCard v-for="p in papers" :key="p.file" :paper="p" view="table-row" />
+        </tbody>
+      </table>
+    </div>
+    <div v-else class="empty-box">当前筛选下没有文献</div>
+  </div>
+  <div v-else class="empty-box">主题不存在（左侧选择主题）</div>
+</template>
+
+<style scoped>
+.topic-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.page-title { font-size: 21px; }
+.filter-bar {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 10px 14px; margin-bottom: 14px;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.filter-bar label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); }
+.view-toggle { margin-left: auto; display: flex; gap: 4px; }
+.cards-area.grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; align-items: start; }
+.cards-area.list { display: flex; flex-direction: column; gap: 8px; }
+.table-view { width: 100%; border-collapse: collapse; overflow: hidden; }
+.table-view th {
+  text-align: left; font-size: 12px; color: var(--text-3); font-weight: 600;
+  padding: 9px 10px; border-bottom: 1px solid var(--border-strong);
+  background: var(--bg-inset);
+}
+</style>

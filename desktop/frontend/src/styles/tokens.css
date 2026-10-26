@@ -1,0 +1,74 @@
+/* tokens.css — 文献库桌面版设计系统 tokens（P2）
+   亮暗双主题：默认跟随系统，手动切换持久化于 localStorage(lit-theme) */
+:root {
+  --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, "Courier New", monospace;
+
+  --bg: #f4f6fa;
+  --bg-soft: #eceff6;
+  --bg-card: #ffffff;
+  --bg-hover: #eef2f9;
+  --bg-inset: #f7f9fc;
+
+  --text: #1c2333;
+  --text-2: #5a6577;
+  --text-3: #8b95a7;
+
+  --border: #e3e8f0;
+  --border-strong: #ccd4e0;
+
+  --primary: #2e6be6;
+  --primary-strong: #1d4fc4;
+  --primary-soft: #e8effd;
+  --primary-contrast: #ffffff;
+
+  --danger: #d2453c;
+  --danger-soft: #fdeeec;
+  --warn: #b07a08;
+  --warn-soft: #fdf6e3;
+  --ok: #2e9e5b;
+  --ok-soft: #e9f7ef;
+  --star: #f5a623;
+  --info-soft: #e8f1fb;
+
+  --radius: 12px;
+  --radius-s: 8px;
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, .05), 0 1px 3px rgba(16, 24, 40, .08);
+  --shadow-2: 0 6px 18px rgba(16, 24, 40, .12);
+
+  --nav-w: 236px;
+  --detail-w: 348px;
+  --topbar-h: 54px;
+}
+
+[data-theme="dark"] {
+  --bg: #12141b;
+  --bg-soft: #171a23;
+  --bg-card: #1b1f2a;
+  --bg-hover: #232838;
+  --bg-inset: #161a24;
+
+  --text: #dde2ec;
+  --text-2: #9aa5b8;
+  --text-3: #6b7688;
+
+  --border: #2a3040;
+  --border-strong: #3a4256;
+
+  --primary: #5b8ff0;
+  --primary-strong: #7aa5f5;
+  --primary-soft: #1f2c48;
+  --primary-contrast: #0e1320;
+
+  --danger: #e0685f;
+  --danger-soft: #3a2321;
+  --warn: #d9a441;
+  --warn-soft: #383020;
+  --ok: #58bd85;
+  --ok-soft: #1d3328;
+  --star: #f5b642;
+  --info-soft: #1d2c44;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .35);
+  --shadow-2: 0 6px 18px rgba(0, 0, 0, .5);
+}
