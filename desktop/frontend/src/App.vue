@@ -19,6 +19,17 @@ import { state, initRouter, refreshData, applyTheme, toggleTheme, nav } from "./
 const searchQ = ref("")
 const view = computed(() => state.route.view)
 const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "export", "journal", "docs"]
+const active = computed(() => known.includes(view.value) ? view.value : "")
+const MENUS = [
+  { key: "dashboard", label: "总览", hash: "#/dashboard" },
+  { key: "all", label: "全部文献", hash: "#/all" },
+  { key: "search", label: "检索", hash: "#/search" },
+  { key: "pool", label: "文献池", hash: "#/pool" },
+  { key: "export", label: "导出", hash: "#/export" },
+  { key: "journal", label: "探索笔记", hash: "#/journal" },
+  { key: "todos", label: "待办", hash: "#/todos" },
+  { key: "docs", label: "学习资料", hash: "#/docs" },
+]
 
 // 拖拽入库（P5a 移植）：仅拦截文件拖拽（Files types 守卫，不影响输入框文字拖动）
 const dragDepth = ref(0)
@@ -58,8 +69,6 @@ async function onDrop(e) {
     setTimeout(() => intakeMsg.value = "", 5000)
   }
 }
-const active = computed(() => known.includes(view.value) ? view.value : "")
-
 function doSearch() {
   const q = searchQ.value.trim()
   if (q) nav(`/search?q=${encodeURIComponent(q)}`)
@@ -96,11 +105,15 @@ onMounted(() => {
         <span class="brand-logo">📚</span>
         <span class="brand-name">文献库</span>
       </div>
+      <nav class="menubar">
+        <a v-for="m in MENUS" :key="m.key" :href="m.hash"
+           :class="{ on: active === m.key }">{{ m.label }}<template v-if="m.key === 'pool' && state.data?.pool_pending">
+<span class="menu-badge">{{ state.data.pool_pending }}</span></template></a>
+      </nav>
       <div class="search-wrap">
         <input
-          v-model="searchQ" class="global-search" placeholder="检索文献、详解、笔记、PDF 正文…（Ctrl+K）"
+          v-model="searchQ" class="global-search" placeholder="检索…（Ctrl+K）"
           @keydown.enter="doSearch" />
-        <span class="search-kbd mono">Ctrl K</span>
       </div>
       <button class="ghost icon-btn" :title="state.theme === 'dark' ? '切换亮色' : '切换暗色'"
               @click="toggleTheme">{{ state.theme === "dark" ? "☀️" : "🌙" }}</button>
@@ -142,14 +155,20 @@ onMounted(() => {
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; }
 .brand-logo { font-size: 20px; }
-.search-wrap { flex: 1; max-width: 560px; position: relative; display: flex; align-items: center; }
-.global-search { width: 100%; padding: 8px 64px 8px 14px; border-radius: 999px; }
-.search-kbd {
-  position: absolute; right: 12px;
-  font-size: 11px; color: var(--text-3);
-  border: 1px solid var(--border-strong); border-radius: 5px; padding: 0 6px;
-  pointer-events: none;
+.menubar { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; flex-wrap: wrap; }
+.menubar a {
+  font-size: 12.5px; color: var(--text-2); text-decoration: none;
+  padding: 4px 10px; border-radius: 999px; white-space: nowrap;
 }
+.menubar a:hover { background: var(--bg-hover); color: var(--text); text-decoration: none; }
+.menubar a.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.menu-badge {
+  display: inline-block; margin-left: 3px; font-size: 10.5px;
+  background: var(--warn-soft); color: var(--warn);
+  border-radius: 999px; padding: 0 5px;
+}
+.search-wrap { display: flex; align-items: center; }
+.global-search { width: 170px; padding: 7px 12px; border-radius: 999px; }
 .icon-btn { font-size: 17px; padding: 6px 10px; }
 .drop-overlay { position: fixed; inset: 0; z-index: 90; background: color-mix(in srgb, var(--primary) 12%, transparent);
   display: flex; align-items: center; justify-content: center; pointer-events: none; }

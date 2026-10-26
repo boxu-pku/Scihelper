@@ -1,34 +1,17 @@
 <script setup>
 import { computed } from "vue"
-import { state, allPapers, nav } from "../store"
+import { state } from "../store"
 
 defineProps({ active: String })
 
 const topics = computed(() => (state.data?.topics || []))
-const uniqCount = computed(() => allPapers().length)
 const poolPending = computed(() => state.data?.pool_pending || 0)
 </script>
 
 <template>
   <aside class="sidenav">
-    <div class="nav-sec">
-      <div class="nav-sec-title">收藏夹</div>
-      <a class="nav-item" :class="{ on: active === 'dashboard' }" href="#/dashboard">🏠 总览</a>
-      <a class="nav-item" :class="{ on: active === 'all' }" href="#/all">
-        📑 全部文献
-        <span v-if="state.data" class="cnt">{{ uniqCount }}</span>
-      </a>
-      <a class="nav-item" href="#/search"><span class="cnt-dot">🔍</span> 检索</a>
-      <a class="nav-item" href="#/pool">
-        📥 文献池 <span v-if="poolPending" class="cnt amber">{{ poolPending }}</span>
-      </a>
-      <a class="nav-item" href="#/export">📤 引用导出</a>
-      <a class="nav-item" href="#/journal">🧭 探索笔记</a>
-      <a class="nav-item" href="#/todos">✅ 待办速记</a>
-      <a class="nav-item" href="#/docs">📚 学习资料</a>
-    </div>
     <div class="nav-sec nav-topics">
-      <div class="nav-sec-title">主题（{{ topics.length }}）</div>
+      <div class="nav-sec-title">我的主题（{{ topics.length }}）</div>
       <a v-for="t in topics" :key="t.id" class="nav-item"
          :class="{ on: active === 'topic' && state.route.id === t.id }"
          :href="'#/topic/' + encodeURIComponent(t.id)">
@@ -36,7 +19,7 @@ const poolPending = computed(() => state.data?.pool_pending || 0)
         <span class="cnt">{{ t.papers.length }}</span>
       </a>
     </div>
-    <div class="nav-foot muted">文献库桌面版 · P2</div>
+    <div class="nav-foot muted">文献池待处理 {{ poolPending }} · 文献库桌面版</div>
   </aside>
 </template>
 
@@ -80,7 +63,6 @@ const poolPending = computed(() => state.data?.pool_pending || 0)
   background: var(--bg-card);
   border-radius: 999px; padding: 0 7px;
 }
-.cnt.amber { color: var(--warn); background: var(--warn-soft); }
 .nav-foot {
   padding: 10px 14px;
   font-size: 11px;
