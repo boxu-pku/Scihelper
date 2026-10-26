@@ -1128,21 +1128,39 @@ async function runLibSearch(q) {
     body.innerHTML = `<div class="empty-box">没有匹配「${esc(q)}」的内容</div>`;
     return;
   }
+  /* 2026-10-26 应用户需求：检索按「论文」合并——配套详解/我的笔记/逐页翻译/相关资料
+     与 PDF 正文命中归并为同一条目（一个文献一张卡，主操作=打开 PDF），
+     其余（内容简介/日报/根文档等）仍按文档单独成卡、排在文献之后。 */
   const lk = paperLookups();
-  const groups = [];
-  for (const h of res) {
-    const g = groups.find(x => x.path === h.path);
-    if (g) g.hits.push(h); else groups.push({ path: h.path, hits: [h] });
-  }
-  /* 2026-10-24 P4：PDF 正文命中并入同篇分组（按文件名归并，条目带页码直达链接） */
   const byFile = {};
   for (const p of lk.allPapers) if (!byFile[p.file]) byFile[p.file] = p;
-  const pdfByPath = {};
-  for (const h of pdfRes) (pdfByPath[h.path] ||= []).push(h);
-  for (const [path, hits] of Object.entries(pdfByPath)) {
-    const g = groups.find(x => x.path === path);
-    if (g) { g.pdfHits = hits; continue; }
-    groups.push({ path, hits: [], pdfHits: hits });
+  const papers = new Map();   // file -> { p, src: { detail/note/trans/extra/pdf: [hit…] } }
+  const addHit = (p, src, h) => {
+    let e = papers.get(p.file);
+    if (!e) { e = { p, src: {} }; papers.set(p.file, e); }
+    (e.src[src] ||= []).push(h);
+  };
+  const ownsPaper = h => {
+    const base = h.path.split("/").pop();
+    if (h.path.startsWith("我的笔记/") && lk.byNote[base]) return [lk.byNote[base], "note"];
+    if (base.endsWith("详解.md") && lk.byDetail[base]) return [lk.byDetail[base], "detail"];
+    if (base.includes("逐页中文翻译") && lk.byExtra[base]) return [lk.byExtra[base], "trans"];
+    if (h.path.startsWith("文献PDF/") && lk.byExtra[base]) return [lk.byExtra[base], "extra"];
+    return null;
+  };
+  for (const h of res) {
+    const own = ownsPaper(h);
+    if (own) addHit(own[0], own[1], h);
+  }
+  for (const h of pdfRes) {
+    const p = byFile[h.file];
+    if (p) addHit(p, "pdf", h);
+  }
+  const docGroups = [];
+  for (const h of res) {
+    if (ownsPaper(h)) continue;
+    const g = docGroups.find(x => x.path === h.path);
+    if (g) g.hits.push(h); else docGroups.push({ path: h.path, hits: [h] });
   }
   /* 2026-09-08 issue 10:54：分词检索——逐关键词高亮（"金刚石 声速"两词都亮） */
   const hl = s => {
@@ -1152,30 +1170,72 @@ async function runLibSearch(q) {
     }
     return out;
   };
+  const SRC_META = {
+    detail: { tag: "📖 详解", cls: "src-detail" },
+    pdf:    { tag: "📕 PDF 正文", cls: "src-pdf" },
+    note:   { tag: "✎ 我的笔记", cls: "src-note" },
+    trans:  { tag: "⇔ 逐页翻译", cls: "src-trans" },
+    extra:  { tag: "📋 相关资料", cls: "src-extra" },
+  };
+  const totalOf = e => Object.values(e.src).reduce((a, b) => a + b.length, 0);
+  const paperCards = [...papers.values()]
+    .sort((a, b) => totalOf(b) - totalOf(a)
+      || Object.keys(b.src).length - Object.keys(a.src).length
+      || (b.p.rating || 0) - (a.p.rating || 0))
+    .map(e => {
+      const p = e.p;
+      const total = totalOf(e);
+      const badges = Object.keys(SRC_META)
+        .filter(k => e.src[k]?.length)
+        .map(k => `<span class="src-badge ${SRC_META[k].cls}">${SRC_META[k].tag} ${e.src[k].length}</span>`).join("");
+      const ctxs = [];
+      for (const k of Object.keys(SRC_META)) {
+        for (const h of (e.src[k] || []).slice(0, 2)) {
+          if (ctxs.length >= 6) break;
+          if (k === "pdf") {
+            ctxs.push(`<div class="s-hit pdf-hit">📕 <a href="${fileUrl(h.path)}#page=${h.page}" target="_blank" class="pdf-page" title="浏览器打开并定位该页">第 ${h.page} 页</a> … ${hl(h.context)} …</div>`);
+          } else {
+            ctxs.push(`<div class="s-hit"><span class="src-mini ${SRC_META[k].cls}">${SRC_META[k].tag}</span> … ${hl(h.context)} …</div>`);
+          }
+        }
+      }
+      return `<div class="card s-group paper-hit">
+        <div class="s-head">
+          <span class="s-kind">📄 文献</span>
+          <a class="s-title" href="#/paper/${encodeURIComponent(p.file)}">${esc(p.author_year)} — ${esc(p.keywords)}</a>
+          <span class="s-count">${total} 处</span>
+        </div>
+        <div class="hit-srcs">${badges}</div>
+        ${ctxs.join("")}
+        ${total > 6 ? `<div class="s-more">还有 ${total - 6} 处 — <a href="#/paper/${encodeURIComponent(p.file)}">工作台查看全部</a></div>` : ""}
+        <div class="p-actions" style="padding-top:8px">
+          <a class="btn primary small" href="#" data-pdf="${esc(p.path)}">打开 PDF</a>
+          <a class="btn small" href="${fileUrl(p.path)}" target="_blank">浏览器预览</a>
+          <a class="btn ghost small" href="#/paper/${encodeURIComponent(p.file)}">工作台（详解/笔记）</a>
+        </div>
+      </div>`;
+    }).join("");
+  const docCards = docGroups
+    .map(g => ({ ...g, _t: groupTitle(g.path, lk) }))
+    .sort((a, b) => b._t.score - a._t.score || b.hits.length - a.hits.length)
+    .map(g => {
+      const t = g._t;
+      const shown = g.hits.slice(0, 4);
+      return `<div class="card s-group">
+        <div class="s-head">
+          <span class="s-kind">${t.kind}</span>
+          <a class="s-title" href="${t.link}">${esc(t.title)}</a>
+          <span class="s-count">${g.hits.length} 处</span>
+        </div>
+        ${shown.map(h => `<div class="s-hit">… ${hl(h.context)} …</div>`).join("")}
+        ${g.hits.length > 4 ? `<div class="s-more">还有 ${g.hits.length - 4} 处 — <a href="${t.link}">打开查看</a></div>` : ""}
+      </div>`;
+    }).join("");
   body.innerHTML = `
-    <div class="page-sub">「${esc(q)}」命中 ${groups.length} 个篇目（文档 ${res.length} 处${pdfRes.length ? " · PDF 正文 " + pdfRes.length + " 处" : ""}${d.pdf_uncached ? ` · <span title="尚未建立全文缓存的 PDF 数">另有 ${d.pdf_uncached} 个 PDF 未入索引</span>` : ""}，按篇目归类）</div>
+    <div class="page-sub">「${esc(q)}」命中 <b>${papers.size} 篇文献</b>（详解/笔记/翻译/PDF 正文已按文献合并${pdfRes.length ? "，PDF 正文 " + pdfRes.length + " 处" : ""}${d.pdf_uncached ? ` · <span title="尚未建立全文缓存的 PDF 数">另有 ${d.pdf_uncached} 个 PDF 未入索引</span>` : ""}）＋ ${docGroups.length} 个文档，文献在前</div>
     <div class="grid" style="gap:12px">
-      ${groups.map(g => ({ ...g, _t: g.pdfHits && !g.hits.length
-                        ? { title: (byFile[g.path.split("/").pop()]?.author_year || "") + " — " + (byFile[g.path.split("/").pop()]?.keywords || g.path.split("/").pop()),
-                            kind: "📕 PDF 正文", link: "#/paper/" + encodeURIComponent(g.path.split("/").pop()), score: 18 }
-                        : groupTitle(g.path, lk) }))
-              .sort((a, b) => (b._t.score - a._t.score) || ((b.hits.length + (b.pdfHits?.length || 0)) - (a.hits.length + (a.pdfHits?.length || 0))))
-              .map(g => {
-        const t = g._t;
-        const shown = g.hits.slice(0, 6);
-        const pdfShown = (g.pdfHits || []).slice(0, 4);
-        return `<div class="card s-group">
-          <div class="s-head">
-            <span class="s-kind">${t.kind}</span>
-            <a class="s-title" href="${t.link}">${esc(t.title)}</a>
-            <span class="s-count">${g.hits.length + (g.pdfHits?.length || 0)} 处</span>
-          </div>
-          ${shown.map(h => `<div class="s-hit">… ${hl(h.context)} …</div>`).join("")}
-          ${pdfShown.map(h => `<div class="s-hit pdf-hit">📕 <a href="${fileUrl(h.path)}#page=${h.page}" target="_blank" class="pdf-page" title="浏览器打开并定位该页">第 ${h.page} 页</a> … ${hl(h.context)} …</div>`).join("")}
-          ${(g.pdfHits?.length || 0) > 4 ? `<div class="s-more">PDF 还有 ${g.pdfHits.length - 4} 处</div>` : ""}
-          ${g.hits.length > 6 ? `<div class="s-more">还有 ${g.hits.length - 6} 处 — <a href="${t.link}">打开篇目查看</a></div>` : ""}
-        </div>`;
-      }).join("")}
+      ${paperCards}
+      ${docCards}
     </div>`;
 }
 

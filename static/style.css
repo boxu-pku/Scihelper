@@ -702,3 +702,14 @@ svg.tl-focus .tl-edge.hi { opacity: 1; stroke: #17458c; stroke-width: 2.4; }
   display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical;
   line-clamp: 1; overflow: hidden;
 }
+
+/* ---- 2026-10-26 检索结果按文献合并：来源徽标与条目样式 ---- */
+.paper-hit .s-title { font-weight: 700; }
+.hit-srcs { display: flex; gap: 6px; flex-wrap: wrap; margin: 2px 0 6px; }
+.src-badge, .src-mini { border-radius: 9px; padding: 1px 8px; font-size: .74rem; white-space: nowrap; }
+.src-badge { font-weight: 600; }
+.src-mini { margin-right: 6px; }
+.src-detail, .src-note  { background: #eef2f7; color: #5a6572; }
+.src-pdf               { background: #fdeede; color: #925f00; }
+.src-trans             { background: #e7f6ef; color: #0b7a55; }
+.src-extra             { background: #f4f0fa; color: #6b3fa0; }
