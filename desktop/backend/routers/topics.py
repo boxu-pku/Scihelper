@@ -114,6 +114,38 @@ async def api_topics(request: Request):
                 dst.write_bytes(raw)
                 saved.append(dst.name)
             return lit_json({"ok": True, "saved": saved, "topic": topic.name})
+        if act == "reorder":
+            # order = 前端给定的新顺序（**全部**带编号主题的 id 列表）；按新顺序从 01
+            # 连续重编号。防御：order 必须覆盖全部带 NN_ 前缀主题，避免部分列表导致
+            # 全局编号错乱（真实事故教训：测试传 2 项把 01/02 让给了测试目录）。
+            order = [os.path.basename(str(x)) for x in (b.get("order") or [])]
+            all_numbered = [d.name for d in _pdf_dir().iterdir()
+                            if d.is_dir() and re.match(r"^\d{2}_", d.name)]
+            missing = [n for n in all_numbered if n not in order]
+            if missing:
+                raise ValueError("order 须包含全部编号主题（缺 %d 个，如 %s）"
+                                 % (len(missing), missing[0]))
+            numbered = []
+            for tid in order:
+                d = _topic_dir(tid)
+                if not d.is_dir():
+                    continue
+                m = re.match(r"^(\d{2})_(.+)$", d.name)
+                if m:
+                    numbered.append((d, m.group(2)))
+            n_changed = 0
+            for n, (d, rest) in enumerate(numbered):
+                new_name = "%02d_%s" % (n, rest)   # 库内编号自 00 起：原顺序即幂等零改名
+                if d.name == new_name:
+                    continue
+                target = d.with_name(new_name)
+                i = n
+                while target.exists():
+                    i += 1
+                    target = d.with_name("%02d_%s" % (i, rest))
+                os.rename(d, target)
+                n_changed += 1
+            return lit_json({"ok": True, "renumbered": n_changed})
         raise ValueError("未知操作: " + str(act))
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 400)

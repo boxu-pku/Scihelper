@@ -31,8 +31,6 @@ const QUICK = [
   { key: "all", label: "全部文献", hash: "#/all" },
   { key: "pool", label: "文献池", hash: "#/pool" },
   { key: "journal", label: "探索笔记", hash: "#/journal" },
-  { key: "todos", label: "待办", hash: "#/todos" },
-  { key: "docs", label: "学习资料", hash: "#/docs" },
 ]
 
 // 拖拽入库（P5a 移植）：仅拦截文件拖拽（Files types 守卫，不影响输入框文字拖动）
@@ -109,6 +107,8 @@ onMounted(() => {
     <header class="topbar">
       <div class="tb-row">
         <MenuBar @action="m => menuMsg = m" />
+        <a class="quick-link" :class="{ on: active === 'todos' }" href="#/todos">待办</a>
+        <a class="quick-link" :class="{ on: active === 'docs' }" href="#/docs">学习资料</a>
         <span class="tb-flex"></span>
         <button class="ghost icon-btn" :title="state.theme === 'dark' ? '切换亮色' : '切换暗色'"
                 @click="toggleTheme">{{ state.theme === "dark" ? "☀️" : "🌙" }}</button>
@@ -170,6 +170,13 @@ onMounted(() => {
 }
 .tb-row + .tb-row { border-top: 1px solid var(--border); }
 .tb-flex { flex: 1; }
+.quick-link {
+  font-size: 13px; color: var(--text-2); text-decoration: none;
+  padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+.quick-link:hover { border-color: var(--border-strong); color: var(--text); text-decoration: none; }
+.quick-link.on { background: var(--primary-soft); color: var(--primary); border-color: transparent; font-weight: 600; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; }
 .brand-logo { font-size: 20px; }
 .menubar { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; flex-wrap: wrap; }
@@ -184,7 +191,7 @@ onMounted(() => {
   background: var(--warn-soft); color: var(--warn);
   border-radius: 999px; padding: 0 5px;
 }
-.search-wrap { display: flex; align-items: center; flex: 1; max-width: 640px; }
+.search-wrap { display: flex; align-items: center; flex: 1; }
 .global-search { width: 100%; padding: 8px 16px; border-radius: 999px; font-size: 14px; }
 .icon-btn { font-size: 17px; padding: 6px 10px; }
 .drop-overlay { position: fixed; inset: 0; z-index: 90; background: color-mix(in srgb, var(--primary) 12%, transparent);
