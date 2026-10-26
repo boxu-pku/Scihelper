@@ -39,17 +39,22 @@ function mdHtml(text) {
 }
 function startEdit() { draft.value = current.value.text; baseMtime.value = current.value.mtime; editing.value = true }
 async function save(force = false) {
-  const r = await apiPost("/api/journal/save",
-    { name: current.value.name, text: draft.value, base_mtime: baseMtime.value, force })
-  if (r.ok === false && r.conflict) {
-    if (confirm("内容已在别处被修改。确定覆盖保存？")) return save(true)
-    current.value.text = r.text; current.value.mtime = r.mtime; editing.value = false
-    return
+  try {
+    const r = await apiPost("/api/journal/save",
+      { name: current.value.name, text: draft.value, base_mtime: baseMtime.value, force })
+    current.value.mtime = r.mtime; current.value.text = draft.value
+    editing.value = false; status.value = "✓ 已保存"
+    setTimeout(() => status.value = "", 1500)
+    await loadList()
+  } catch (e) {
+    const d = e.payload || {}
+    if (d.conflict) {
+      if (confirm("内容已在别处被修改。确定覆盖保存？")) return save(true)
+      current.value.text = d.text; current.value.mtime = d.mtime; editing.value = false
+      return
+    }
+    status.value = "保存失败：" + e.message
   }
-  current.value.mtime = r.mtime; current.value.text = draft.value
-  editing.value = false; status.value = "✓ 已保存"
-  setTimeout(() => status.value = "", 1500)
-  await loadList()
 }
 async function createTopic() {
   const t = newTopic.value.trim()

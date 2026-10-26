@@ -12,6 +12,10 @@ export async function apiPost(path, body = {}) {
     body: JSON.stringify(body),
   })
   const d = await r.json().catch(() => ({}))
-  if (!r.ok || d.ok === false) throw new Error(d.error || `${path} -> HTTP ${r.status}`)
+  if (!r.ok || d.ok === false) {
+    const err = new Error(d.error || `${path} -> HTTP ${r.status}`)
+    err.payload = d   // 保留完整响应（journal 冲突流等需要 conflict/text/mtime）
+    throw err
+  }
   return d
 }
