@@ -35,6 +35,8 @@ def _alert(msg: str) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="文献库桌面版启动器")
     ap.add_argument("--headless", action="store_true", help="不弹窗口，只起 HTTP 服务")
+    ap.add_argument("--webview", action="store_true", help="用 pywebview 原生窗口（默认即此；点 ✕ 即时退出）")
+    ap.add_argument("--browser", action="store_true", help="改用 Edge --app 应用窗口（关窗数秒后自动退出）")
     ap.add_argument("--port", type=int, default=0, help="覆盖端口（默认取 config.toml）")
     args = ap.parse_args()
 
@@ -74,11 +76,11 @@ def main() -> None:
             server.should_exit = True
         return
 
-    # 桌面窗口策略（2026-10-26 实战修订）：pywebview 在本机隐藏 console 链路下
-    # 存在 start() 静默无窗的怪癖（进程活、无异常、无窗口），故默认改用
-    # Edge/Chrome --app 模式（无地址栏独立应用窗口，100% 可靠）；--webview 参数
-    # 保留 pywebview 路径供后续版本验证。
-    if "--webview" in sys.argv:
+    # 桌面窗口（2026-10-26 定稿）：默认 pywebview 原生窗口——窗口即本进程窗口，
+    # 点 ✕ 即整进程退出（closed → os._exit，正牌桌面语义）。--browser 走
+    # Edge --app 应用窗口（带 ?app=1 心跳看门狗，关窗数秒后自动退出）作备选。
+    use_webview = "--webview" in sys.argv or "--browser" not in sys.argv
+    if use_webview:
         import webview
         ui = config.ui_cfg()
         try:
@@ -87,16 +89,19 @@ def main() -> None:
                                            min_size=(ui["min_width"], ui["min_height"]))
             window.events.closed += lambda: setattr(server, "should_exit", True)
             webview.start()
+            # webview.start() 返回 = 窗口已关闭：整进程退出（正牌桌面语义，即时）
+            server.should_exit = True
+            t.join(timeout=3)
+            os._exit(0)
         except Exception:
+            # pywebview 失败：记录后自动落到下方 Edge --app 备选路径
             import traceback
             try:
                 Path(config.desktop_data_dir() / "launcher.log").write_text(
                     traceback.format_exc(), encoding="utf-8")
             except Exception:
                 pass
-        server.should_exit = True
-        t.join(timeout=3)
-        os._exit(0)
+            print("[launcher] pywebview 失败，改用 Edge 应用窗口", file=sys.stderr)
 
     def _find_browser() -> str | None:
         for exe in ("msedge", "chrome"):
