@@ -60,9 +60,17 @@ const papers = computed(() => {
         </select>
       </label>
     </div>
-    <div v-if="papers.length" class="cards-area" :class="{ grid: state.cardView === 'cards', list: state.cardView === 'compact' }">
+    <div v-if="papers.length && state.cardView !== 'table'" class="cards-area" :class="{ grid: state.cardView === 'cards', list: state.cardView === 'compact' }">
       <PaperCard v-for="p in papers" :key="p.file" :paper="p" :view="state.cardView" />
     </div>
+    <table v-else-if="papers.length" class="card table-view">
+      <thead>
+        <tr><th>题名</th><th>年份</th><th>期刊</th><th>星级</th><th>状态</th><th>文件</th></tr>
+      </thead>
+      <tbody>
+        <PaperCard v-for="p in papers" :key="p.file" :paper="p" view="table-row" />
+      </tbody>
+    </table>
     <div v-else class="empty-box">没有匹配的文献</div>
   </div>
 </template>
@@ -77,5 +85,12 @@ const papers = computed(() => {
 }
 .filter-bar label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); }
 .cards-area.grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; align-items: start; }
+.cards-area.grid > :deep(.paper-card) { min-width: 0; }
 .cards-area.list { display: flex; flex-direction: column; gap: 8px; }
+.table-view { width: 100%; border-collapse: collapse; overflow: hidden; }
+.table-view th {
+  text-align: left; font-size: 12px; color: var(--text-3); font-weight: 600;
+  padding: 9px 10px; border-bottom: 1px solid var(--border-strong);
+  background: var(--bg-inset);
+}
 </style>

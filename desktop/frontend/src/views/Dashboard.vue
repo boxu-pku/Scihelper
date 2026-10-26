@@ -61,7 +61,7 @@ const topTopics = computed(() =>
             <div class="muted small">{{ r.topic }} · {{ r.ts }}</div>
           </div>
         </div>
-        <div v-else class="muted small" style="padding:12px 4px">暂无阅读记录（读完后在文献卡点「标记读完」）</div>
+        <div v-else class="muted small" style="padding:12px 4px">暂无阅读记录（阅读时在文献卡把状态切到「精读」即可累积）</div>
       </div>
     </div>
   </div>

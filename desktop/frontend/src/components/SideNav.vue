@@ -1,18 +1,12 @@
 <script setup>
 import { computed } from "vue"
-import { state, nav } from "../store"
+import { state, allPapers, nav } from "../store"
 
 defineProps({ active: String })
 
 const topics = computed(() => (state.data?.topics || []))
-const counts = computed(() => {
-  const d = state.data || {}
-  return {
-    all: (d.stats_unique ?? null) || null,
-    queue: d.queue_count || 0,
-    pool: d.pool_pending || 0,
-  }
-})
+const uniqCount = computed(() => allPapers().length)
+const poolPending = computed(() => state.data?.pool_pending || 0)
 </script>
 
 <template>
@@ -22,11 +16,11 @@ const counts = computed(() => {
       <a class="nav-item" :class="{ on: active === 'dashboard' }" href="#/dashboard">🏠 总览</a>
       <a class="nav-item" :class="{ on: active === 'all' }" href="#/all">
         📑 全部文献
-        <span v-if="state.data" class="cnt">{{ state.data.topics.reduce((s, t) => s + t.papers.length, 0) }}</span>
+        <span v-if="state.data" class="cnt">{{ uniqCount }}</span>
       </a>
       <a class="nav-item" href="#/search"><span class="cnt-dot">🔍</span> 检索</a>
       <a class="nav-item" href="#/pool">
-        📥 文献池 <span v-if="counts.pool" class="cnt amber">{{ counts.pool }}</span>
+        📥 文献池 <span v-if="poolPending" class="cnt amber">{{ poolPending }}</span>
       </a>
     </div>
     <div class="nav-sec nav-topics">

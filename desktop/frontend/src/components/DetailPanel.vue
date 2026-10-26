@@ -25,6 +25,9 @@ function close() { state.selFile = "" }
 function openPdf() {
   if (paper.value?.path) window.open("/open?path=" + encodeURIComponent(paper.value.path), "_blank")
 }
+function preview() {
+  if (paper.value?.path) window.open("/file/" + encodeURIComponent(paper.value.path), "_blank")
+}
 </script>
 
 <template>
@@ -39,8 +42,7 @@ function openPdf() {
 
     <div class="dp-ops">
       <button class="primary small" @click="openPdf">📕 打开 PDF</button>
-      <button class="small" v-if="paper.path"
-              @click="window?.open('/file/' + encodeURIComponent(paper.path))">浏览器预览</button>
+      <button class="small" @click="preview">浏览器预览</button>
     </div>
 
     <div class="dp-sec">
@@ -66,12 +68,14 @@ function openPdf() {
       <p class="dp-intro muted">{{ paper.intro }}</p>
     </div>
 
-    <div v-if="paper.matrix && Object.keys(paper.matrix).length" class="dp-sec">
+    <div v-if="paper.matrix && Object.keys(paper.matrix).filter(k => paper.matrix[k]).length" class="dp-sec">
       <div class="dp-sec-title">阅读矩阵</div>
       <div class="dp-rows">
         <div v-for="(v, k) in paper.matrix" :key="k" class="dp-row">
-          <span class="dp-k muted">{{ { type: "类别", material: "材料", pressure: "压力", facility: "装置/方法", diagnostics: "诊断", result: "结论" }[k] || k }}</span>
-          <span class="dp-v">{{ v }}</span>
+          <template v-if="v">
+            <span class="dp-k muted">{{ { type: "类别", material: "材料", pressure: "压力", facility: "装置/方法", diagnostics: "诊断", result: "结论" }[k] || k }}</span>
+            <span class="dp-v">{{ v }}</span>
+          </template>
         </div>
       </div>
     </div>

@@ -90,6 +90,7 @@ function setView(v) {
 .filter-bar label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); }
 .view-toggle { margin-left: auto; display: flex; gap: 4px; }
 .cards-area.grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; align-items: start; }
+.cards-area.grid > :deep(.paper-card) { min-width: 0; }   /* nowrap 标题不撑爆轨道 */
 .cards-area.list { display: flex; flex-direction: column; gap: 8px; }
 .table-view { width: 100%; border-collapse: collapse; overflow: hidden; }
 .table-view th {

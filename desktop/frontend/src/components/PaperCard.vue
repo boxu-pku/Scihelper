@@ -63,8 +63,7 @@ function select() { state.selFile = props.paper.file }
     <div class="pc-foot" @click.stop>
       <button class="primary small" @click="openPdf">📕 打开 PDF</button>
       <button class="small" @click="preview">预览</button>
-      <button class="ghost small" :href="'#/workbench/' + encodeURIComponent(paper.file)"
-              @click="nav('/workbench/' + encodeURIComponent(paper.file))">工作台</button>
+      <button class="ghost small" @click="nav('/workbench/' + encodeURIComponent(paper.file))">工作台</button>
       <span v-if="paper.ref?.doi" class="mono muted pc-doi" :title="paper.ref.doi">DOI {{ paper.ref.doi }}</span>
     </div>
   </article>
@@ -109,8 +108,8 @@ export default { name: "PaperCard" }
 
 .pc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .stars { cursor: pointer; user-select: none; letter-spacing: 1px; }
-.st { color: var(--border-strong); font-size: 14px; }
-.st.on { color: var(--star); }
+.st { color: var(--text-3); font-size: 14px; opacity: .55; }
+.st.on { color: var(--star); opacity: 1; }
 .status { cursor: pointer; }
 .status.gray { background: var(--bg-soft); color: var(--text-2); }
 .status.blue { background: var(--primary-soft); color: var(--primary); }
