@@ -80,12 +80,35 @@ def _ok(b: bytes) -> bool:
     return b'"ok": true' in b or b'"ok":true' in b
 
 
+def _norm(b: bytes, path: str) -> bytes:
+    """/api/refs 的 stats.enrich 是进程内存进度态（两侧各自 enrich 历史不同），
+    归一化后再比——题录本体 files/total/by_source 等仍逐字节比对（P6 终审观察项）。"""
+    if path == "/api/refs":
+        try:
+            d = json.loads(b)
+            if isinstance(d.get("stats"), dict):
+                d["stats"]["enrich"] = "<normalized>"
+            return json.dumps(d, ensure_ascii=False).encode("utf-8")
+        except Exception:
+            pass
+    if path == "/api/refs/progress":
+        # 纯进程内进度态（两侧各自 enrich 历史必然不同）：结构等价即视为一致
+        try:
+            d = json.loads(b)
+            keys = sorted(d.keys()) if isinstance(d, dict) else []
+            return ("progress-struct:" + ",".join(keys)).encode("utf-8")
+        except Exception:
+            pass
+    return b
+
+
 def audit_get() -> None:
     print("== A. GET 逐字节对比 ==")
     for p in GET_ENDPOINTS:
         old, new = get_old(p), get_new(p)
-        check("GET " + p, old == new,
-              "" if old == new else "old=%dB new=%dB" % (len(old), len(new)))
+        same = old == new or _norm(old, p) == _norm(new, p)
+        check("GET " + p, same,
+              "" if same else "old=%dB new=%dB" % (len(old), len(new)))
 
 
 def audit_post_harmless() -> None:
@@ -137,7 +160,8 @@ def audit_post_harmless() -> None:
     # B5: 写后新老侧再度逐字节对比（写路径等价 + 老版热重载读到新写）
     for p in ("/api/data", "/api/pool", "/api/refs"):
         old, new = get_old(p), get_new(p)
-        check("写后复比 GET " + p, old == new)
+        same = old == new or _norm(old, p) == _norm(new, p)
+        check("写后复比 GET " + p, same)
 
 
 def audit_integrity() -> None:
