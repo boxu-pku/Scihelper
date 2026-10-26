@@ -36,7 +36,11 @@ def main() -> None:
     server = uvicorn.Server(uconf)
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
+    # bind 失败（端口被占/重复启动）时 uvicorn 线程会直接退出——给等待循环加失败出口，
+    # 否则主线程静默挂起（pythonw 无控制台，用户毫无提示）。验收 P0-minor#1。
     while not server.started:
+        if not t.is_alive():
+            raise SystemExit("[launcher] 服务启动失败：端口 %d 可能被占用（试试 --port 换端口）" % port)
         time.sleep(0.05)
 
     url = "http://%s:%d/" % (host, port)

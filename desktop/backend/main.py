@@ -16,11 +16,16 @@ app = FastAPI(title="文献库桌面版", version="0.1.0-P0")
 
 @app.get("/health")
 def health() -> JSONResponse:
+    try:
+        config.library_root()          # 真实探测（绕过 launcher 直跑 uvicorn 也不失真）
+        root_ok = True
+    except Exception:
+        root_ok = False
     return JSONResponse({
-        "status": "ok",
+        "status": "ok" if root_ok else "degraded",
         "app": "desktop",
         "version": app.version,
-        "library_root_ok": True,   # P0 冒烟即验证库根探测
+        "library_root_ok": root_ok,
     })
 
 

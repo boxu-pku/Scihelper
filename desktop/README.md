@@ -31,3 +31,6 @@ frontend_dist/    前端构建产物（提交入库）
 launcher.py       桌面启动器（pywebview 窗口 + uvicorn 服务线程）
 config.toml       配置（端口/窗口/路径）
 ```
+
+`data/desktop/`（软件私有：SQLite 全文索引/日志/私有状态）在 P1 store 首次使用时自动创建，
+已在 .gitignore 排除；删除该目录即整体重建，不影响文献数据与老版。
