@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue"
 import { state } from "../store"
+import { openPaper } from "../openPaper"
 
 const paper = computed(() => {
   if (!state.selFile || !state.data) return null
@@ -23,7 +24,7 @@ const refRows = computed(() => {
 })
 function close() { state.selFile = "" }
 function openPdf() {
-  if (paper.value?.path) window.open("/open?path=" + encodeURIComponent(paper.value.path), "_blank")
+  openPaper(paper.value?.path)   // fetch 调用，不弹浏览器标签
 }
 function preview() {
   if (paper.value?.path) window.open("/file/" + encodeURIComponent(paper.value.path), "_blank")

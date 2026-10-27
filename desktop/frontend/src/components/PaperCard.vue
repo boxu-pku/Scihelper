@@ -3,6 +3,7 @@ import { computed } from "vue"
 import { apiPost } from "../api"
 import { state, STATUS, refreshData, nav } from "../store"
 import { deletePaperFlow } from "../deletePaper"
+import { openPaper } from "../openPaper"
 
 const props = defineProps({
   paper: { type: Object, required: true },
@@ -50,7 +51,7 @@ function editComment() {
     .catch(e => alert("评注保存失败：" + e.message))
 }
 function openPdf() {
-  if (props.paper.path) window.open("/open?path=" + encodeURIComponent(props.paper.path), "_blank")
+  openPaper(props.paper.path)   // fetch 调用：不弹浏览器标签（window.open 会转外部浏览器显示 JSON）
 }
 function preview() {
   if (props.paper.path) window.open("/file/" + encodeURIComponent(props.paper.path), "_blank")

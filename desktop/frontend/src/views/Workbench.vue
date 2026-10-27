@@ -158,7 +158,7 @@ function windowOpen(url) { window.open(url, "_blank") }
     </div>
 
     <div class="ops card">
-      <button class="primary small" @click="paper.path && windowOpen('/open?path=' + encodeURIComponent(paper.path))">📕 打开 PDF</button>
+      <button class="primary small" @click="openPaper(paper.path)">📕 打开 PDF</button>
       <button class="small" @click="paper.path && windowOpen('/file/' + encodeURIComponent(paper.path))">浏览器预览</button>
       <button class="small" @click="citeOpen = !citeOpen">❝ 复制引用</button>
       <button class="small" @click="startEdit">✎ 编辑题录</button>

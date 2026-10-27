@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue"
 import { state, allPapers, nav } from "../store"
 import { apiGet } from "../api"
+import { openPaper } from "../openPaper"
 
 const q = ref(state.route.q)
 const withPdf = ref(localStorage.getItem("lit-search-pdf") !== "0")
@@ -115,7 +116,7 @@ function ctxOf(e) {
   return out
 }
 function openPdf(p) {
-  if (p.path) window.open("/open?path=" + encodeURIComponent(p.path), "_blank")
+  openPaper(p.path)   // fetch 调用，不弹浏览器标签
 }
 function previewPdf(p) {
   if (p.path) window.open("/file/" + encodeURIComponent(p.path), "_blank")
