@@ -120,8 +120,10 @@ onMounted(() => {
 <span class="menu-badge">{{ state.data.pool_pending }}</span></template></a>
         </nav>
         <span class="tb-flex"></span>
+      </div>
+      <div class="tb-row">
         <div class="search-wrap">
-          <input v-model="searchQ" class="global-search" placeholder="检索…（Ctrl+K）"
+          <input v-model="searchQ" class="global-search" placeholder="检索文献、详解、笔记、PDF 正文…（Ctrl+K）"
                  @keydown.enter="doSearch" />
         </div>
       </div>
