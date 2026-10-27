@@ -118,27 +118,35 @@ def _open_task_link(tid):
 def api_pickfile(request: Request):
     """系统文件/文件夹选择对话框（结果链接指向库外用）。
 
-    独立 PowerShell 进程弹 WinForms 对话框（-STA），服务进程零风险；
+    独立 PowerShell 进程弹 WinForms 对话框（-STA），服务进程零风险。
+    2026-10-27 修复：①CREATE_NO_WINDOW——不再闪黑色控制台；
+    ②P/Invoke SetProcessDPIAware——高分屏下对话框不再模糊。
     取消/超时返回空路径。?type=dir 为文件夹选择。
     """
     import subprocess
+    dpi = ("Add-Type -MemberDefinition '[DllImport(\"user32.dll\")]"
+           " public static extern bool SetProcessDPIAware();' -Name Native -Namespace Win;"
+           " [Win.Native]::SetProcessDPIAware() | Out-Null; ")
     kind = request.query_params.get("type") or "file"
     if kind == "dir":
-        ps = ("Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
+        ps = (dpi
+              + "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
               "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
               "$d.Description = '选择文件夹';"
               "$d.ShowNewFolderButton = $false;"
               "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
               "{ Write-Output $d.SelectedPath }")
     else:
-        ps = ("Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
+        ps = (dpi
+              + "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
               "$d = New-Object System.Windows.Forms.OpenFileDialog;"
               "$d.Title = '选择文件'; $d.CheckFileExists = $true;"
               "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
               "{ Write-Output $d.FileName }")
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
-                           capture_output=True, text=True, timeout=600)
+                           capture_output=True, text=True, timeout=600,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         path = (r.stdout or "").strip().splitlines()[-1].strip() if (r.stdout or "").strip() else ""
     except Exception:
         path = ""
