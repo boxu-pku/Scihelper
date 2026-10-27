@@ -1,3 +1,3 @@
 @echo off
-rem LitLib launcher - double-click me (spawns detached; console flashes <1s)
-start "" /min python "%~dp0launcher.py" --bootstrap
+rem LitLib - launch via wscript (zero console window)
+wscript.exe "%~dp0Æô¶¯Èí¼þ.vbs"
