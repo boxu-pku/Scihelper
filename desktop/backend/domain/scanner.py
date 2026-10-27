@@ -160,7 +160,8 @@ def scan_topics(phd_files=None):
         return topics
     for folder in sorted(os.listdir(PDF_DIR)):
         fdir = os.path.join(PDF_DIR, folder)
-        if not os.path.isdir(fdir):
+        # 2026-10-26：跳过 _ 前缀系统目录（_主题回收站 等，此前会当成主题扫出来）
+        if not os.path.isdir(fdir) or folder.startswith("_"):
             continue
         pdfs = sorted(f for f in os.listdir(fdir) if f.lower().endswith(".pdf"))
         # 2026-09-02 issue 11:38：LaTeX"中译对照版"是翻译编译成品而非文献正本，
@@ -622,9 +623,10 @@ def scan_library():
 # ---------------------------------------------------------------- 全文搜索
 
 def iter_md_files():
-    """库内全部应搜的 md 文件（排除本应用目录与 .workbuddy）。"""
+    """库内全部应搜的 md 文件（排除本应用目录、.workbuddy 与回收站）。"""
+    skip = ("文献库浏览器", ".workbuddy", "_文献回收站", "_主题回收站")
     for root, dirs, names in os.walk(LIB_ROOT):
-        dirs[:] = [d for d in dirs if d not in ("文献库浏览器", ".workbuddy")]
+        dirs[:] = [d for d in dirs if d not in skip]
         for n in sorted(names):
             if n.endswith(".md"):
                 yield os.path.join(root, n)

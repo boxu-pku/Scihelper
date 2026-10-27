@@ -6,8 +6,8 @@ import { apiPost } from "../api"
 defineProps({ active: String })
 
 const allTopics = computed(() => (state.data?.topics || []))
-// 隐藏 . 开头的系统目录（.mimosa 等）；空主题（用户新建）保留显示
-const topics = computed(() => allTopics.value.filter(t => !t.id.startsWith(".")))
+// 隐藏 ./_ 开头的系统目录（.mimosa、_主题回收站 等）；空主题（用户新建）保留显示
+const topics = computed(() => allTopics.value.filter(t => !/^[._]/.test(t.id)))
 const poolPending = computed(() => state.data?.pool_pending || 0)
 const smartCnt = computed(() => {
   const ps = allPapers()
@@ -105,6 +105,7 @@ async function move(t, dir) {
         <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'star4' }" href="#/smart/star4">⭐ ★4 及以上 <span class="cnt">{{ smartCnt.star4 }}</span></a>
         <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'deep' }" href="#/smart/deep">📖 精读中 <span class="cnt">{{ smartCnt.deep }}</span></a>
         <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'reviewed' }" href="#/smart/reviewed">✅ 已复盘 <span class="cnt">{{ smartCnt.reviewed }}</span></a>
+        <a class="nav-item" :class="{ on: active === 'trash' }" href="#/trash">🗑 回收站 <span class="cnt">{{ state.data?.trash_count || 0 }}</span></a>
       </template>
     </div>
 

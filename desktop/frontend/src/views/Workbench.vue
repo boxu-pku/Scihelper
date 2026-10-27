@@ -3,6 +3,7 @@ import { computed, ref } from "vue"
 import { apiGet, apiPost } from "../api"
 import { state, refreshData, nav } from "../store"
 import { CITE_STYLES, renderStyleBib, bibHtmlToMd, ensureCiteproc } from "../cite"
+import { deletePaperFlow } from "../deletePaper"
 
 const file = computed(() => decodeURIComponent(state.route.id))
 const paper = computed(() => {
@@ -13,6 +14,9 @@ const paper = computed(() => {
   }
   return null
 })
+async function del() {
+  if (paper.value && await deletePaperFlow(paper.value)) nav("/all")
+}
 
 // 题录编辑
 const editOpen = ref(false)
@@ -135,6 +139,7 @@ function windowOpen(url) { window.open(url, "_blank") }
       <button class="small" @click="citeOpen = !citeOpen">❝ 复制引用</button>
       <button class="small" @click="startEdit">✎ 编辑题录</button>
       <button class="small" @click="renameOpen = true; newName = file.replace(/\.pdf$/i, '')">🪪 改名迁移</button>
+      <button class="ghost small" @click="del" title="移入回收站（可还原）">🗑 删除文献</button>
       <span v-if="paper.ref?.verified" class="chip green">已核对</span>
     </div>
 

@@ -65,7 +65,7 @@ const papers = computed(() => {
     </div>
     <table v-else-if="papers.length" class="card table-view">
       <thead>
-        <tr><th>题名</th><th>年份</th><th>期刊</th><th>星级</th><th>状态</th><th>文件</th></tr>
+        <tr><th>题名</th><th>年份</th><th>期刊</th><th>星级</th><th>状态</th><th>文件</th><th style="width:44px"></th></tr>
       </thead>
       <tbody>
         <PaperCard v-for="p in papers" :key="p.file" :paper="p" view="table-row" />

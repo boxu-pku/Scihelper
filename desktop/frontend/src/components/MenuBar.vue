@@ -56,6 +56,7 @@ const MENUS = [
     { sep: true },
     { label: "重复条目检测", go: "#/dupes" },
     { label: "题录缺口清单", go: "#/missing" },
+    { label: "回收站（还原/彻底删除）", go: "#/trash" },
     { sep: true },
     { label: "离线全量构建题录", act: refsBuild },
     { label: "联网补全题录（Crossref）", act: refsEnrich },

@@ -17,6 +17,7 @@ import Dupes from "./views/Dupes.vue"
 import Missing from "./views/Missing.vue"
 import Help from "./views/Help.vue"
 import Smart from "./views/Smart.vue"
+import Trash from "./views/Trash.vue"
 import MenuBar from "./components/MenuBar.vue"
 import Placeholder from "./components/Placeholder.vue"
 import { apiPost } from "./api"
@@ -24,7 +25,7 @@ import { state, initRouter, refreshData, applyTheme, toggleTheme, nav } from "./
 
 const searchQ = ref("")
 const view = computed(() => state.route.view)
-const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart"]
+const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash"]
 const active = computed(() => known.includes(view.value) ? view.value : "")
 const QUICK = [
   { key: "dashboard", label: "总览", hash: "#/dashboard" },
@@ -150,6 +151,7 @@ onMounted(() => {
           <Missing v-else-if="view === 'missing'" />
           <Help v-else-if="view === 'help'" />
           <Smart v-else-if="view === 'smart'" />
+          <Trash v-else-if="view === 'trash'" />
           <Placeholder v-else :view="view" />
         </template>
         <div v-else class="empty-box">正在加载文献库数据…</div>

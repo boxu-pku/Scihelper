@@ -13,7 +13,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Request, Response
 
 from backend import watchdog
-from backend.domain import data, export as export_mod, journal, pdftext, refs, scanner
+from backend.domain import data, export as export_mod, journal, pdftext, refs, scanner, trash
 from backend.litjson import lit_json, qp
 from backend.safepath import safe_any_path
 
@@ -40,6 +40,7 @@ def api_ping():
 def api_data():
     """审计 C1 防护 + O3 瘦身口径与老版一致：锁内 dumps、池移除、intro 截 260、related 剥离。"""
     scan = refs.merge_into_scan(data.merge_into_scan(scanner.scan_library()))
+    scan["trash_count"] = trash.count()   # 2026-10-26：侧栏回收站徽标
     scan.pop("pool", None)
     for t in scan["topics"]:
         for p in t["papers"]:
@@ -88,6 +89,12 @@ def api_refs_missing():
 @router.get("/api/refs/dupes")
 def api_refs_dupes():
     return lit_json(refs.dupes_list())
+
+
+@router.get("/api/trash")
+def api_trash():
+    """文献回收站清单（2026-10-26：前端删除/还原/彻底删除）。"""
+    return lit_json(trash.list_entries())
 
 
 @router.get("/api/cites")

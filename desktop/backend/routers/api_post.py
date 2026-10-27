@@ -9,7 +9,7 @@ import os
 
 from fastapi import APIRouter, Request
 
-from backend.domain import data, intake, journal, pdftext, refs, scanner
+from backend.domain import data, intake, journal, pdftext, refs, scanner, trash
 from backend.domain.export import write_text as export_write_text
 from backend.litjson import lit_json
 
@@ -308,3 +308,29 @@ async def api_rename(request: Request):
         return lit_json(refs.rename_paper(str(body.get("file") or ""), str(body.get("to") or "")))
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
+
+
+# ------------------------------------------------ 文献回收站（2026-10-26 用户需求）
+
+@router.post("/api/paper/delete")
+async def api_paper_delete(request: Request):
+    try:
+        body = await _body(request)
+        return lit_json(trash.delete_paper(str(body.get("file") or "")))
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/trash")
+async def api_trash_post(request: Request):
+    try:
+        body = await _body(request)
+        if body.get("restore"):
+            return lit_json(trash.restore(body["restore"]))
+        if body.get("purge_all"):
+            return lit_json(trash.purge_all())
+        if body.get("purge"):
+            return lit_json(trash.purge(body["purge"]))
+        raise ValueError("缺少 restore/purge/purge_all 参数")
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)

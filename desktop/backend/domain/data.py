@@ -215,7 +215,8 @@ def merge_into_scan(scan):
             hit = doi_map.get(str(e["doi"]).strip().lower())
             if hit:
                 e["status"] = "downloaded"
-                e.setdefault("file", hit)
+                if not e.get("file"):   # 2026-10-26：回收站删除时清空的 file，核销命中时补回
+                    e["file"] = hit
         # 2026-09-03 issue 13:27/13:24：主题归类 + AI 重要度（每次按规则重算，规则可迭代）
         e["theme"] = _pool_theme(e)
         e["imp"] = _pool_imp(e)

@@ -2,6 +2,7 @@
 import { computed } from "vue"
 import { apiPost } from "../api"
 import { state, STATUS, refreshData, nav } from "../store"
+import { deletePaperFlow } from "../deletePaper"
 
 const props = defineProps({
   paper: { type: Object, required: true },
@@ -33,6 +34,7 @@ function preview() {
   if (props.paper.path) window.open("/file/" + encodeURIComponent(props.paper.path), "_blank")
 }
 function select() { state.selFile = props.paper.file }
+async function del() { await deletePaperFlow(props.paper) }
 </script>
 
 <template>
@@ -64,6 +66,7 @@ function select() { state.selFile = props.paper.file }
       <button class="primary small" @click="openPdf">📕 打开 PDF</button>
       <button class="small" @click="preview">预览</button>
       <button class="ghost small" @click="nav('/workbench/' + encodeURIComponent(paper.file))">工作台</button>
+      <button class="ghost small pc-del" title="删除（移入回收站，可还原）" @click="del">🗑</button>
       <span v-if="paper.ref?.doi" class="mono muted pc-doi" :title="paper.ref.doi">DOI {{ paper.ref.doi }}</span>
     </div>
   </article>
@@ -76,6 +79,7 @@ function select() { state.selFile = props.paper.file }
     <td><span class="st-row">{{ "★".repeat(paper.rating || 0) || "—" }}</span></td>
     <td><span class="chip" :class="statusMeta.cls">{{ statusMeta.label }}</span></td>
     <td class="muted pr-file mono" :title="paper.file">{{ paper.file }}</td>
+    <td><button class="ghost small pc-del" title="删除（移入回收站，可还原）" @click.stop="del">🗑</button></td>
   </tr>
 </template>
 
@@ -128,6 +132,7 @@ export default { name: "PaperCard" }
   border-radius: 6px; padding: 4px 10px;
 }
 .pc-foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.pc-del:hover { color: var(--danger); border-color: var(--danger); }
 .pc-doi { margin-left: auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .paper-row { cursor: default; border-bottom: 1px solid var(--border); }
