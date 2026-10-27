@@ -32,6 +32,60 @@ def _alert(msg: str) -> None:
         pass
 
 
+def _activate_running(host: str, port: int) -> bool:
+    """端口上是本软件（/health app=desktop）时，把已有窗口置顶并返回 True。"""
+    import http.client
+    import json
+    import traceback
+    log = []
+    try:
+        c = http.client.HTTPConnection(host, port, timeout=3)
+        c.request("GET", "/health")
+        d = json.loads(c.getresponse().read())
+        log.append("health=" + str(d.get("app")))
+        if d.get("app") != "desktop":
+            Path(config.desktop_data_dir() / "activate.log").write_text("not-ours", encoding="utf-8")
+            return False
+    except Exception:
+        Path(config.desktop_data_dir() / "activate.log").write_text(
+            "probe-fail: " + traceback.format_exc(), encoding="utf-8")
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u32 = ctypes.windll.user32
+        hit = ctypes.c_void_p()
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _cb(hwnd, _):
+            n = u32.GetWindowTextLengthW(hwnd)
+            if n > 0 and u32.IsWindowVisible(hwnd):
+                buf = ctypes.create_unicode_buffer(n + 1)
+                u32.GetWindowTextW(hwnd, buf, n + 1)
+                if "文献库" in buf.value:
+                    hit.value = hwnd
+                    return False
+            return True
+
+        u32.EnumWindows(_cb, 0)
+        if not hit.value:
+            # 服务在但窗口找不到（异常态）：打开一个新应用窗口指向现有服务
+            import webbrowser
+            webbrowser.open("http://%s:%d/?app=1" % (host, port))
+            return True
+        u32.ShowWindow(wintypes.HWND(hit.value), 9)      # SW_RESTORE（最小化则还原）
+        try:
+            u32.SetForegroundWindow(wintypes.HWND(hit.value))
+        except Exception:
+            pass
+        Path(config.desktop_data_dir() / "activate.log").write_text("activated hwnd", encoding="utf-8")
+        return True
+    except Exception:
+        Path(config.desktop_data_dir() / "activate.log").write_text(
+            "gui-fail: " + traceback.format_exc(), encoding="utf-8")
+        return False
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="文献库桌面版启动器")
     ap.add_argument("--headless", action="store_true", help="不弹窗口，只起 HTTP 服务")
@@ -80,11 +134,14 @@ def main() -> None:
     t.start()
     # bind 失败（端口被占/重复启动）时 uvicorn 线程会直接退出——给等待循环加失败出口，
     # 否则主线程静默挂起（pythonw 无控制台，用户毫无提示）。验收 P0-minor#1。
+    # 2026-10-27 用户需求：二次启动不报错，而是把已运行的软件窗口置顶。
     while not server.started:
         if not t.is_alive():
-            _alert("文献库启动失败：端口 %d 可能被占用。\n\n若软件已在运行，请直接使用已有窗口；"
-                   "否则换端口启动：命令行加 --port 8791" % port)
-            raise SystemExit("[launcher] 服务启动失败：端口 %d 可能被占用（试试 --port 换端口）" % port)
+            if _activate_running(host, port):
+                raise SystemExit(0)   # 已把现有窗口带到前台，本次启动静默退场
+            _alert("文献库启动失败：端口 %d 被其他程序占用。\n\n"
+                   "可换端口启动：命令行加 --port 8791" % port)
+            raise SystemExit("[launcher] 服务启动失败：端口 %d 被占用（试试 --port 换端口）" % port)
         time.sleep(0.05)
 
     url = "http://%s:%d/" % (host, port)
