@@ -31,6 +31,8 @@ const QUICK = [
   { key: "all", label: "全部文献", hash: "#/all" },
   { key: "pool", label: "文献池", hash: "#/pool" },
   { key: "journal", label: "探索笔记", hash: "#/journal" },
+  { key: "todos", label: "待办", hash: "#/todos" },
+  { key: "docs", label: "学习资料", hash: "#/docs" },
 ]
 
 // 拖拽入库（P5a 移植）：仅拦截文件拖拽（Files types 守卫，不影响输入框文字拖动）
@@ -107,8 +109,6 @@ onMounted(() => {
     <header class="topbar">
       <div class="tb-row">
         <MenuBar @action="m => menuMsg = m" />
-        <a class="quick-link" :class="{ on: active === 'todos' }" href="#/todos">待办</a>
-        <a class="quick-link" :class="{ on: active === 'docs' }" href="#/docs">学习资料</a>
         <span class="tb-flex"></span>
         <button class="ghost icon-btn" :title="state.theme === 'dark' ? '切换亮色' : '切换暗色'"
                 @click="toggleTheme">{{ state.theme === "dark" ? "☀️" : "🌙" }}</button>
