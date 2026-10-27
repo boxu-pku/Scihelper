@@ -53,9 +53,32 @@ export function setCardView(v) {
   localStorage.setItem("lit-card-view", v)
   saveUi({ cardView: v })
 }
-function saveUi(patch) {
-  apiPost("/api/ui", patch).catch(() => {})   // 本地已生效，落盘失败不阻断
+// 外观保存（2026-10-27 加固）：不再静默吞错——失败重试一次，仍失败弹窗告知，
+// 并留 pending 供 pagehide 时 sendBeacon 兜底（普通 fetch 可能被关窗掐断）。
+let uiPending = null
+async function saveUi(patch) {
+  uiPending = { ...patch }
+  for (let i = 0; i < 2; i++) {
+    try {
+      await apiPost("/api/ui", patch)
+      uiPending = null
+      return
+    } catch (e) {
+      if (i === 1) {
+        alert("外观设置保存失败：" + (e.message || e) +
+              "\n\n本次窗口内仍然生效，但重启软件后不会保留。\n（可稍后重试：查看 → 配色主题… 再选一次）")
+      }
+    }
+  }
 }
+addEventListener("pagehide", () => {
+  if (uiPending) {
+    try {
+      navigator.sendBeacon("/api/ui",
+        new Blob([JSON.stringify(uiPending)], { type: "application/json" }))
+    } catch (e) { /* 尽力而为 */ }
+  }
+})
 export async function syncUi() {
   /* 启动同步：后端 userdata.ui 为真源（WebView2 localStorage 跨启动丢失）。 */
   try {

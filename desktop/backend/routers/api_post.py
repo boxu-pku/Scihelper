@@ -338,11 +338,23 @@ async def api_trash_post(request: Request):
 
 @router.post("/api/ui")
 async def api_ui_post(request: Request):
-    """外观设置持久化（2026-10-27）：{theme?, palette?, cardView?} 白名单更新。"""
+    """外观设置持久化（2026-10-27）：{theme?, palette?, cardView?} 白名单更新。
+    附审计日志 data/desktop/ui.log——曾发生"改色未落盘"疑案，留证据链。"""
     try:
         body = await _body(request)
         if not any(k in body for k in ("theme", "palette", "cardView")):
             raise ValueError("缺少 theme/palette/cardView 参数")
-        return lit_json({"ok": True, "ui": data.set_ui(body)})
+        ui = data.set_ui(body)
+        try:
+            import time as _time
+            from backend import config
+            logf = config.desktop_data_dir() / "ui.log"
+            kept = {k: body[k] for k in ("theme", "palette", "cardView") if k in body}
+            with logf.open("a", encoding="utf-8") as f:
+                f.write(_time.strftime("%Y-%m-%d %H:%M:%S")
+                        + " POST " + repr(kept) + " -> " + repr(ui) + "\n")
+        except Exception:
+            pass
+        return lit_json({"ok": True, "ui": ui})
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
