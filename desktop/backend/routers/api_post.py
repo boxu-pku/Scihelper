@@ -334,3 +334,15 @@ async def api_trash_post(request: Request):
         raise ValueError("缺少 restore/purge/purge_all 参数")
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ui")
+async def api_ui_post(request: Request):
+    """外观设置持久化（2026-10-27）：{theme?, palette?, cardView?} 白名单更新。"""
+    try:
+        body = await _body(request)
+        if not any(k in body for k in ("theme", "palette", "cardView")):
+            raise ValueError("缺少 theme/palette/cardView 参数")
+        return lit_json({"ok": True, "ui": data.set_ui(body)})
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)

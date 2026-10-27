@@ -39,12 +39,44 @@ export function toggleTheme() {
   state.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"
   localStorage.setItem("lit-theme", state.theme)
   applyTheme()
+  saveUi({ theme: state.theme })   // WebView2 不保留 localStorage：后端才是真源
 }
 export function setPalette(key) {
   if (!PALETTES[key]) return
   state.palette = key
   localStorage.setItem("lit-palette", key)
   applyTheme()
+  saveUi({ palette: key })
+}
+export function setCardView(v) {
+  state.cardView = v
+  localStorage.setItem("lit-card-view", v)
+  saveUi({ cardView: v })
+}
+function saveUi(patch) {
+  apiPost("/api/ui", patch).catch(() => {})   // 本地已生效，落盘失败不阻断
+}
+export async function syncUi() {
+  /* 启动同步：后端 userdata.ui 为真源（WebView2 localStorage 跨启动丢失）。 */
+  try {
+    const ui = await apiGet("/api/ui")
+    if (ui.theme !== undefined) {
+      const t = ui.theme || ""
+      if ((localStorage.getItem("lit-theme") || "") !== t) {
+        state.theme = t
+        localStorage.setItem("lit-theme", t)
+      }
+    }
+    if (ui.palette && PALETTES[ui.palette] && state.palette !== ui.palette) {
+      state.palette = ui.palette
+      localStorage.setItem("lit-palette", ui.palette)
+    }
+    if (ui.cardView && state.cardView !== ui.cardView) {
+      state.cardView = ui.cardView
+      localStorage.setItem("lit-card-view", ui.cardView)
+    }
+    applyTheme()
+  } catch (e) { /* 后端不可达时沿用本地值 */ }
 }
 
 function parseHash() {

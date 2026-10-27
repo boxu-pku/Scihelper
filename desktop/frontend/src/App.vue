@@ -24,7 +24,7 @@ import Trash from "./views/Trash.vue"
 import MenuBar from "./components/MenuBar.vue"
 import Placeholder from "./components/Placeholder.vue"
 import { apiPost } from "./api"
-import { state, initRouter, refreshData, refreshTasks, applyTheme, toggleTheme, nav } from "./store"
+import { state, initRouter, refreshData, refreshTasks, syncUi, applyTheme, toggleTheme, nav } from "./store"
 
 const searchQ = ref("")
 const view = computed(() => state.route.view)
@@ -94,6 +94,7 @@ function dismissDue() {
 
 onMounted(() => {
   applyTheme()
+  syncUi()           // 外观真源在后端（WebView2 localStorage 跨启动丢失）
   initRouter(() => {})
   refreshData()
   refreshTasks()   // 手动待办 + 到期统计（徽标/横幅）

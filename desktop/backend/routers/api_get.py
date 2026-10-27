@@ -97,6 +97,12 @@ def api_trash():
     return lit_json(trash.list_entries())
 
 
+@router.get("/api/ui")
+def api_ui():
+    """外观设置（2026-10-27：localStorage 在 WebView2 不持久，配色/明暗/视图存后端）。"""
+    return lit_json(data.get_ui())
+
+
 @router.get("/api/cites")
 def api_cites():
     return lit_json({"citation_suggest":

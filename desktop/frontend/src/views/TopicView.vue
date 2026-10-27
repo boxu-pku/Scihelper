@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue"
 import PaperCard from "../components/PaperCard.vue"
-import { state, topicById, STATUS } from "../store"
+import { state, topicById, STATUS, setCardView } from "../store"
 
 const topic = computed(() => topicById(state.route.id))
 const sort = ref(localStorage.getItem("lit-sort") || "default")
@@ -21,10 +21,6 @@ const papers = computed(() => {
   return list
 })
 watch(sort, v => localStorage.setItem("lit-sort", v))
-function setView(v) {
-  state.cardView = v
-  localStorage.setItem("lit-card-view", v)
-}
 </script>
 
 <template>
@@ -55,9 +51,9 @@ function setView(v) {
       </label>
       <span class="muted small">{{ papers.length }}/{{ topic.papers.length }} 篇</span>
       <span class="view-toggle">
-        <button :class="{ small: true, primary: state.cardView === 'cards' }" @click="setView('cards')">🗂 卡片</button>
-        <button :class="{ small: true, primary: state.cardView === 'compact' }" @click="setView('compact')">☰ 紧凑</button>
-        <button :class="{ small: true, primary: state.cardView === 'table' }" @click="setView('table')">▤ 表格</button>
+        <button :class="{ small: true, primary: state.cardView === 'cards' }" @click="setCardView('cards')">🗂 卡片</button>
+        <button :class="{ small: true, primary: state.cardView === 'compact' }" @click="setCardView('compact')">☰ 紧凑</button>
+        <button :class="{ small: true, primary: state.cardView === 'table' }" @click="setCardView('table')">▤ 表格</button>
       </span>
     </div>
 

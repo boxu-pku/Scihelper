@@ -1,7 +1,7 @@
 <script setup>
 // MenuBar.vue — Zotero 7 风格经典下拉菜单栏（2026-10-26）
 import { ref, onMounted, onUnmounted } from "vue"
-import { state, nav, toggleTheme } from "../store"
+import { state, nav, toggleTheme, setCardView } from "../store"
 import { apiPost } from "../api"
 import ThemePicker from "./ThemePicker.vue"
 
@@ -45,9 +45,9 @@ const MENUS = [
     { label: "全局搜索（Ctrl+K）", act: () => document.querySelector(".global-search")?.focus() },
   ]},
   { key: "view", label: "查看", items: [
-    { label: "卡片视图", act: () => { state.cardView = "cards"; localStorage.setItem("lit-card-view", "cards") } },
-    { label: "紧凑视图", act: () => { state.cardView = "compact"; localStorage.setItem("lit-card-view", "compact") } },
-    { label: "表格视图", act: () => { state.cardView = "table"; localStorage.setItem("lit-card-view", "table") } },
+    { label: "卡片视图", act: () => setCardView("cards") },
+    { label: "紧凑视图", act: () => setCardView("compact") },
+    { label: "表格视图", act: () => setCardView("table") },
     { sep: true },
     { label: "🎨 配色主题…", act: () => { themeOpen.value = true } },
     { label: state.theme === "dark" ? "切换亮色主题" : "切换暗色主题",

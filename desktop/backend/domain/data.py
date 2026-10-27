@@ -80,6 +80,7 @@ def load():
                     _cache.setdefault("citation_ignored", [])
                     _cache.setdefault("knowledge_dirs", [])
                     _cache.setdefault("tasks", [])   # 2026-10-27：手动待办（日常事务/科研任务）
+                    _cache.setdefault("ui", {})      # 2026-10-27：外观设置（theme/palette/cardView）
                     # 2026-08-23 分栏：旧速记条目补 kind（默认"note"=普通速记）
                     for q in _cache["quick_notes"]:
                         if q.get("kind") not in QUICK_KINDS:
@@ -710,6 +711,54 @@ def task_remove(tid):
             _save_locked(doc)
             return True
     return False
+
+
+# ------------------------------------------- 2026-10-27：外观设置（后端持久化）
+# WebView2 在本机不保留 user data folder，localStorage 跨启动丢失——
+# 外观设置（明暗/色调/卡片视图）存 userdata.json，前端启动时同步。
+
+UI_THEMES = ("", "light", "dark")       # "" = 跟随系统
+UI_PALETTES = ("blue", "warm", "green", "violet", "rose")
+UI_VIEWS = ("cards", "compact", "table")
+
+
+def get_ui():
+    with _lock:
+        ui = dict(load().get("ui") or {})
+    ui["theme"] = ui.get("theme") if ui.get("theme") in UI_THEMES else ""
+    ui["palette"] = ui.get("palette") if ui.get("palette") in UI_PALETTES else ""
+    ui["cardView"] = ui.get("cardView") if ui.get("cardView") in UI_VIEWS else ""
+    return {k: v for k, v in ui.items() if v != ""}
+
+
+def set_ui(patch):
+    """白名单更新：theme(""|light|dark)/palette/cardView。空值=清除该键。"""
+    with _lock:
+        doc = load()
+        ui = doc.setdefault("ui", {})
+        if "theme" in patch:
+            t = str(patch["theme"] or "")
+            if t in UI_THEMES:
+                if t:
+                    ui["theme"] = t
+                else:
+                    ui.pop("theme", None)
+        if "palette" in patch:
+            p = str(patch["palette"] or "")
+            if not p or p in UI_PALETTES:
+                if p:
+                    ui["palette"] = p
+                else:
+                    ui.pop("palette", None)
+        if "cardView" in patch:
+            v = str(patch["cardView"] or "")
+            if not v or v in UI_VIEWS:
+                if v:
+                    ui["cardView"] = v
+                else:
+                    ui.pop("cardView", None)
+        _save_locked(doc)
+        return get_ui()
 
 
 if __name__ == "__main__":
