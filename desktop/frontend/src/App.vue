@@ -181,13 +181,15 @@ onMounted(() => {
 .brand-logo { font-size: 20px; }
 .menubar { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; flex-wrap: wrap; }
 .menubar a {
-  font-size: 12.5px; color: var(--text-2); text-decoration: none;
-  padding: 4px 10px; border-radius: 999px; white-space: nowrap;
+  font-size: 14px; color: var(--text-2); text-decoration: none;
+  padding: 6px 14px; border-radius: 999px; white-space: nowrap;
+  border: 1px solid transparent;
 }
+.menubar a:hover { border-color: var(--border); }
 .menubar a:hover { background: var(--bg-hover); color: var(--text); text-decoration: none; }
 .menubar a.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
 .menu-badge {
-  display: inline-block; margin-left: 3px; font-size: 10.5px;
+  display: inline-block; margin-left: 4px; font-size: 11.5px;
   background: var(--warn-soft); color: var(--warn);
   border-radius: 999px; padding: 0 5px;
 }

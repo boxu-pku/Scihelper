@@ -27,6 +27,7 @@ button {
   padding: 7px 16px;
   cursor: pointer;
   line-height: 1.35;
+  white-space: nowrap;
   box-shadow: var(--shadow-btn);
   transition: background .13s ease, border-color .13s ease, box-shadow .13s ease, transform .06s ease;
 }
