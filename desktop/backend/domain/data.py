@@ -680,9 +680,15 @@ def task_update(tid, patch):
             if "due" in patch:
                 t["due"] = patch["due"] if _DATE_RX.match(str(patch["due"] or "")) else ""
             if "link" in patch:
-                # 结果链接：库内相对路径（防 .. 越界，后端 browse/open 均再校验）
+                # 结果链接：库内相对路径（防 .. 越界）或本机绝对路径（盘符/UNC，
+                # 2026-10-27 用户需求：可链到文献库之外的文件/文件夹）。统一正斜杠存储。
                 v = str(patch["link"] or "").strip().replace("\\", "/")
-                t["link"] = v if v and ".." not in v else ""
+                if re.match(r"^[A-Za-z]:/", v) or v.startswith("//"):
+                    t["link"] = v
+                elif v and ".." not in v and not v.startswith("/"):
+                    t["link"] = v
+                else:
+                    t["link"] = ""
             t["updated"] = _now()
             _save_locked(doc)
             return t

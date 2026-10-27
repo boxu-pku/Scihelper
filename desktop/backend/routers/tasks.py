@@ -65,6 +65,8 @@ async def api_tasks_post(request: Request):
             if not b.get("id"):
                 raise ValueError("缺少 id")
             data.task_remove(str(b["id"]))
+        elif act == "open":
+            return lit_json(_open_task_link(str(b.get("id") or "")))
         else:
             raise ValueError("未知操作: " + str(act))
         with data._lock:
@@ -72,6 +74,75 @@ async def api_tasks_post(request: Request):
         return lit_json({"ok": True, "tasks": tasks, **_due_stats(tasks)})
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+def _open_task_link(tid):
+    """打开任务的结果链接（2026-10-27 支持库外绝对路径）。
+
+    按 id 打开 userdata 已登记的 link——服务端不接收路径参数，无任意打开面。
+    相对路径=库内（safe_realpath + WPS）；绝对路径=本机（存在性校验 + 系统默认程序）。
+    """
+    import os
+    from backend.platform_win import open_folder, open_with_wps
+    from backend.safepath import safe_realpath
+    with data._lock:
+        task = next((t for t in data.load().get("tasks", []) if t.get("id") == tid), None)
+    if task is None:
+        raise ValueError("待办不存在: " + tid)
+    link = str(task.get("link") or "")
+    if not link:
+        raise ValueError("该待办未设置结果链接")
+    if link.startswith("//") or (len(link) > 2 and link[1:2] == ":" and link[2:3] == "/"):
+        full = os.path.realpath(link)
+        if not os.path.exists(full):
+            raise ValueError("路径不存在: " + link)
+        if os.path.isdir(full):
+            ok, err = open_folder(full)
+            return {"ok": ok, "error": err}
+        try:
+            os.startfile(full)   # 库外文件：系统默认程序（不强制 WPS）
+            return {"ok": True, "error": ""}
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+    full = safe_realpath(link)
+    if not full or not os.path.exists(full):
+        raise ValueError("库内路径不存在: " + link)
+    if os.path.isdir(full):
+        ok, err = open_folder(full)
+        return {"ok": ok, "error": err}
+    ok, err = open_with_wps(full)
+    return {"ok": ok, "error": err}
+
+
+@router.get("/api/pickfile")
+def api_pickfile(request: Request):
+    """系统文件/文件夹选择对话框（结果链接指向库外用）。
+
+    独立 PowerShell 进程弹 WinForms 对话框（-STA），服务进程零风险；
+    取消/超时返回空路径。?type=dir 为文件夹选择。
+    """
+    import subprocess
+    kind = request.query_params.get("type") or "file"
+    if kind == "dir":
+        ps = ("Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
+              "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+              "$d.Description = '选择文件夹';"
+              "$d.ShowNewFolderButton = $false;"
+              "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
+              "{ Write-Output $d.SelectedPath }")
+    else:
+        ps = ("Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
+              "$d = New-Object System.Windows.Forms.OpenFileDialog;"
+              "$d.Title = '选择文件'; $d.CheckFileExists = $true;"
+              "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
+              "{ Write-Output $d.FileName }")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
+                           capture_output=True, text=True, timeout=600)
+        path = (r.stdout or "").strip().splitlines()[-1].strip() if (r.stdout or "").strip() else ""
+    except Exception:
+        path = ""
+    return lit_json({"path": path})
 
 
 @router.get("/api/browse")

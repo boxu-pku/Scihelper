@@ -30,7 +30,10 @@ async function post(body) {
   state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
 }
 async function toggle(t) { await post({ action: "toggle", id: t.id }) }
-function openLink(p) { window.open("/open?path=" + encodeURIComponent(p), "_blank") }
+async function openTask(id) {
+  try { await apiPost("/api/tasks", { action: "open", id }) }
+  catch (e) { /* 悬浮窗静默 */ }
+}
 </script>
 
 <template>
@@ -57,7 +60,7 @@ function openLink(p) { window.open("/open?path=" + encodeURIComponent(p), "_blan
           <div class="f-metas">
             <span v-if="t.urgency > 0" class="f-chip" :class="t.urgency >= 2 ? 'hot' : 'warm'">{{ t.urgency >= 2 ? "🔥" : "⚡" }}</span>
             <span v-if="t.due" class="f-chip" :class="{ hot: t.due <= todayStr }">🕒 {{ t.due.slice(5) }}</span>
-            <button v-if="t.link" class="f-chip lnk" :title="t.link" @click="openLink(t.link)">📎</button>
+            <button v-if="t.link" class="f-chip lnk" :title="t.link" @click="openTask(t.id)">📎</button>
             <span class="f-chip dim">{{ CATS[t.cat] || "" }}</span>
           </div>
         </div>

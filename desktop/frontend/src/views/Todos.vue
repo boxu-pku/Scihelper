@@ -18,7 +18,7 @@ const diary = computed(() => {
   const items = []
   for (const t of tasks.value) {
     if (t.done && t.done_at) {
-      items.push({ kind: "todo", ts: t.done_at, date: t.done_at.slice(0, 10),
+      items.push({ kind: "todo", id: t.id, ts: t.done_at, date: t.done_at.slice(0, 10),
         text: t.text, cat: t.cat, link: t.link || "", note: t.note || "" })
     }
   }
@@ -99,7 +99,11 @@ async function setLink(v) { editing.link = v || "" }
 
 // ---- 结果链接 ----
 const pickerFor = ref("")   // "new"（预留）或任务 id
-function openLink(path) { window.open("/open?path=" + encodeURIComponent(path), "_blank") }
+async function openTask(id) {
+  // 打开走后端按 id（支持库外绝对路径；服务端只开已登记链接）
+  try { await apiPost("/api/tasks", { action: "open", id }) }
+  catch (e) { alert("打开失败：" + e.message) }
+}
 const sysTodos = computed(() => state.data?.todos || [])
 </script>
 
@@ -139,7 +143,7 @@ const sysTodos = computed(() => state.data?.todos || [])
                 <span v-if="it.kind === 'todo'" class="w-chip soft">{{ CATS[it.cat] || it.cat }}</span>
                 <span v-else-if="it.topic" class="w-chip soft">{{ it.topic }}</span>
                 <span v-if="it.note" class="muted small">{{ it.note }}</span>
-                <button v-if="it.link" class="w-chip link" :title="it.link" @click="openLink(it.link)">📎 {{ it.link.split('/').pop() }}</button>
+                <button v-if="it.link" class="w-chip link" :title="it.link" @click="openTask(it.id)">📎 {{ it.link.split('/').pop() }}</button>
               </div>
             </div>
           </div>
@@ -186,7 +190,7 @@ const sysTodos = computed(() => state.data?.todos || [])
               <span v-if="t.urgency > 0" class="w-chip" :class="t.urgency >= 2 ? 'hot' : 'warm'">
                 {{ t.urgency >= 2 ? "🔥 紧急" : "⚡ 急" }}</span>
               <span v-if="dueState(t)" class="w-chip" :class="dueState(t).cls">🕒 {{ dueState(t).text }}</span>
-              <button v-if="t.link" class="w-chip link" :title="t.link" @click="openLink(t.link)">📎 {{ t.link.split('/').pop() }}</button>
+              <button v-if="t.link" class="w-chip link" :title="t.link" @click="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
             </div>
             <div v-if="t.note" class="t-note">{{ t.note }}</div>
           </div>
@@ -228,7 +232,7 @@ const sysTodos = computed(() => state.data?.todos || [])
           <div class="t-metas">
             <span class="w-chip soft">{{ CATS[t.cat] || t.cat }}</span>
             <span v-if="t.done_at" class="muted small">{{ t.done_at }} 完成</span>
-            <button v-if="t.link" class="w-chip link" :title="t.link" @click="openLink(t.link)">📎 {{ t.link.split('/').pop() }}</button>
+            <button v-if="t.link" class="w-chip link" :title="t.link" @click="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
           </div>
         </div>
         <div class="t-ops"><button class="w-icon" title="删除" @click="remove(t)">🗑</button></div>
