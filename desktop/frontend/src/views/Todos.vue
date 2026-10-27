@@ -1,12 +1,17 @@
 <script setup>
 // Todos.vue — 手动待办（2026-10-27 重制：暖色界面，与问题反馈拆分）
-// + 📔 科研日记（2026-10-27）：完成待办 × 阅读记录按日期分组的回顾视图
-import { computed, reactive, ref } from "vue"
+// + 📔 科研日记（按日期回顾）＋ 对标 Todoist/滴答/Things3 优化（2026-10-27 二轮）：
+//   优先级色条/分类色点/点击文本内联编辑/展开折叠详情（即时保存）/
+//   中文自然语言日期（今天·明天·N天后·周X·N月N日）/⏰到期页签
+import { computed, nextTick, reactive, ref } from "vue"
 import { apiPost } from "../api"
 import { state } from "../store"
 import LinkPicker from "../components/LinkPicker.vue"
 
-const CATS = { daily: "🌤 日常事务", research: "🔬 科研任务" }
+const CATS = {
+  daily: { label: "🌤 日常事务", color: "#5f9ea0" },
+  research: { label: "🔬 科研任务", color: "#9a7bb8" },
+}
 const URGENCY = [["0", "普通"], ["1", "急"], ["2", "紧急"]]
 const todayStr = new Date().toISOString().slice(0, 10)
 
@@ -44,13 +49,16 @@ const diary = computed(() => {
 const diaryTotal = computed(() => diary.value.reduce((n, g) => n + g.items.length, 0))
 
 // ---- 列表 ----
-const tab = ref("all")
+const tab = ref("all")     // all | daily | research | due（到期）
 const showDone = ref(false)
 const tasks = computed(() => state.tasks || [])
 const open_ = computed(() => tasks.value.filter(t => !t.done))
 const doneList = computed(() => tasks.value.filter(t => t.done))
+const dueCnt = computed(() => open_.value.filter(t => t.due && t.due <= todayStr).length)
 const shown = computed(() => {
-  let l = tab.value === "all" ? open_.value : open_.value.filter(t => t.cat === tab.value)
+  let l = open_.value
+  if (tab.value === "due") l = l.filter(t => t.due && t.due <= todayStr)
+  else if (tab.value !== "all") l = l.filter(t => t.cat === tab.value)
   // 排序：紧急度降序 → 截止升序（空最后）→ 创建倒序
   return [...l].sort((a, b) => (b.urgency || 0) - (a.urgency || 0)
     || (a.due || "9999").localeCompare(b.due || "9999"))
@@ -65,11 +73,53 @@ function dueState(t) {
   return { cls: "future", text: n <= 3 ? d.getMonth() + 1 + "月" + d.getDate() + "日（" + n + " 天后）" : d.getMonth() + 1 + "月" + d.getDate() + "日" }
 }
 
-// ---- 添加 ----
+// ---- 中文自然语言日期（添加时识别，Todoist quick-add 式）----
+const WEEK = { "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 0, "天": 0 }
+function fmtDate(d) { return d.toISOString().slice(0, 10) }
+function parseNaturalDue(text) {
+  const today = new Date()
+  const at = n => { const d = new Date(today); d.setDate(d.getDate() + n); return fmtDate(d) }
+  const pats = [
+    [/大后天/, () => at(3)], [/后天/, () => at(2)], [/今天|今日/, () => at(0)], [/明天/, () => at(1)],
+    [/(\d{1,3})天后/, m => at(+m[1])],
+    [/下{1,2}周[一二三四五六日天]/, m => {
+      const want = WEEK[m[0].slice(-1)]
+      const d = new Date(today)
+      const base = ((want - d.getDay() + 7) % 7) || 7   // 本周最近的那个 X（未来）
+      d.setDate(d.getDate() + base + (m[0].startsWith("下下") ? 14 : 7))
+      return fmtDate(d)
+    }],
+    [/周[一二三四五六日天](?![一二三四五六日天])/, m => {
+      const want = WEEK[m[0].slice(-1)]
+      const d = new Date(today)
+      const delta = ((want - d.getDay() + 7) % 7) || 7
+      d.setDate(d.getDate() + delta)
+      return fmtDate(d)
+    }],
+    [/(\d{1,2})月(\d{1,2})[日号]?/, m => {
+      const d = new Date(today.getFullYear(), +m[1] - 1, +m[2])
+      if (d < new Date(today.getFullYear(), today.getMonth(), today.getDate())) d.setFullYear(d.getFullYear() + 1)
+      return fmtDate(d)
+    }],
+  ]
+  for (const [rx, fn] of pats) {
+    const m = text.match(rx)
+    if (m) {
+      const due = fn(m)
+      const rest = text.replace(m[0], "").replace(/\s+/g, " ").trim()
+      return { text: rest, due }
+    }
+  }
+  return { text, due: "" }
+}
+
+// ---- 添加（支持自然语言日期：显式选的日期优先）----
 const nw = reactive({ text: "", cat: "daily", urgency: "0", due: "" })
 async function add() {
   if (!nw.text.trim()) return
-  await post({ action: "add", text: nw.text, cat: nw.cat, urgency: nw.urgency, due: nw.due })
+  const p = parseNaturalDue(nw.text.trim())
+  await post({ action: "add", text: p.text || nw.text.trim(), cat: nw.cat,
+               urgency: nw.urgency, due: nw.due || p.due })
   Object.assign(nw, { text: "", due: "" })
 }
 async function post(body) {
@@ -78,24 +128,37 @@ async function post(body) {
   state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
 }
 
+// ---- 展开详情（Things 式渐进披露）+ 即时保存 ----
+const expanded = ref("")
+function toggleExpand(t) { expanded.value = expanded.value === t.id ? "" : t.id }
+async function patchTask(t, patch) {
+  try {
+    const d = await apiPost("/api/tasks", { action: "update", id: t.id, patch })
+    state.tasks = d.tasks
+    state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
+  } catch (e) { alert("保存失败：" + e.message) }
+}
+
+// ---- 内联编辑：点击文本直接改（Enter/失焦保存，Esc 取消）----
+const inlineEdit = reactive({ id: "", text: "" })
+const vFocus = { mounted: el => el.focus() }
+function startInline(t) { inlineEdit.id = t.id; inlineEdit.text = t.text }
+async function saveInline() {
+  const id = inlineEdit.id
+  const v = inlineEdit.text.trim()
+  inlineEdit.id = ""
+  if (!v) return
+  const t = tasks.value.find(x => x.id === id)
+  if (t && v !== t.text) await patchTask(t, { text: v })
+}
+
 // ---- 条目操作 ----
 async function toggle(t) { await post({ action: "toggle", id: t.id }) }
 async function remove(t) {
   if (!confirm(`删除待办「${t.text.slice(0, 30)}」？`)) return
   await post({ action: "remove", id: t.id })
 }
-const editing = reactive({ id: "", text: "", note: "", cat: "daily", urgency: "0", due: "", link: "" })
-function edit(t) {
-  Object.assign(editing, { id: t.id, text: t.text, note: t.note || "", cat: t.cat,
-    urgency: String(t.urgency || 0), due: t.due || "", link: t.link || "" })
-}
-async function saveEdit() {
-  await post({ action: "update", id: editing.id, patch: {
-    text: editing.text, note: editing.note, cat: editing.cat,
-    urgency: editing.urgency, due: editing.due, link: editing.link } })
-  editing.id = ""
-}
-async function setLink(v) { editing.link = v || "" }
+async function setLink(t, v) { await patchTask(t, { link: v || "" }) }
 
 // ---- 结果链接 ----
 const pickerFor = ref("")   // "new"（预留）或任务 id
@@ -140,7 +203,7 @@ const sysTodos = computed(() => state.data?.todos || [])
             <div class="d-body">
               <div class="d-text">{{ it.text }}</div>
               <div class="d-metas">
-                <span v-if="it.kind === 'todo'" class="w-chip soft">{{ CATS[it.cat] || it.cat }}</span>
+                <span v-if="it.kind === 'todo'" class="w-chip soft"><i class="cat-dot" :style="{ background: (CATS[it.cat] || {}).color }"></i>{{ (CATS[it.cat] || {}).label || it.cat }}</span>
                 <span v-else-if="it.topic" class="w-chip soft">{{ it.topic }}</span>
                 <span v-if="it.note" class="muted small">{{ it.note }}</span>
                 <button v-if="it.link" class="w-chip link" :title="it.link" @click="openTask(it.id)">📎 {{ it.link.split('/').pop() }}</button>
@@ -159,83 +222,89 @@ const sysTodos = computed(() => state.data?.todos || [])
     <template v-else>
 
     <div class="t-tabs">
-      <button v-for="(label, k) in CATS" :key="k" class="w-tab" :class="{ on: tab === k }" @click="tab = k">
-        {{ label }} {{ cnt(k) }}</button>
+      <button v-for="(c, k) in CATS" :key="k" class="w-tab" :class="{ on: tab === k }" @click="tab = k">
+        <i class="cat-dot" :style="{ background: c.color }"></i>{{ c.label }} {{ cnt(k) }}</button>
       <button class="w-tab" :class="{ on: tab === 'all' }" @click="tab = 'all'">全部 {{ open_.length }}</button>
+      <button class="w-tab due-tab" :class="{ on: tab === 'due' }" @click="tab = 'due'">⏰ 到期 {{ dueCnt }}</button>
     </div>
 
     <div class="t-add">
-      <input v-model="nw.text" class="t-input" placeholder="要做什么？（Ctrl+Enter 添加）"
+      <input v-model="nw.text" class="t-input" placeholder="要做什么？可带日期词：明天 / 周五 / 3天后 / 12月1日（Ctrl+Enter 添加）"
              @keydown.ctrl.enter="add" @keydown.meta.enter="add" />
       <select v-model="nw.cat" class="t-sel">
-        <option v-for="(label, k) in CATS" :key="k" :value="k">{{ label }}</option>
+        <option v-for="(c, k) in CATS" :key="k" :value="k">{{ c.label }}</option>
       </select>
       <select v-model="nw.urgency" class="t-sel">
         <option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option>
       </select>
-      <input v-model="nw.due" type="date" class="t-sel" title="截止日期（可选）" />
+      <input v-model="nw.due" type="date" class="t-sel" title="截止日期（可选；也可在文本里写日期词）" />
       <button class="w-btn" @click="add">＋ 添加</button>
     </div>
 
     <div v-if="shown.length" class="t-list">
-      <div v-for="t in shown" :key="t.id" class="t-item" :class="{ editing: editing.id === t.id }">
-        <template v-if="editing.id !== t.id">
-          <button class="t-check" :class="{ done: t.done }" :title="t.done ? '标记未完成' : '标记完成'" @click="toggle(t)">
+      <div v-for="t in shown" :key="t.id" class="t-item"
+           :class="{ u1: t.urgency === 1, u2: t.urgency >= 2 }">
+        <div class="t-row">
+          <button class="t-check" :title="t.done ? '标记未完成' : '标记完成'" @click="toggle(t)">
             <span v-if="t.done">✓</span>
           </button>
-          <div class="t-body">
-            <div class="t-text">{{ t.text }}</div>
+          <div class="t-main" @click="toggleExpand(t)" :title="'点击展开/收起详情'">
+            <div v-if="inlineEdit.id !== t.id" class="t-text" title="点击直接编辑" @click.stop="startInline(t)">{{ t.text }}</div>
+            <input v-else v-focus v-model="inlineEdit.text" class="t-input inline" @click.stop
+                   @keydown.enter.prevent="saveInline" @keydown.esc="inlineEdit.id = ''" @blur="saveInline" />
             <div class="t-metas">
-              <span class="w-chip soft">{{ CATS[t.cat] || t.cat }}</span>
+              <span class="w-chip soft"><i class="cat-dot" :style="{ background: (CATS[t.cat] || {}).color }"></i>{{ (CATS[t.cat] || {}).label || t.cat }}</span>
               <span v-if="t.urgency > 0" class="w-chip" :class="t.urgency >= 2 ? 'hot' : 'warm'">
                 {{ t.urgency >= 2 ? "🔥 紧急" : "⚡ 急" }}</span>
               <span v-if="dueState(t)" class="w-chip" :class="dueState(t).cls">🕒 {{ dueState(t).text }}</span>
-              <button v-if="t.link" class="w-chip link" :title="t.link" @click="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
-            </div>
-            <div v-if="t.note" class="t-note">{{ t.note }}</div>
-          </div>
-          <div class="t-ops">
-            <button class="w-icon" title="编辑" @click="edit(t)">✎</button>
-            <button class="w-icon" title="删除" @click="remove(t)">🗑</button>
-          </div>
-        </template>
-        <template v-else>
-          <div class="t-edit">
-            <input v-model="editing.text" class="t-input" placeholder="待办内容" />
-            <textarea v-model="editing.note" class="t-input area" rows="2" placeholder="备注（可选）"></textarea>
-            <div class="t-edit-row">
-              <select v-model="editing.cat" class="t-sel">
-                <option v-for="(label, k) in CATS" :key="k" :value="k">{{ label }}</option>
-              </select>
-              <select v-model="editing.urgency" class="t-sel">
-                <option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option>
-              </select>
-              <input v-model="editing.due" type="date" class="t-sel" />
-              <button class="w-btn-ghost" @click="pickerFor = t.id">📎 {{ editing.link ? "改链接" : "结果链接" }}</button>
-              <span v-if="editing.link" class="w-chip link" :title="editing.link">📎 {{ editing.link.split('/').pop() }}
-                <b @click="editing.link = ''">✕</b></span>
-              <span style="flex:1"></span>
-              <button class="w-btn" @click="saveEdit">保存</button>
-              <button class="w-btn-ghost" @click="editing.id = ''">取消</button>
+              <button v-if="t.link" class="w-chip link" :title="t.link" @click.stop="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
             </div>
           </div>
-        </template>
+          <button class="w-icon" title="删除" @click="remove(t)">🗑</button>
+          <button class="t-caret" :title="expanded === t.id ? '收起' : '展开详情'" @click="toggleExpand(t)">
+            {{ expanded === t.id ? "▾" : "▸" }}</button>
+        </div>
+        <div v-if="expanded === t.id" class="t-detail">
+          <div class="t-d-row">
+            <select :value="t.cat" class="t-sel" title="分类" @change="patchTask(t, { cat: $event.target.value })">
+              <option v-for="(c, k) in CATS" :key="k" :value="k">{{ c.label }}</option>
+            </select>
+            <select :value="String(t.urgency || 0)" class="t-sel" title="紧急度" @change="patchTask(t, { urgency: $event.target.value })">
+              <option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option>
+            </select>
+            <input type="date" :value="t.due" class="t-sel" title="截止日期（清空=取消）" @change="patchTask(t, { due: $event.target.value })" />
+            <button v-if="!t.link" class="w-btn-ghost" @click="pickerFor = t.id">📎 结果链接</button>
+            <template v-else>
+              <button class="w-chip link" :title="t.link" @click="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
+              <button class="w-btn-ghost" @click="pickerFor = t.id">改</button>
+              <button class="w-btn-ghost" title="清除链接" @click="patchTask(t, { link: '' })">✕ 链接</button>
+            </template>
+          </div>
+          <textarea :value="t.note" class="t-input area" rows="2" placeholder="备注（改动后点击别处自动保存）"
+                    @change="patchTask(t, { note: $event.target.value })"></textarea>
+          <div class="t-d-foot">
+            <span class="muted small">创建于 {{ t.created }}</span>
+            <span class="muted small">文本点击可改；改动即时保存</span>
+          </div>
+        </div>
       </div>
     </div>
     <div v-else class="t-empty">这里很干净 🍵<br /><span class="muted small">在上方写一条想做的事吧</span></div>
 
     <div v-if="showDone && doneList.length" class="t-done">
-      <div v-for="t in doneList" :key="t.id" class="t-item done">
-        <button class="t-check done" title="恢复为未完成" @click="toggle(t)">✓</button>
-        <div class="t-body">
-          <div class="t-text">{{ t.text }}</div>
-          <div class="t-metas">
-            <span class="w-chip soft">{{ CATS[t.cat] || t.cat }}</span>
-            <span v-if="t.done_at" class="muted small">{{ t.done_at }} 完成</span>
-            <button v-if="t.link" class="w-chip link" :title="t.link" @click="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
+      <div v-for="t in doneList" :key="t.id" class="t-item done" :class="{ u1: t.urgency === 1, u2: t.urgency >= 2 }">
+        <div class="t-row">
+          <button class="t-check done" title="恢复为未完成" @click="toggle(t)">✓</button>
+          <div class="t-main">
+            <div class="t-text">{{ t.text }}</div>
+            <div class="t-metas">
+              <span class="w-chip soft"><i class="cat-dot" :style="{ background: (CATS[t.cat] || {}).color }"></i>{{ (CATS[t.cat] || {}).label || t.cat }}</span>
+              <span v-if="t.done_at" class="muted small">{{ t.done_at }} 完成</span>
+              <button v-if="t.link" class="w-chip link" :title="t.link" @click="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
+            </div>
           </div>
+          <div class="t-ops"><button class="w-icon" title="删除" @click="remove(t)">🗑</button></div>
         </div>
-        <div class="t-ops"><button class="w-icon" title="删除" @click="remove(t)">🗑</button></div>
       </div>
     </div>
 
@@ -247,7 +316,8 @@ const sysTodos = computed(() => state.data?.todos || [])
     </div>
     </template>
 
-    <LinkPicker :show="!!pickerFor" @close="pickerFor = ''" @pick="v => { setLink(v); pickerFor = '' }" />
+    <LinkPicker :show="!!pickerFor" @close="pickerFor = ''"
+                @pick="v => { const t = tasks.find(x => x.id === pickerFor); if (t) setLink(t, v); pickerFor = '' }" />
   </div>
 </template>
 
@@ -327,14 +397,33 @@ const sysTodos = computed(() => state.data?.todos || [])
 
 .t-list { display: flex; flex-direction: column; gap: 8px; }
 .t-item {
-  display: flex; gap: 12px; align-items: flex-start;
+  position: relative;
   background: var(--w-card); border: 1px solid var(--w-border); border-radius: 14px;
-  padding: 12px 14px; box-shadow: var(--w-shadow); transition: border-color .15s;
+  padding: 10px 14px 10px 18px; box-shadow: var(--w-shadow); transition: border-color .15s, opacity .3s;
+  display: flex; flex-direction: column; gap: 8px;
 }
+.t-item::before {   /* 优先级色条（Todoist 式）：急=橙 / 紧急=红橙 */
+  content: ""; position: absolute; left: 6px; top: 10px; bottom: 10px; width: 4px;
+  border-radius: 2px; background: transparent;
+}
+.t-item.u1::before { background: var(--w-accent); }
+.t-item.u2::before { background: var(--w-hot); }
 .t-item:hover { border-color: var(--w-border-2); }
-.t-item.editing { border-color: var(--w-accent); }
 .t-item.done { opacity: .62; }
 .t-item.done .t-text { text-decoration: line-through; text-decoration-color: var(--w-text-3); }
+
+.t-row { display: flex; gap: 12px; align-items: flex-start; }
+.t-main { flex: 1; min-width: 0; cursor: pointer; }
+.t-caret { flex-shrink: 0; background: transparent; border: none; color: var(--w-text-3);
+  font-size: 13px; padding: 4px 4px; cursor: pointer; border-radius: 6px; }
+.t-caret:hover { color: var(--w-accent-2); background: var(--w-card-2); }
+.t-detail { border-top: 1px dashed var(--w-border-2); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.t-d-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.t-d-foot { display: flex; justify-content: space-between; }
+.t-input.inline { padding: 4px 10px; font-size: 15px; max-width: 100%; }
+.cat-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: baseline; }
+.w-tab .cat-dot { margin-right: 3px; }
+.due-tab:not(.on) { color: var(--w-hot); }
 
 .t-check {
   width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0; margin-top: 2px;
@@ -347,6 +436,7 @@ const sysTodos = computed(() => state.data?.todos || [])
 
 .t-body { flex: 1; min-width: 0; }
 .t-text { font-size: 15px; line-height: 1.55; color: var(--w-text); white-space: pre-wrap; word-break: break-word; }
+.t-text:hover { color: var(--w-accent-2); }
 .t-metas { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; align-items: center; }
 .t-note { font-size: 13px; color: var(--w-text-2); margin-top: 6px;
   background: var(--w-card-2); border-radius: 8px; padding: 6px 10px; white-space: pre-wrap; }

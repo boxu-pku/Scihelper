@@ -53,7 +53,7 @@ async function openTask(id) {
       <select v-model="nw.urgency"><option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option></select>
     </div>
     <div class="f-list">
-      <div v-for="t in shown" :key="t.id" class="f-item">
+      <div v-for="t in shown" :key="t.id" class="f-item" :class="{ u1: t.urgency === 1, u2: t.urgency >= 2 }">
         <button class="f-check" @click="toggle(t)" title="完成"></button>
         <div class="f-body">
           <div class="f-text">{{ t.text }}</div>
@@ -97,8 +97,12 @@ async function openTask(id) {
 .f-add input:focus { border-color: var(--w-accent); outline: none; }
 .f-add select { background: var(--w-card); color: var(--w-text); border: 1px solid var(--w-border); border-radius: 9px; font-size: 12.5px; }
 .f-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
-.f-item { display: flex; gap: 9px; align-items: flex-start; background: var(--w-card);
-  border: 1px solid var(--w-border); border-radius: 11px; padding: 9px 11px; }
+.f-item { position: relative; display: flex; gap: 9px; align-items: flex-start; background: var(--w-card);
+  border: 1px solid var(--w-border); border-radius: 11px; padding: 9px 11px 9px 15px; }
+.f-item::before { content: ""; position: absolute; left: 5px; top: 9px; bottom: 9px; width: 3px;
+  border-radius: 2px; }
+.f-item.u1::before { background: var(--w-accent); }
+.f-item.u2::before { background: var(--w-hot); }
 .f-check { width: 17px; height: 17px; border-radius: 50%; margin-top: 2px; flex-shrink: 0;
   border: 2px solid var(--w-border-2); background: transparent; cursor: pointer; }
 .f-check:hover { border-color: var(--w-accent); }
