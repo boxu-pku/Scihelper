@@ -763,6 +763,13 @@ def set_ui(patch):
                     ui["cardView"] = v
                 else:
                     ui.pop("cardView", None)
+        if "jlCollapsed" in patch:   # 探索笔记列表折叠（2026-10-27）："1"=折叠
+            v = str(patch["jlCollapsed"] or "")
+            if not v or v == "1":
+                if v:
+                    ui["jlCollapsed"] = "1"
+                else:
+                    ui.pop("jlCollapsed", None)
         _save_locked(doc)
         return get_ui()
 

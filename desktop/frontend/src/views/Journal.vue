@@ -5,7 +5,7 @@
 // Ctrl+S 立即保存 + 粘贴截图落盘附件 + 粘贴本地图片路径转引用 + 字数统计 + 全屏
 import { computed, ref, nextTick, onUnmounted, onMounted } from "vue"
 import { apiGet, apiPost } from "../api"
-import { state } from "../store"
+import { state, setUi } from "../store"
 
 const topics = ref([])
 const current = ref(null)      // { name, text, mtime }
@@ -15,6 +15,44 @@ const searchQ = ref("")
 const searchRes = ref(null)
 const newTopic = ref("")
 const estatus = ref("")
+
+// 列表折叠（持久化到后端 ui.jlCollapsed——桌面 localStorage 不可靠）
+const listCollapsed = ref(state.ui?.jlCollapsed === "1")
+function toggleList() {
+  listCollapsed.value = !listCollapsed.value
+  setUi({ jlCollapsed: listCollapsed.value ? "1" : "" })
+}
+
+// 目录导航（TOC）：查看态从 markdown 标题行生成，点击滚动定位、滚动跟随高亮
+const toc = computed(() => {
+  if (editing.value || !current.value) return []
+  const out = []
+  String(current.value.text || "").split("\n").forEach(line => {
+    const m = line.match(/^(#{1,6})\s+(.+)/)
+    if (m) out.push({ level: m[1].length, text: m[2].trim().slice(0, 46) })
+  })
+  return out
+})
+const activeToc = ref(-1)
+function tagHeadings() {
+  const doc = document.querySelector(".jl-doc")
+  if (!doc) return []
+  const hs = [...doc.querySelectorAll("h1,h2,h3,h4,h5,h6")]
+  hs.forEach((h, i) => { if (!h.id) h.id = "jl-toc-" + i })
+  return hs
+}
+async function jumpTo(i) {
+  tagHeadings()
+  activeToc.value = i
+  document.getElementById("jl-toc-" + i)?.scrollIntoView({ behavior: "smooth", block: "start" })
+}
+function onScroll() {
+  if (editing.value || !toc.value.length) return
+  const hs = tagHeadings()
+  let cur = -1
+  hs.forEach((h, i) => { if (h.getBoundingClientRect().top < 130) cur = i })
+  if (cur !== activeToc.value) activeToc.value = cur
+}
 
 let vd = null                  // Vditor 实例
 let saveTimer = null
@@ -80,6 +118,7 @@ async function loadList() {
   topics.value = await apiGet("/api/journal")
 }
 onMounted(async () => {
+  document.querySelector(".content")?.addEventListener("scroll", onScroll, { passive: true })
   await loadList()
   try {
     await new Promise((ok, no) => {
@@ -89,6 +128,12 @@ onMounted(async () => {
       document.head.appendChild(s)
     })
   } catch { /* 渲染降级纯文本 */ }
+  await nextTick()
+  tagHeadings()
+})
+onUnmounted(() => {
+  document.querySelector(".content")?.removeEventListener("scroll", onScroll)
+  flushSave(); destroyVd(); state.hideNav = false
 })
 
 async function open(t) {
@@ -130,6 +175,7 @@ async function startEdit() {
               "quote", "code", "link", "table", "|", "undo", "redo", "fullscreen"],
     preview: { math: { engine: "KaTeX", inlineMath: [["$", "$"], ["\\(", "\\)"]] } },
     counter: { enable: true },
+    outline: { enable: true, position: "right" },   // 编辑态大纲（Typora 式）
     input: () => {
       dirty = true
       estatus.value = "未保存更改…"
@@ -253,10 +299,14 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
 
 <template>
   <div class="jl" :class="{ wide: editing }">
-    <aside v-show="!editing" class="jl-list card">
+    <!-- 折叠态：竖条展开钮 -->
+    <button v-if="listCollapsed" v-show="!editing" class="jl-rail card" title="展开笔记列表" @click="toggleList">⟨ 探索笔记</button>
+    <aside v-else v-show="!editing" class="jl-list card">
       <div class="jl-head">
         <h2>探索笔记</h2>
         <span class="chip">{{ topics.length }}</span>
+        <span style="flex:1"></span>
+        <button class="jl-fold" title="向左收起列表" @click="toggleList">⟨</button>
       </div>
       <div class="jl-new">
         <input v-model="newTopic" placeholder="新主题…" @keydown.enter="createTopic" />
@@ -294,12 +344,40 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
       </template>
       <div v-else class="empty-box">左侧选择或新建主题</div>
     </section>
+
+    <!-- 目录导航：查看态右侧窗格（编辑态用 Vditor 自带大纲） -->
+    <aside v-if="!editing && toc.length" class="jl-toc card">
+      <div class="jt-head">目录</div>
+      <a v-for="(t, i) in toc" :key="i" class="jt-item" :class="{ on: activeToc === i }"
+         :style="{ paddingLeft: 8 + (t.level - 1) * 12 + 'px' }"
+         :title="t.text" @click="jumpTo(i)">
+        <span class="jt-lv">{{ t.level }}</span>{{ t.text }}
+      </a>
+    </aside>
   </div>
 </template>
 
 <style scoped>
 .jl { display: flex; gap: 14px; align-items: flex-start; }
 .jl-list { width: 260px; flex-shrink: 0; padding: 12px; }
+.jl-fold { background: transparent; border: none; color: var(--text-3); font-size: 14px;
+  padding: 2px 8px; border-radius: 6px; cursor: pointer; }
+.jl-fold:hover { background: var(--bg-hover); color: var(--primary); }
+.jl-rail { writing-mode: vertical-rl; padding: 14px 6px; border-radius: var(--radius);
+  font-size: 13px; color: var(--text-2); letter-spacing: 2px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--bg-card); }
+.jl-rail:hover { color: var(--primary); border-color: var(--primary); }
+.jl-toc { width: 208px; flex-shrink: 0; padding: 10px; position: sticky; top: 0;
+  max-height: calc(100vh - 130px); overflow-y: auto; }
+.jt-head { font-size: 12px; font-weight: 600; color: var(--text-3); letter-spacing: .08em;
+  padding: 2px 8px 8px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.jt-item { display: block; font-size: 12.5px; color: var(--text-2); cursor: pointer;
+  padding: 5px 8px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; line-height: 1.4; }
+.jt-item:hover { background: var(--bg-hover); color: var(--text); }
+.jt-item.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.jt-lv { display: inline-block; width: 14px; margin-right: 4px; font-size: 10px;
+  color: var(--text-3); font-family: var(--font-mono); }
 .jl-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .jl-head h2 { font-size: 15px; }
 .jl-new, .jl-search { display: flex; gap: 6px; margin-bottom: 8px; }

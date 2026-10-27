@@ -188,7 +188,8 @@ onMounted(() => {
         </template>
         <div v-else class="empty-box">正在加载文献库数据…</div>
       </main>
-      <DetailPanel v-show="!state.hideNav" />
+      <!-- 探索笔记右侧无文献详情可言（2026-10-27 用户反馈白占地方），仅论文相关页显示 -->
+      <DetailPanel v-show="!state.hideNav && !['journal', 'todos', 'notes', 'feedback', 'help'].includes(view)" />
     </div>
   </div>
 </template>

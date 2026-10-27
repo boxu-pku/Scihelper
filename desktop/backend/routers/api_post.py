@@ -342,8 +342,8 @@ async def api_ui_post(request: Request):
     附审计日志 data/desktop/ui.log——曾发生"改色未落盘"疑案，留证据链。"""
     try:
         body = await _body(request)
-        if not any(k in body for k in ("theme", "palette", "cardView")):
-            raise ValueError("缺少 theme/palette/cardView 参数")
+        if not any(k in body for k in ("theme", "palette", "cardView", "jlCollapsed")):
+            raise ValueError("缺少 theme/palette/cardView/jlCollapsed 参数")
         ui = data.set_ui(body)
         try:
             import time as _time

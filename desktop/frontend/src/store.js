@@ -26,7 +26,8 @@ export const state = reactive({
   theme: localStorage.getItem("lit-theme") || "",
   palette: localStorage.getItem("lit-palette") || "blue",   // 2026-10-27：全局色调（PALETTES）
   cardView: localStorage.getItem("lit-card-view") || "cards",   // cards | compact | table
-  tasks: null,         // /api/tasks 手动待办（2026-10-27 待办页重制）
+  ui: {},             // 后端 userdata.ui 整包（syncUi 拉取；jlCollapsed 等）
+  tasks: null,        // /api/tasks 手动待办（2026-10-27 待办页重制）
   dueAlert: 0,         // 未完成到期（今天+逾期）数：顶栏徽标 + 提醒横幅
   hideNav: false,      // 沉浸编辑信号（2026-10-27）：编辑器全宽时收起两侧栏
 })
@@ -54,6 +55,7 @@ export function setCardView(v) {
   localStorage.setItem("lit-card-view", v)
   saveUi({ cardView: v })
 }
+export function setUi(patch) { saveUi(patch) }   // 通用 UI 状态持久化（如 jlCollapsed）
 // 外观保存（2026-10-27 加固）：不再静默吞错——失败重试一次，仍失败弹窗告知，
 // 并留 pending 供 pagehide 时 sendBeacon 兜底（普通 fetch 可能被关窗掐断）。
 let uiPending = null
@@ -84,6 +86,7 @@ export async function syncUi() {
   /* 启动同步：后端 userdata.ui 为真源（WebView2 localStorage 跨启动丢失）。 */
   try {
     const ui = await apiGet("/api/ui")
+    state.ui = ui
     if (ui.theme !== undefined) {
       const t = ui.theme || ""
       if ((localStorage.getItem("lit-theme") || "") !== t) {
