@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request, Response
 
 from backend.domain import journal, scanner
 from backend.litjson import lit_json, qp
-from backend.platform_win import open_with_wps
+from backend.platform_win import open_folder, open_with_wps
 from backend.safepath import safe_any_path, safe_realpath
 
 router = APIRouter()
@@ -21,7 +21,12 @@ router = APIRouter()
 def open_file(request: Request):
     rel = qp(request.query_params, "path")
     full = safe_realpath(rel)
-    if not full or not os.path.isfile(full):
+    if not full:
+        return lit_json({"ok": False, "error": "文件不存在或越界"}, 404)
+    if os.path.isdir(full):   # 2026-10-27：待办结果链接支持文件夹（资源管理器打开）
+        ok, err = open_folder(full)
+        return lit_json({"ok": ok, "error": err}, 200 if ok else 500)
+    if not os.path.isfile(full):
         return lit_json({"ok": False, "error": "文件不存在或越界"}, 404)
     ok, err = open_with_wps(full)
     return lit_json({"ok": ok, "error": err}, 200 if ok else 500)

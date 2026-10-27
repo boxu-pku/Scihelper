@@ -48,7 +48,7 @@ def _safe_stem(filename):
 def _new_doc():
     return {"papers": {}, "quick_notes": [], "wishlist": [], "pool": [], "read_log": [],
             "followed_authors": [], "citation_links": {}, "citation_ignored": [],
-            "knowledge_dirs": []}
+            "knowledge_dirs": [], "tasks": []}
 
 
 def _pool_id(e):
@@ -79,6 +79,7 @@ def load():
                     _cache.setdefault("citation_links", {})
                     _cache.setdefault("citation_ignored", [])
                     _cache.setdefault("knowledge_dirs", [])
+                    _cache.setdefault("tasks", [])   # 2026-10-27：手动待办（日常事务/科研任务）
                     # 2026-08-23 分栏：旧速记条目补 kind（默认"note"=普通速记）
                     for q in _cache["quick_notes"]:
                         if q.get("kind") not in QUICK_KINDS:
@@ -626,6 +627,89 @@ def remove_wishlist(ts):
         doc = load()
         doc["wishlist"] = [w for w in doc["wishlist"] if w["ts"] != ts]
         _save_locked(doc)
+
+
+# ------------------------------------------- 2026-10-27：手动待办（待办页重制）
+# 结构：{id, text, note, done, done_at, cat(daily|research), urgency(0普通/1急/2紧急),
+#        due(YYYY-MM-DD|空), link(库内相对路径|空), created, updated}
+
+TASK_CATS = ("daily", "research")
+_DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _task_id():
+    import random
+    return "t" + datetime.now().strftime("%Y%m%d%H%M%S") + f"{random.randint(10, 99)}"
+
+
+def task_add(text, cat="daily", urgency=0, due="", note=""):
+    with _lock:
+        doc = load()
+        t = {
+            "id": _task_id(), "text": str(text).strip()[:500],
+            "note": str(note or "").strip()[:1000],
+            "done": False, "done_at": "",
+            "cat": cat if cat in TASK_CATS else "daily",
+            "urgency": max(0, min(2, int(urgency or 0))),
+            "due": due if _DATE_RX.match(str(due or "")) else "",
+            "link": "", "created": _now(), "updated": _now(),
+        }
+        doc.setdefault("tasks", []).insert(0, t)
+        _save_locked(doc)
+        return t
+
+
+def task_update(tid, patch):
+    """白名单字段更新：text/note/cat/urgency/due/link。"""
+    with _lock:
+        doc = load()
+        for t in doc.get("tasks", []):
+            if t.get("id") != tid:
+                continue
+            if "text" in patch:
+                v = str(patch["text"] or "").strip()[:500]
+                if v:
+                    t["text"] = v
+            if "note" in patch:
+                t["note"] = str(patch["note"] or "").strip()[:1000]
+            if "cat" in patch and patch["cat"] in TASK_CATS:
+                t["cat"] = patch["cat"]
+            if "urgency" in patch:
+                t["urgency"] = max(0, min(2, int(patch["urgency"] or 0)))
+            if "due" in patch:
+                t["due"] = patch["due"] if _DATE_RX.match(str(patch["due"] or "")) else ""
+            if "link" in patch:
+                # 结果链接：库内相对路径（防 .. 越界，后端 browse/open 均再校验）
+                v = str(patch["link"] or "").strip().replace("\\", "/")
+                t["link"] = v if v and ".." not in v else ""
+            t["updated"] = _now()
+            _save_locked(doc)
+            return t
+    raise ValueError("待办不存在: " + str(tid))
+
+
+def task_toggle(tid):
+    with _lock:
+        doc = load()
+        for t in doc.get("tasks", []):
+            if t.get("id") == tid:
+                t["done"] = not t.get("done", False)
+                t["done_at"] = _now() if t["done"] else ""
+                t["updated"] = _now()
+                _save_locked(doc)
+                return t
+    raise ValueError("待办不存在: " + str(tid))
+
+
+def task_remove(tid):
+    with _lock:
+        doc = load()
+        before = len(doc.get("tasks", []))
+        doc["tasks"] = [t for t in doc.get("tasks", []) if t.get("id") != tid]
+        if len(doc["tasks"]) != before:
+            _save_locked(doc)
+            return True
+    return False
 
 
 if __name__ == "__main__":

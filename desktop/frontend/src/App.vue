@@ -9,6 +9,9 @@ import Search from "./views/Search.vue"
 import Pool from "./views/Pool.vue"
 import Workbench from "./views/Workbench.vue"
 import Todos from "./views/Todos.vue"
+import Notes from "./views/Notes.vue"
+import Feedback from "./views/Feedback.vue"
+import TodoFloat from "./views/TodoFloat.vue"
 import Export from "./views/Export.vue"
 import Journal from "./views/Journal.vue"
 import Docs from "./views/Docs.vue"
@@ -21,11 +24,11 @@ import Trash from "./views/Trash.vue"
 import MenuBar from "./components/MenuBar.vue"
 import Placeholder from "./components/Placeholder.vue"
 import { apiPost } from "./api"
-import { state, initRouter, refreshData, applyTheme, toggleTheme, nav } from "./store"
+import { state, initRouter, refreshData, refreshTasks, applyTheme, toggleTheme, nav } from "./store"
 
 const searchQ = ref("")
 const view = computed(() => state.route.view)
-const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash"]
+const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "notes", "feedback", "todofloat", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash"]
 const active = computed(() => known.includes(view.value) ? view.value : "")
 const QUICK = [
   { key: "dashboard", label: "总览", hash: "#/dashboard" },
@@ -80,10 +83,21 @@ function doSearch() {
   if (q) nav(`/search?q=${encodeURIComponent(q)}`)
 }
 
+// 到期提醒横幅：未完成到期（今天+逾期）时显示；当天关闭后不再弹
+const todayStr = new Date().toISOString().slice(0, 10)
+const dueDismissed = ref(localStorage.getItem("lit-due-dismiss") === todayStr)
+const showDueBanner = computed(() => state.dueAlert > 0 && !dueDismissed.value)
+function dismissDue() {
+  dueDismissed.value = true
+  localStorage.setItem("lit-due-dismiss", todayStr)
+}
+
 onMounted(() => {
   applyTheme()
   initRouter(() => {})
   refreshData()
+  refreshTasks()   // 手动待办 + 到期统计（徽标/横幅）
+  setInterval(refreshTasks, 5 * 60 * 1000)
   addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault()
@@ -101,12 +115,19 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="app-shell" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
+  <!-- 悬浮待办小窗（launcher --float）：独立精简壳，无顶栏/侧栏 -->
+  <TodoFloat v-if="view === 'todofloat'" />
+
+  <div v-else class="app-shell" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
     <div v-if="dragDepth" class="drop-overlay">
       <div class="drop-hint">📥 松手入库（PDF → _待分类，自动 DOI→Crossref→题录→池核销）</div>
     </div>
     <div v-if="intakeMsg || intakeBusy" class="intake-toast">{{ intakeBusy ? "入库中…" : intakeMsg }}</div>
     <div v-if="menuMsg" class="intake-toast" @click="menuMsg = ''">{{ menuMsg }}</div>
+    <div v-if="showDueBanner" class="due-banner" @click="nav('/todos')">
+      <span>⏰ {{ state.dueAlert }} 项待办已到期，去看看</span>
+      <button class="due-x" title="今天不再提醒" @click.stop="dismissDue">✕</button>
+    </div>
     <header class="topbar">
       <div class="tb-row">
         <MenuBar @action="m => menuMsg = m" />
@@ -118,7 +139,8 @@ onMounted(() => {
         <nav class="menubar">
           <a v-for="m in QUICK" :key="m.key" :href="m.hash"
              :class="{ on: active === m.key }">{{ m.label }}<template v-if="m.key === 'pool' && state.data?.pool_pending">
-<span class="menu-badge">{{ state.data.pool_pending }}</span></template></a>
+<span class="menu-badge">{{ state.data.pool_pending }}</span></template><template v-if="m.key === 'todos' && state.dueAlert">
+<span class="menu-badge">{{ state.dueAlert }}</span></template></a>
         </nav>
         <span class="tb-flex"></span>
       </div>
@@ -143,6 +165,8 @@ onMounted(() => {
           <Pool v-else-if="view === 'pool'" />
           <Workbench v-else-if="view === 'workbench'" />
           <Todos v-else-if="view === 'todos'" />
+          <Notes v-else-if="view === 'notes'" />
+          <Feedback v-else-if="view === 'feedback'" />
           <Export v-else-if="view === 'export'" />
           <Journal v-else-if="view === 'journal'" />
           <Docs v-else-if="view === 'docs'" />
@@ -207,6 +231,15 @@ onMounted(() => {
 .intake-toast { position: fixed; right: 20px; bottom: 20px; z-index: 95; background: var(--bg-card);
   border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-2);
   padding: 10px 16px; font-size: 13px; max-width: 420px; }
+.due-banner { position: fixed; top: 14px; right: 20px; z-index: 96; cursor: pointer;
+  display: flex; align-items: center; gap: 12px;
+  background: linear-gradient(135deg, #f9e9d8, #fdf3e3); color: #b46a2e;
+  border: 1px solid #e8c9a4; border-radius: 12px; box-shadow: var(--shadow-2);
+  padding: 10px 14px; font-size: 13.5px; font-weight: 600; }
+[data-theme="dark"] .due-banner { background: linear-gradient(135deg, #45311c, #3a2a18); color: #ebad74; border-color: #5a4a30; }
+.due-banner:hover { filter: brightness(.98); }
+.due-x { background: transparent; border: none; color: inherit; opacity: .6; cursor: pointer; font-size: 13px; }
+.due-x:hover { opacity: 1; }
 .layout { flex: 1; display: flex; min-height: 0; }
 .content { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px; }
 </style>

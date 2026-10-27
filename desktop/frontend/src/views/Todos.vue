@@ -1,136 +1,296 @@
 <script setup>
-import { computed, ref } from "vue"
+// Todos.vue — 手动待办（2026-10-27 重制：暖色界面，与问题反馈拆分）
+// 功能：手写待办/完成态/备注/紧急度/截止日/到期提醒(徽标+横幅在 App)/结果链接/两类分类
+import { computed, reactive, ref } from "vue"
 import { apiPost } from "../api"
-import { state, refreshData } from "../store"
+import { state } from "../store"
+import LinkPicker from "../components/LinkPicker.vue"
 
-const newText = ref("")
-const newKind = ref("note")
-const KINDS = [["note", "速记"], ["search", "检索需求"], ["issue", "问题反馈"], ["question", "提问"]]
+const CATS = { daily: "🌤 日常事务", research: "🔬 科研任务" }
+const URGENCY = [["0", "普通"], ["1", "急"], ["2", "紧急"]]
+const todayStr = new Date().toISOString().slice(0, 10)
 
-const notes = computed(() => state.data?.quick_notes || [])
-const searchNotes = computed(() => notes.value.filter(q => q.kind === "search" && !q.archived))
-const issues = computed(() => notes.value.filter(q => q.kind === "issue"))
-const questions = computed(() => notes.value.filter(q => q.kind === "question"))
-const plainNotes = computed(() => notes.value.filter(q => !["search", "issue", "question"].includes(q.kind)))
-const wishlist = computed(() => state.data?.wishlist || [])
-const wishText = ref("")
+// ---- 列表 ----
+const tab = ref("all")
+const showDone = ref(false)
+const tasks = computed(() => state.tasks || [])
+const open_ = computed(() => tasks.value.filter(t => !t.done))
+const doneList = computed(() => tasks.value.filter(t => t.done))
+const shown = computed(() => {
+  let l = tab.value === "all" ? open_.value : open_.value.filter(t => t.cat === tab.value)
+  // 排序：紧急度降序 → 截止升序（空最后）→ 创建倒序
+  return [...l].sort((a, b) => (b.urgency || 0) - (a.urgency || 0)
+    || (a.due || "9999").localeCompare(b.due || "9999"))
+})
+const cnt = c => open_.value.filter(t => t.cat === c).length
 
+function dueState(t) {
+  if (!t.due) return null
+  if (t.due < todayStr) return { cls: "over", text: "逾期 " + t.due.slice(5) }
+  if (t.due === todayStr) return { cls: "today", text: "今天到期" }
+  const d = new Date(t.due + "T00:00:00"), n = Math.ceil((d - new Date(todayStr + "T00:00:00")) / 86400000)
+  return { cls: "future", text: n <= 3 ? d.getMonth() + 1 + "月" + d.getDate() + "日（" + n + " 天后）" : d.getMonth() + 1 + "月" + d.getDate() + "日" }
+}
+
+// ---- 添加 ----
+const nw = reactive({ text: "", cat: "daily", urgency: "0", due: "" })
 async function add() {
-  const t = newText.value.trim()
-  if (!t) return
-  await apiPost("/api/quicknote", { text: t, kind: newKind.value })
-  newText.value = ""
-  await refreshData()
+  if (!nw.text.trim()) return
+  await post({ action: "add", text: nw.text, cat: nw.cat, urgency: nw.urgency, due: nw.due })
+  Object.assign(nw, { text: "", due: "" })
 }
-async function remove(ts) { await apiPost("/api/quicknote", { remove: ts }); await refreshData() }
-async function resolve(q) {
-  const resolution = prompt("解决方案说明（归档前必须有回复）", q.resolution || "") || ""
-  if (!resolution.trim()) return
-  await apiPost("/api/quicknote", { resolve: q.ts, resolution })
-  await refreshData()
+async function post(body) {
+  const d = await apiPost("/api/tasks", body)
+  state.tasks = d.tasks
+  state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
 }
-async function answer(q) {
-  const text = prompt("基于文献库的回答", q.answer || "") || ""
-  if (!text.trim()) return
-  await apiPost("/api/quicknote", { answer: q.ts, text })
-  await refreshData()
+
+// ---- 条目操作 ----
+async function toggle(t) { await post({ action: "toggle", id: t.id }) }
+async function remove(t) {
+  if (!confirm(`删除待办「${t.text.slice(0, 30)}」？`)) return
+  await post({ action: "remove", id: t.id })
 }
-async function followUp(q) {
-  const text = prompt("追问内容") || ""
-  if (!text.trim()) return
-  await apiPost("/api/quicknote", { followup: q.ts, text })
-  await refreshData()
+const editing = reactive({ id: "", text: "", note: "", cat: "daily", urgency: "0", due: "", link: "" })
+function edit(t) {
+  Object.assign(editing, { id: t.id, text: t.text, note: t.note || "", cat: t.cat,
+    urgency: String(t.urgency || 0), due: t.due || "", link: t.link || "" })
 }
-async function addWish() {
-  const t = wishText.value.trim()
-  if (!t) return
-  await apiPost("/api/wishlist", { text: t })
-  wishText.value = ""
-  await refreshData()
+async function saveEdit() {
+  await post({ action: "update", id: editing.id, patch: {
+    text: editing.text, note: editing.note, cat: editing.cat,
+    urgency: editing.urgency, due: editing.due, link: editing.link } })
+  editing.id = ""
 }
-async function removeWish(ts) { await apiPost("/api/wishlist", { remove: ts }); await refreshData() }
+async function setLink(v) { editing.link = v || "" }
+
+// ---- 结果链接 ----
+const pickerFor = ref("")   // "new"（预留）或任务 id
+function openLink(path) { window.open("/open?path=" + encodeURIComponent(path), "_blank") }
+const sysTodos = computed(() => state.data?.todos || [])
 </script>
 
 <template>
-  <div>
-    <h1 class="page-title">待办 · 速记 · 问题</h1>
+  <div class="todo-wrap">
+    <div class="t-head">
+      <h1 class="page-title">我的待办</h1>
+      <span class="w-chip soft">未完成 {{ open_.length }}</span>
+      <span v-if="state.dueAlert" class="w-chip hot" title="今天到期与逾期的未完成待办">⏰ {{ state.dueAlert }} 项到期</span>
+      <span style="flex:1"></span>
+      <button class="w-tab" :class="{ on: showDone }" @click="showDone = !showDone">
+        已完成 {{ doneList.length }} {{ showDone ? "▾" : "▸" }}
+      </button>
+    </div>
 
-    <div class="add-row card">
-      <select v-model="newKind">
-        <option v-for="[v, l] in KINDS" :key="v" :value="v">{{ l }}</option>
-      </select>
-      <input v-model="newText" style="flex:1" placeholder="记一条（Ctrl+Enter 提交）…"
+    <div class="t-tabs">
+      <button v-for="(label, k) in CATS" :key="k" class="w-tab" :class="{ on: tab === k }" @click="tab = k">
+        {{ label }} {{ cnt(k) }}</button>
+      <button class="w-tab" :class="{ on: tab === 'all' }" @click="tab = 'all'">全部 {{ open_.length }}</button>
+    </div>
+
+    <div class="t-add">
+      <input v-model="nw.text" class="t-input" placeholder="要做什么？（Ctrl+Enter 添加）"
              @keydown.ctrl.enter="add" @keydown.meta.enter="add" />
-      <button class="primary small" @click="add">记一条</button>
+      <select v-model="nw.cat" class="t-sel">
+        <option v-for="(label, k) in CATS" :key="k" :value="k">{{ label }}</option>
+      </select>
+      <select v-model="nw.urgency" class="t-sel">
+        <option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option>
+      </select>
+      <input v-model="nw.due" type="date" class="t-sel" title="截止日期（可选）" />
+      <button class="w-btn" @click="add">＋ 添加</button>
     </div>
 
-    <div class="cols">
-      <div class="col">
-        <div class="sec-title">检索需求（驱动每日文献检索）{{ searchNotes.length }}</div>
-        <div v-for="q in searchNotes" :key="q.ts" class="card item">
-          <div class="item-text">{{ q.text }}</div>
-          <div class="muted small">{{ q.ts }}</div>
-          <button class="ghost small" @click="remove(q.ts)">删除</button>
-        </div>
-        <div v-if="!searchNotes.length" class="muted small pad">（空）</div>
-
-        <div class="sec-title">想读清单 {{ wishlist.length }}</div>
-        <div class="card item add-wish">
-          <input v-model="wishText" placeholder="想读的文献/主题…" @keydown.enter="addWish" />
-          <button class="small" @click="addWish">加入</button>
-        </div>
-        <div v-for="w in wishlist" :key="w.ts" class="card item">
-          <div class="item-text">{{ w.text }}</div>
-          <button class="ghost small" @click="removeWish(w.ts)">删除</button>
-        </div>
-      </div>
-
-      <div class="col">
-        <div class="sec-title">问题反馈 {{ issues.filter(q => q.status !== 'resolved').length }}</div>
-        <div v-for="q in issues" :key="q.ts" class="card item" :class="{ resolved: q.status === 'resolved' }">
-          <div class="item-text">{{ q.text }}</div>
-          <div v-if="q.resolution" class="resolution">✔ {{ q.resolution }}</div>
-          <div class="muted small">{{ q.ts }}{{ q.status === "resolved" ? " · 已解决" : "" }}</div>
-          <button v-if="q.status !== 'resolved'" class="small" @click="resolve(q)">标记解决</button>
-          <button class="ghost small" @click="remove(q.ts)">删除</button>
-        </div>
-
-        <div class="sec-title">提问（AI 基于文献库作答）{{ questions.length }}</div>
-        <div v-for="q in questions" :key="q.ts" class="card item">
-          <div class="item-text">{{ q.text }}</div>
-          <div v-if="q.answer" class="answer">💡 {{ q.answer }}</div>
-          <div v-for="fu in (q.follow_ups || [])" :key="fu.ts" class="answer sub">
-            ↳ {{ fu.text }}<template v-if="fu.answer"><br />💡 {{ fu.answer }}</template>
+    <div v-if="shown.length" class="t-list">
+      <div v-for="t in shown" :key="t.id" class="t-item" :class="{ editing: editing.id === t.id }">
+        <template v-if="editing.id !== t.id">
+          <button class="t-check" :class="{ done: t.done }" :title="t.done ? '标记未完成' : '标记完成'" @click="toggle(t)">
+            <span v-if="t.done">✓</span>
+          </button>
+          <div class="t-body">
+            <div class="t-text">{{ t.text }}</div>
+            <div class="t-metas">
+              <span class="w-chip soft">{{ CATS[t.cat] || t.cat }}</span>
+              <span v-if="t.urgency > 0" class="w-chip" :class="t.urgency >= 2 ? 'hot' : 'warm'">
+                {{ t.urgency >= 2 ? "🔥 紧急" : "⚡ 急" }}</span>
+              <span v-if="dueState(t)" class="w-chip" :class="dueState(t).cls">🕒 {{ dueState(t).text }}</span>
+              <button v-if="t.link" class="w-chip link" :title="t.link" @click="openLink(t.link)">📎 {{ t.link.split('/').pop() }}</button>
+            </div>
+            <div v-if="t.note" class="t-note">{{ t.note }}</div>
           </div>
-          <div class="muted small">{{ q.ts }}</div>
-          <button class="small" @click="answer(q)">{{ q.answer ? "改答" : "作答" }}</button>
-          <button class="small" @click="followUp(q)">追问</button>
-          <button class="ghost small" @click="remove(q.ts)">删除</button>
-        </div>
-
-        <div class="sec-title">普通速记 {{ plainNotes.length }}</div>
-        <div v-for="q in plainNotes" :key="q.ts" class="card item">
-          <div class="item-text">{{ q.text }}</div>
-          <div class="muted small">{{ q.ts }}</div>
-          <button class="ghost small" @click="remove(q.ts)">删除</button>
-        </div>
+          <div class="t-ops">
+            <button class="w-icon" title="编辑" @click="edit(t)">✎</button>
+            <button class="w-icon" title="删除" @click="remove(t)">🗑</button>
+          </div>
+        </template>
+        <template v-else>
+          <div class="t-edit">
+            <input v-model="editing.text" class="t-input" placeholder="待办内容" />
+            <textarea v-model="editing.note" class="t-input area" rows="2" placeholder="备注（可选）"></textarea>
+            <div class="t-edit-row">
+              <select v-model="editing.cat" class="t-sel">
+                <option v-for="(label, k) in CATS" :key="k" :value="k">{{ label }}</option>
+              </select>
+              <select v-model="editing.urgency" class="t-sel">
+                <option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option>
+              </select>
+              <input v-model="editing.due" type="date" class="t-sel" />
+              <button class="w-btn-ghost" @click="pickerFor = t.id">📎 {{ editing.link ? "改链接" : "结果链接" }}</button>
+              <span v-if="editing.link" class="w-chip link" :title="editing.link">📎 {{ editing.link.split('/').pop() }}
+                <b @click="editing.link = ''">✕</b></span>
+              <span style="flex:1"></span>
+              <button class="w-btn" @click="saveEdit">保存</button>
+              <button class="w-btn-ghost" @click="editing.id = ''">取消</button>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
+    <div v-else class="t-empty">这里很干净 🍵<br /><span class="muted small">在上方写一条想做的事吧</span></div>
+
+    <div v-if="showDone && doneList.length" class="t-done">
+      <div v-for="t in doneList" :key="t.id" class="t-item done">
+        <button class="t-check done" title="恢复为未完成" @click="toggle(t)">✓</button>
+        <div class="t-body">
+          <div class="t-text">{{ t.text }}</div>
+          <div class="t-metas">
+            <span class="w-chip soft">{{ CATS[t.cat] || t.cat }}</span>
+            <span v-if="t.done_at" class="muted small">{{ t.done_at }} 完成</span>
+            <button v-if="t.link" class="w-chip link" :title="t.link" @click="openLink(t.link)">📎 {{ t.link.split('/').pop() }}</button>
+          </div>
+        </div>
+        <div class="t-ops"><button class="w-icon" title="删除" @click="remove(t)">🗑</button></div>
+      </div>
+    </div>
+
+    <div v-if="sysTodos.length" class="t-sys">
+      <div class="t-sys-title">来自文献日报的建议（自动解析，只读）</div>
+      <div v-for="(s, i) in sysTodos" :key="i" class="t-sys-item">
+        <span>· {{ s.text }}</span><span class="muted small">{{ s.src }}</span>
+      </div>
+    </div>
+
+    <LinkPicker :show="!!pickerFor" @close="pickerFor = ''" @pick="v => { setLink(v); pickerFor = '' }" />
   </div>
 </template>
 
 <style scoped>
-.page-title { font-size: 21px; margin-bottom: 12px; }
-.add-row { display: flex; gap: 8px; padding: 10px 12px; margin-bottom: 14px; align-items: center; }
-.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
-.sec-title { font-size: 13px; font-weight: 600; color: var(--text-2); margin: 12px 0 8px; }
-.item { padding: 10px 12px; margin-bottom: 8px; }
-.item-text { font-size: 13px; white-space: pre-wrap; }
-.item.resolved { opacity: .6; }
-.resolution, .answer { font-size: 12.5px; background: var(--ok-soft); color: var(--ok); border-radius: 6px; padding: 4px 10px; margin: 6px 0; white-space: pre-wrap; }
-.answer.sub { background: var(--bg-soft); color: var(--text-2); margin-left: 14px; }
-.add-wish { display: flex; gap: 6px; }
-.add-wish input { flex: 1; }
-.pad { padding: 8px 2px; }
-.item .muted { margin: 4px 0; }
+/* —— 暖色局部主题（亮暗两套，只作用于本页） —— */
+.todo-wrap {
+  --w-bg: #faf5ec; --w-card: #fffdf8; --w-card-2: #fdf8ee;
+  --w-border: #eee0c8; --w-border-2: #e0ceac;
+  --w-text: #5b4c3d; --w-text-2: #97846f; --w-text-3: #b3a28c;
+  --w-accent: #d98a4f; --w-accent-2: #c9722f; --w-accent-soft: #f9e9d8;
+  --w-hot: #c74e2c; --w-hot-soft: #f9e2d8;
+  --w-ok: #7d9b6b; --w-ok-soft: #edf2e4;
+  --w-shadow: 0 2px 10px rgba(140, 100, 50, .08);
+  min-height: 100%; padding: 4px 2px;
+  color: var(--w-text);
+}
+[data-theme="dark"] .todo-wrap {
+  --w-bg: #221b13; --w-card: #2b2318; --w-card-2: #241d13;
+  --w-border: #453824; --w-border-2: #5a4a30;
+  --w-text: #e9dcc9; --w-text-2: #bda88d; --w-text-3: #94805f;
+  --w-accent: #e09a5f; --w-accent-2: #ebad74; --w-accent-soft: #45311c;
+  --w-hot: #e5734c; --w-hot-soft: #48241755;
+  --w-ok: #93b07e; --w-ok-soft: #2a3521;
+  --w-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+}
+
+.page-title { font-size: 21px; margin: 0; color: var(--w-text); }
+.t-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.t-tabs { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.w-tab {
+  border: 1px solid var(--w-border); background: var(--w-card); color: var(--w-text-2);
+  border-radius: 999px; padding: 5px 14px; font-size: 13px; cursor: pointer;
+}
+.w-tab:hover { border-color: var(--w-accent); color: var(--w-accent-2); }
+.w-tab.on { background: var(--w-accent-soft); color: var(--w-accent-2); border-color: var(--w-accent); font-weight: 600; }
+
+.t-add {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  background: var(--w-card); border: 1px solid var(--w-border); border-radius: 14px;
+  padding: 12px 14px; margin-bottom: 14px; box-shadow: var(--w-shadow);
+}
+.t-input {
+  flex: 1; min-width: 220px; background: var(--w-card-2); color: var(--w-text);
+  border: 1px solid var(--w-border); border-radius: 10px; padding: 8px 12px; font-size: 14px;
+}
+.t-input:focus { border-color: var(--w-accent); outline: none; }
+.t-input.area { width: 100%; flex: none; resize: vertical; font-size: 13px; }
+.t-sel {
+  background: var(--w-card-2); color: var(--w-text); border: 1px solid var(--w-border);
+  border-radius: 10px; padding: 7px 10px; font-size: 13px;
+}
+.w-btn {
+  background: var(--w-accent); color: #fff; border: none; border-radius: 10px;
+  padding: 8px 18px; font-size: 13.5px; cursor: pointer; box-shadow: var(--w-shadow); white-space: nowrap;
+}
+.w-btn:hover { background: var(--w-accent-2); }
+.w-btn-ghost {
+  background: var(--w-card); color: var(--w-text-2); border: 1px solid var(--w-border-2);
+  border-radius: 10px; padding: 7px 14px; font-size: 13px; cursor: pointer; white-space: nowrap;
+}
+.w-btn-ghost:hover { color: var(--w-accent-2); border-color: var(--w-accent); }
+
+.t-list { display: flex; flex-direction: column; gap: 8px; }
+.t-item {
+  display: flex; gap: 12px; align-items: flex-start;
+  background: var(--w-card); border: 1px solid var(--w-border); border-radius: 14px;
+  padding: 12px 14px; box-shadow: var(--w-shadow); transition: border-color .15s;
+}
+.t-item:hover { border-color: var(--w-border-2); }
+.t-item.editing { border-color: var(--w-accent); }
+.t-item.done { opacity: .62; }
+.t-item.done .t-text { text-decoration: line-through; text-decoration-color: var(--w-text-3); }
+
+.t-check {
+  width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0; margin-top: 2px;
+  border: 2px solid var(--w-border-2); background: transparent; cursor: pointer;
+  color: #fff; font-size: 13px; line-height: 1; display: flex; align-items: center; justify-content: center;
+  transition: all .15s;
+}
+.t-check:hover { border-color: var(--w-accent); }
+.t-check.done { background: var(--w-ok); border-color: var(--w-ok); }
+
+.t-body { flex: 1; min-width: 0; }
+.t-text { font-size: 15px; line-height: 1.55; color: var(--w-text); white-space: pre-wrap; word-break: break-word; }
+.t-metas { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; align-items: center; }
+.t-note { font-size: 13px; color: var(--w-text-2); margin-top: 6px;
+  background: var(--w-card-2); border-radius: 8px; padding: 6px 10px; white-space: pre-wrap; }
+
+.w-chip {
+  font-size: 12px; border-radius: 999px; padding: 2px 10px; white-space: nowrap;
+  background: var(--w-card-2); color: var(--w-text-2); border: 1px solid var(--w-border);
+}
+.w-chip.soft { background: transparent; }
+.w-chip.warm { background: var(--w-accent-soft); color: var(--w-accent-2); border-color: transparent; }
+.w-chip.hot { background: var(--w-hot-soft); color: var(--w-hot); border-color: transparent; font-weight: 600; }
+.w-chip.over { background: var(--w-hot-soft); color: var(--w-hot); border-color: transparent; font-weight: 600; }
+.w-chip.today { background: var(--w-accent-soft); color: var(--w-accent-2); border-color: transparent; font-weight: 600; }
+.w-chip.future { background: var(--w-card-2); color: var(--w-text-3); border-color: transparent; }
+.w-chip.link { cursor: pointer; background: var(--w-ok-soft); color: var(--w-ok); border-color: transparent; }
+.w-chip.link:hover { filter: brightness(.96); }
+.w-chip.link b { margin-left: 4px; cursor: pointer; }
+
+.t-ops { display: flex; gap: 4px; flex-shrink: 0; }
+.w-icon {
+  background: transparent; border: none; color: var(--w-text-3); font-size: 15px;
+  padding: 4px 6px; border-radius: 8px; cursor: pointer;
+}
+.w-icon:hover { color: var(--w-accent-2); background: var(--w-card-2); }
+.w-icon:hover[title="删除"] { color: var(--w-hot); }
+
+.t-edit { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.t-edit-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.t-empty {
+  text-align: center; padding: 46px 0 30px; font-size: 16px; color: var(--w-text-2);
+  background: var(--w-card); border: 1px dashed var(--w-border-2); border-radius: 14px;
+}
+.t-done { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+
+.t-sys { margin-top: 22px; padding-top: 12px; border-top: 1px dashed var(--w-border-2); }
+.t-sys-title { font-size: 12.5px; color: var(--w-text-3); margin-bottom: 6px; }
+.t-sys-item { font-size: 13px; color: var(--w-text-2); display: flex; gap: 10px; justify-content: space-between; padding: 3px 0; }
 </style>

@@ -86,21 +86,105 @@ def _activate_running(host: str, port: int) -> bool:
         return False
 
 
+def _probe_desktop(host: str, port: int) -> bool:
+    """端口上是否本软件（/health app=desktop）。"""
+    import http.client
+    import json
+    try:
+        c = http.client.HTTPConnection(host, port, timeout=2)
+        c.request("GET", "/health")
+        d = json.loads(c.getresponse().read())
+        return d.get("app") == "desktop"
+    except Exception:
+        return False
+
+
+def _topmost_window(title_keyword: str, delay: float = 2.0) -> None:
+    """延时后把标题含关键字的可见窗口置顶（HWND_TOPMOST，悬浮小窗用）。"""
+    def _run():
+        time.sleep(delay)
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u32 = ctypes.windll.user32
+            hit = ctypes.c_void_p()
+
+            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            def _cb(hwnd, _):
+                n = u32.GetWindowTextLengthW(hwnd)
+                if n > 0 and u32.IsWindowVisible(hwnd):
+                    buf = ctypes.create_unicode_buffer(n + 1)
+                    u32.GetWindowTextW(hwnd, buf, n + 1)
+                    if title_keyword in buf.value:
+                        hit.value = hwnd
+                        return False
+                return True
+
+            u32.EnumWindows(_cb, 0)
+            if hit.value:
+                u32.SetWindowPos(wintypes.HWND(hit.value), wintypes.HWND(-1),
+                                 0, 0, 0, 0, 0x0003)   # HWND_TOPMOST | SWP_NOMOVE | SWP_NOSIZE
+        except Exception:
+            pass
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _run_float(host: str, port: int) -> None:
+    """待办悬浮小窗（2026-10-27）：优先连接已运行的本软件服务，否则自起服务。
+    小窗固定 #/todofloat 精简视图，置顶；关窗即整进程退出。"""
+    server = None
+    if not _probe_desktop(host, port):
+        uconf = uvicorn.Config("backend.main:app", host=host, port=port, log_level="warning")
+        server = uvicorn.Server(uconf)
+        t = threading.Thread(target=server.run, daemon=True)
+        t.start()
+        while not server.started:
+            if not t.is_alive():
+                _alert("待办悬浮窗启动失败：端口 %d 被其他程序占用。\n\n请先启动文献库软件，再打开悬浮窗。" % port)
+                raise SystemExit(1)
+            time.sleep(0.05)
+    url = "http://%s:%d/#/todofloat" % (host, port)
+    try:
+        import webview
+        import ctypes
+        # 独立 AppUserModelID：与主窗口分开分组，任务栏独立小图标
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReKang.LitLib.Float")
+        window = webview.create_window("文献库待办", url, width=400, height=640,
+                                       min_size=(320, 480))
+        window.events.closed += lambda: os._exit(0)
+        ico = Path(__file__).resolve().parent / "_build" / "app.ico"
+        _topmost_window("文献库待办")
+        webview.start(icon=str(ico) if ico.is_file() else None)
+    except Exception:
+        import traceback
+        try:
+            Path(config.desktop_data_dir() / "launcher.log").write_text(
+                "float: " + traceback.format_exc(), encoding="utf-8")
+        except Exception:
+            pass
+        _alert("待办悬浮窗打开失败，详见 文献库浏览器\\data\\desktop\\launcher.log")
+        raise SystemExit(1)
+    os._exit(0)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="文献库桌面版启动器")
     ap.add_argument("--headless", action="store_true", help="不弹窗口，只起 HTTP 服务")
     ap.add_argument("--webview", action="store_true", help="用 pywebview 原生窗口（默认即此；点 ✕ 即时退出）")
     ap.add_argument("--browser", action="store_true", help="改用 Edge --app 应用窗口（关窗数秒后自动退出）")
     ap.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--float", action="store_true", help="待办悬浮小窗（置顶，连主服务或自起）")
     ap.add_argument("--port", type=int, default=0, help="覆盖端口（默认取 config.toml）")
     args = ap.parse_args()
 
     if args.bootstrap and not args.headless:
         # 自举：以 DETACHED_PROCESS 重启自身——python.exe 拥有隐形控制台（无任务栏、
         # 无窗口；pythonw 在本机各种启动方式下均不稳定）。GUI 窗口照常创建。
+        # 2026-10-27：透传其余参数（--float 等），悬浮窗也能走隐形自举链。
         try:
             child = subprocess.Popen(
-                [sys.executable, os.path.abspath(__file__)],
+                [sys.executable, os.path.abspath(__file__)]
+                + [a for a in sys.argv[1:] if a != "--bootstrap"],
                 creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
                 cwd=os.path.dirname(os.path.abspath(__file__)),
@@ -127,6 +211,10 @@ def main() -> None:
                "或按提示编辑 config.toml 填写库根路径。" % e)
         raise SystemExit(1)
     print("[launcher] 库根:", lib)
+
+    if args.float:   # 悬浮小窗：不走主窗口/二次启动置顶逻辑
+        _run_float(host, port)
+        return
 
     uconf = uvicorn.Config("backend.main:app", host=host, port=port, log_level="warning")
     server = uvicorn.Server(uconf)

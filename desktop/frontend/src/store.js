@@ -17,6 +17,8 @@ export const state = reactive({
   selFile: "",         // 详情面板选中的论文（文件名）
   theme: localStorage.getItem("lit-theme") || "",
   cardView: localStorage.getItem("lit-card-view") || "cards",   // cards | compact | table
+  tasks: null,         // /api/tasks 手动待办（2026-10-27 待办页重制）
+  dueAlert: 0,         // 未完成到期（今天+逾期）数：顶栏徽标 + 提醒横幅
 })
 
 export function applyTheme() {
@@ -57,6 +59,15 @@ export async function refreshData() {
   } finally {
     state.loading = false
   }
+}
+
+// 手动待办 + 到期统计（提醒横幅/徽标）；失败静默（提醒体系不阻断主流程）
+export async function refreshTasks() {
+  try {
+    const d = await apiGet("/api/tasks")
+    state.tasks = d.tasks
+    state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
+  } catch (e) { /* keep last state */ }
 }
 
 export function topicById(id) {

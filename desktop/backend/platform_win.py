@@ -51,3 +51,12 @@ def open_with_wps(full_path: str) -> tuple[bool, str]:
         return True, ""
     except OSError as e:
         return False, str(e)
+
+
+def open_folder(path: str) -> tuple[bool, str]:
+    """资源管理器打开文件夹（待办结果链接用），返回 (ok, error)。"""
+    try:
+        os.startfile(path)   # 目录 → 资源管理器
+        return True, ""
+    except OSError as e:
+        return False, str(e)

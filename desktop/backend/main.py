@@ -10,13 +10,14 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import config
-from backend.routers import api_get, api_post, files, topics
+from backend.routers import api_get, api_post, files, tasks, topics
 
 app = FastAPI(title="文献库桌面版", version="0.2.0-P1")
 
 app.include_router(api_get.router)
 app.include_router(api_post.router)
 app.include_router(files.router)
+app.include_router(tasks.router)
 app.include_router(topics.router)
 
 
