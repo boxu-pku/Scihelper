@@ -94,10 +94,11 @@ onMounted(async () => {
 async function open(t) {
   await flushSave()
   destroyVd()
+  editing.value = false
+  state.hideNav = false     // 恢复两侧栏
   const d = await apiGet("/api/journal/file?name=" + encodeURIComponent(t.file || t.name || t))
   if (d.error) { estatus.value = d.error; return }
   current.value = d
-  editing.value = false
 }
 function destroyVd() {
   if (vd) { try { vd.destroy() } catch { } vd = null }
@@ -107,6 +108,7 @@ function destroyVd() {
 // ---- 编辑：Vditor IR ----
 async function startEdit() {
   editing.value = true
+  state.hideNav = true        // 沉浸编辑：收起软件两侧栏
   estatus.value = "编辑器加载中…"
   baseMtime.value = current.value.mtime
   try { await loadVditor() } catch (e) {
@@ -150,10 +152,30 @@ async function startEdit() {
       },
     },
   })
-  // Ctrl+S 立即保存；粘贴本地图片路径文本 → 转引用（vditor 自身只插纯文本）
+  // Ctrl+S 立即保存 + Typora 式快捷键（2026-10-27）+ 粘贴本地图片路径转引用
   el.addEventListener("keydown", e => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); flushSave() }
+    const k = e.key.toLowerCase()
+    const mod = e.ctrlKey || e.metaKey
+    if (mod && !e.shiftKey && k === "s") { e.preventDefault(); flushSave(); return }
+    if (mod && e.shiftKey) {
+      if (k === "m") { e.preventDefault(); vd?.insertValue("\n$$\n\n$$\n"); return }          // 公式块
+      if (k === "k") { e.preventDefault(); triggerToolbar("code") || vd?.insertValue("\n```\n\n```\n"); return }
+      if (k === "q") { e.preventDefault(); triggerToolbar("quote"); return }                   // 引用
+      return
+    }
+    if (mod && /^[0-6]$/.test(k)) {   // Ctrl+1..6 插入对应级别标题行 / Ctrl+0 正文行
+      e.preventDefault()
+      vd?.insertValue("\n" + (k === "0" ? "" : "#".repeat(+k) + " "))
+      return
+    }
+    if (mod && k === "k") { e.preventDefault(); triggerToolbar("link"); return }               // Ctrl+K 链接
   }, true)
+  // 工具栏动作触发（一级按钮按 data-type 查找；headings 下拉子项不稳定，标题走插入式）
+  function triggerToolbar(type) {
+    const btn = el.querySelector(`.vditor-toolbar [data-type="${type}"]`)
+    if (btn) { btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); btn.click(); return true }
+    return false
+  }
   el.addEventListener("paste", e => {
     const items = [...((e.clipboardData && e.clipboardData.items) || [])]
     if (items.some(i => i.type && i.type.startsWith("image/"))) return   // 截图走 vditor upload
@@ -164,7 +186,7 @@ async function startEdit() {
       vd.insertValue(`![粘贴图片](${m[1].replace(/\\/g, "/")})\n`)
     }
   }, true)
-  estatus.value = "自动保存已开启：停止输入约 1 秒后写回文件（Ctrl+S 立即保存）"
+  estatus.value = "自动保存已开启：停止输入约 1 秒后写回（Ctrl+S 立即保存；两侧栏已收起）"
 }
 
 async function doSave(force = false) {
@@ -188,7 +210,7 @@ async function doSave(force = false) {
         return doSave(true)
       }
       current.value.text = d.text; current.value.mtime = d.mtime
-      editing.value = false; destroyVd()
+      editing.value = false; destroyVd(); state.hideNav = false
       return
     }
     estatus.value = "保存失败：" + e.message + "（将重试）"
@@ -202,9 +224,10 @@ async function flushSave() {
 function cancelEdit() {
   if (dirty && !confirm("有未保存的更改，确定放弃？")) return
   editing.value = false
+  state.hideNav = false
   destroyVd()
 }
-onUnmounted(() => { flushSave(); destroyVd() })
+onUnmounted(() => { flushSave(); destroyVd(); state.hideNav = false })
 
 async function createTopic() {
   const t = newTopic.value.trim()
@@ -229,8 +252,8 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
 </script>
 
 <template>
-  <div class="jl">
-    <aside class="jl-list card">
+  <div class="jl" :class="{ wide: editing }">
+    <aside v-show="!editing" class="jl-list card">
       <div class="jl-head">
         <h2>探索笔记</h2>
         <span class="chip">{{ topics.length }}</span>

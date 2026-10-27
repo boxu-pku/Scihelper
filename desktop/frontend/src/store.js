@@ -28,6 +28,7 @@ export const state = reactive({
   cardView: localStorage.getItem("lit-card-view") || "cards",   // cards | compact | table
   tasks: null,         // /api/tasks 手动待办（2026-10-27 待办页重制）
   dueAlert: 0,         // 未完成到期（今天+逾期）数：顶栏徽标 + 提醒横幅
+  hideNav: false,      // 沉浸编辑信号（2026-10-27）：编辑器全宽时收起两侧栏
 })
 
 export function applyTheme() {

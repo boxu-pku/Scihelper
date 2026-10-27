@@ -101,6 +101,11 @@ onMounted(() => {
   setInterval(refreshTasks, 5 * 60 * 1000)
   addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      // 编辑场景豁免（2026-10-27）：Vditor/输入框内 Ctrl+K 是编辑器快捷键
+      // （链接等），不得被全局检索抢占
+      const t = e.target
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) ||
+          t.closest?.(".vditor"))) return
       e.preventDefault()
       document.querySelector(".global-search")?.focus()
     }
@@ -154,7 +159,7 @@ onMounted(() => {
     </header>
 
     <div class="layout">
-      <SideNav :active="active" />
+      <SideNav v-show="!state.hideNav" :active="active" />
       <main class="content fade-in">
         <div v-if="state.loadError" class="empty-box">数据加载失败：{{ state.loadError }}<br />
           <button class="primary" style="margin-top:10px" @click="refreshData">重试</button></div>
@@ -181,7 +186,7 @@ onMounted(() => {
         </template>
         <div v-else class="empty-box">正在加载文献库数据…</div>
       </main>
-      <DetailPanel />
+      <DetailPanel v-show="!state.hideNav" />
     </div>
   </div>
 </template>
