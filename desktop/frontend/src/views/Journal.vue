@@ -101,10 +101,17 @@ function findPaper(name) {
 function mdHtml(text) {
   if (!window.marked) return "<pre>" + esc(text || "") + "</pre>"
   let html = window.marked.parse(String(text || ""))
-  // 相对/绝对路径图片 → /jimg 代理（已带 http/data// 的不动）
-  html = html.replace(/(<img[^>]*src=")([^"]+)(")/g, (m, a, p, b) =>
-    /^(https?:|data:|#|\/)/.test(p.trim()) ? m : a + jImgUrl(p.trim()) + b)
-  // @<库内 pdf 文件名> → 可点 chip 跳工作台；未命中灰色待补
+  // 相对/绝对路径图片 → /jimg 代理（已带 http/data// 的不动）。
+  // marked 会把路径做 URI 编码（中文→%XX），须先解码还原再统一编码一次，
+  // 否则双重编码（%25E7…）后端解一层仍是编码态 → 404（2026-10-27 用户反馈修复）
+  html = html.replace(/(<img[^>]*src=")([^"]+)(")/g, (m, a, p, b) => {
+    const t = p.trim()
+    if (/^(https?:|data:|#|\/)/.test(t)) return m
+    let raw = t
+    try { raw = decodeURIComponent(t) } catch (e) { /* 裸 % 等非法编码：保留原样 */ }
+    return a + jImgUrl(raw) + b
+  })
+  // @文献 chip（@xxx.pdf → 可点跳工作台；未命中灰色待补）
   html = html.replace(/@([^\s@][^\n@]*?\.pdf)\b/gi, (m, name) => {
     const p = findPaper(name.trim())
     return p
@@ -112,6 +119,27 @@ function mdHtml(text) {
       : `<span class="jr-cite miss" title="库内未找到同名 PDF，请核对文件名">${esc(name.trim())}</span>`
   })
   return html
+}
+
+// 图片失联占位（文件被移走/删除）：不裂图，显示路径 + 复制按钮（老版 jPlaceholder 模式）
+function imgFail(e) {
+  const img = e.target
+  if (!(img instanceof HTMLImageElement) || img.dataset.miss) return
+  img.dataset.miss = "1"
+  const src = img.getAttribute("src") || ""
+  const raw = src.includes("/jimg/?path=")
+    ? decodeURIComponent(src.split("/jimg/?path=")[1].split("&")[0] || "")
+    : decodeURIComponent(src.replace(/^\/file\//, ""))
+  const div = document.createElement("div")
+  div.className = "jimg-miss"
+  const txt = document.createElement("span")
+  txt.textContent = "🖼 图片未能加载（文件被移走或已删除）：" + raw
+  const btn = document.createElement("button")
+  btn.className = "jimg-copy"
+  btn.textContent = "复制路径"
+  btn.onclick = () => navigator.clipboard?.writeText(raw)
+  div.append(txt, btn)
+  img.replaceWith(div)
 }
 
 async function loadList() {
@@ -339,7 +367,7 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
           </template>
           <button class="ghost small" @click="remove">🗑 删除</button>
         </div>
-        <div v-if="!editing" class="card jl-doc" v-html="mdHtml(current.text)"></div>
+        <div v-if="!editing" class="card jl-doc" v-html="mdHtml(current.text)" @error.capture="imgFail"></div>
         <div v-else id="jr-vditor" class="jl-vditor" :style="{ height: vdHeight }"></div>
       </template>
       <div v-else class="empty-box">左侧选择或新建主题</div>
@@ -402,5 +430,12 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
   background: var(--primary-soft); color: var(--primary); border: 1px solid transparent; }
 .jl-doc :deep(.jr-cite:hover) { border-color: var(--primary); }
 .jl-doc :deep(.jr-cite.miss) { background: var(--bg-soft); color: var(--text-3); border: 1px dashed var(--border-strong); }
+.jl-doc :deep(.jimg-miss) { display: flex; align-items: center; gap: 10px; margin: 8px 0;
+  padding: 8px 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-s);
+  background: var(--warn-soft); color: var(--warn); font-size: 12.5px; word-break: break-all; }
+.jl-doc :deep(.jimg-copy) { flex-shrink: 0; font-size: 12px; padding: 3px 10px;
+  border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg-card);
+  color: var(--text-2); cursor: pointer; }
+.jl-doc :deep(.jimg-copy:hover) { color: var(--primary); border-color: var(--primary); }
 .jl-vditor { border-radius: var(--radius); overflow: hidden; border: 1px solid var(--border); }
 </style>
