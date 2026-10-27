@@ -129,9 +129,71 @@ def _topmost_window(title_keyword: str, delay: float = 2.0) -> None:
     threading.Thread(target=_run, daemon=True).start()
 
 
+class _FloatApi:
+    """悬浮小窗 JS API（pywebview js_api）：收成球/展开/置顶切换/关闭。
+    窗↔球切换 = resize + 前端 hash 路由（页面内跳转，无需 load_url 重载）。"""
+
+    def __init__(self, base_url: str):
+        self._base = base_url
+        self._win = None
+        self._top = True
+
+    def _set_top(self, top: bool) -> None:
+        import ctypes
+        from ctypes import wintypes
+        u32 = ctypes.windll.user32
+        hit = ctypes.c_void_p()
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _cb(hwnd, _):
+            n = u32.GetWindowTextLengthW(hwnd)
+            if n > 0 and u32.IsWindowVisible(hwnd):
+                buf = ctypes.create_unicode_buffer(n + 1)
+                u32.GetWindowTextW(hwnd, buf, n + 1)
+                if buf.value == "文献库待办":
+                    hit.value = hwnd
+                    return False
+            return True
+
+        u32.EnumWindows(_cb, 0)
+        if hit.value:
+            u32.SetWindowPos(wintypes.HWND(hit.value), wintypes.HWND(-1 if top else -2),
+                             0, 0, 0, 0, 0x0003)
+        self._top = top
+
+    def shrink(self):
+        """收成悬浮球。"""
+        try:
+            if self._win:
+                self._win.resize(78, 78)
+        except Exception:
+            pass
+
+    def expand(self):
+        """展开为完整小窗。"""
+        try:
+            if self._win:
+                self._win.resize(400, 640)
+        except Exception:
+            pass
+
+    def set_top(self, on: bool = True):
+        """置顶切换（球模式建议保持置顶）。"""
+        try:
+            self._set_top(bool(on))
+        except Exception:
+            pass
+
+    def is_top(self):
+        return self._top
+
+    def close_app(self):
+        os._exit(0)
+
+
 def _run_float(host: str, port: int) -> None:
     """待办悬浮小窗（2026-10-27）：优先连接已运行的本软件服务，否则自起服务。
-    小窗固定 #/todofloat 精简视图，置顶；关窗即整进程退出。"""
+    无边框自绘标题栏；可收成 78×78 悬浮球；置顶可切换；关窗即整进程退出。"""
     server = None
     if not _probe_desktop(host, port):
         uconf = uvicorn.Config("backend.main:app", host=host, port=port, log_level="warning")
@@ -143,14 +205,17 @@ def _run_float(host: str, port: int) -> None:
                 _alert("待办悬浮窗启动失败：端口 %d 被其他程序占用。\n\n请先启动文献库软件，再打开悬浮窗。" % port)
                 raise SystemExit(1)
             time.sleep(0.05)
-    url = "http://%s:%d/#/todofloat" % (host, port)
+    url = "http://%s:%d/" % (host, port)
     try:
         import webview
         import ctypes
         # 独立 AppUserModelID：与主窗口分开分组，任务栏独立小图标
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReKang.LitLib.Float")
-        window = webview.create_window("文献库待办", url, width=400, height=640,
-                                       min_size=(320, 480))
+        api = _FloatApi(url)
+        window = webview.create_window("文献库待办", url + "#/todofloat", js_api=api,
+                                       width=400, height=640, min_size=(78, 78),
+                                       frameless=True)
+        api._win = window
         window.events.closed += lambda: os._exit(0)
         ico = Path(__file__).resolve().parent / "_build" / "app.ico"
         _topmost_window("文献库待办")

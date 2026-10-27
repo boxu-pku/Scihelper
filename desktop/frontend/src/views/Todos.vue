@@ -8,6 +8,11 @@ import { apiPost } from "../api"
 import { state } from "../store"
 import LinkPicker from "../components/LinkPicker.vue"
 
+// 软件内启动悬浮小窗（detached 进程；悬浮窗自身视图里不显示此入口）
+async function openFloat() {
+  try { await apiPost("/api/float", {}) } catch (e) { alert("悬浮窗启动失败：" + e.message) }
+}
+
 const CATS = {
   daily: { label: "🌤 日常事务", color: "#5f9ea0" },
   research: { label: "🔬 科研任务", color: "#9a7bb8" },
@@ -178,6 +183,7 @@ const sysTodos = computed(() => state.data?.todos || [])
       <span v-if="view === 'todo' && state.dueAlert" class="w-chip hot" title="今天到期与逾期的未完成待办">⏰ {{ state.dueAlert }} 项到期</span>
       <span v-if="view === 'diary'" class="w-chip soft">共 {{ diaryTotal }} 条记录</span>
       <span style="flex:1"></span>
+      <button class="w-tab" title="打开置顶悬浮小窗（可收成悬浮球）" @click="openFloat">🪟 悬浮窗</button>
       <div class="t-view-tabs">
         <button class="w-tab" :class="{ on: view === 'todo' }" @click="view = 'todo'">✅ 待办</button>
         <button class="w-tab" :class="{ on: view === 'diary' }" @click="view = 'diary'">📔 科研日记</button>

@@ -12,6 +12,7 @@ import Todos from "./views/Todos.vue"
 import Notes from "./views/Notes.vue"
 import Feedback from "./views/Feedback.vue"
 import TodoFloat from "./views/TodoFloat.vue"
+import TodoBall from "./views/TodoBall.vue"
 import Export from "./views/Export.vue"
 import Journal from "./views/Journal.vue"
 import Docs from "./views/Docs.vue"
@@ -28,7 +29,7 @@ import { state, initRouter, refreshData, refreshTasks, syncUi, applyTheme, toggl
 
 const searchQ = ref("")
 const view = computed(() => state.route.view)
-const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "notes", "feedback", "todofloat", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash"]
+const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "notes", "feedback", "todofloat", "todoball", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash"]
 const active = computed(() => known.includes(view.value) ? view.value : "")
 const QUICK = [
   { key: "dashboard", label: "总览", hash: "#/dashboard" },
@@ -123,6 +124,7 @@ onMounted(() => {
 <template>
   <!-- 悬浮待办小窗（launcher --float）：独立精简壳，无顶栏/侧栏 -->
   <TodoFloat v-if="view === 'todofloat'" />
+  <TodoBall v-else-if="view === 'todoball'" />
 
   <div v-else class="app-shell" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
     <div v-if="dragDepth" class="drop-overlay">

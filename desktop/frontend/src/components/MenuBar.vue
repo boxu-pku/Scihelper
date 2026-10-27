@@ -70,6 +70,7 @@ const MENUS = [
     { label: "全局检索", go: "#/search" },
     { label: "探索笔记", go: "#/journal" },
     { label: "待办", go: "#/todos" },
+    { label: "🪟 待办悬浮小窗", act: () => apiPost("/api/float", {}).catch(e => emit("action", "✗ " + e.message)) },
     { label: "速记 · 想读", go: "#/notes" },
     { label: "问题反馈", go: "#/feedback" },
     { label: "学习资料", go: "#/docs" },

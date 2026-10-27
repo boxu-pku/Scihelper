@@ -358,3 +358,26 @@ async def api_ui_post(request: Request):
         return lit_json({"ok": True, "ui": ui})
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/float")
+async def api_float():
+    """从软件内启动待办悬浮小窗（2026-10-27）：detached 拉起 launcher --float。
+    悬浮窗自连本服务；已是悬浮窗进程时由前端禁用入口（防套娃）。"""
+    try:
+        import subprocess
+        import sys
+        from pathlib import Path
+        launcher = Path(__file__).resolve().parents[2] / "launcher.py"
+        if not launcher.is_file():
+            raise ValueError("找不到 launcher.py")
+        flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                 | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        subprocess.Popen([sys.executable, str(launcher), "--float"],
+                         creationflags=flags, cwd=str(launcher.parent),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        return lit_json({"ok": True})
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 500)

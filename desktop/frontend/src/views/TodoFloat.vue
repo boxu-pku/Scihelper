@@ -1,13 +1,29 @@
 <script setup>
-// TodoFloat.vue — 待办悬浮小窗（#/todofloat，launcher --float 打开）：随记随看
+// TodoFloat.vue — 待办悬浮小窗（#/todofloat，launcher --float）：随记随看
+// 2026-10-27：无边框自绘标题栏（拖动/置顶切换/收成悬浮球/关闭，pywebview js_api）
 import { computed, reactive, ref } from "vue"
 import { apiPost } from "../api"
-import { state, refreshTasks } from "../store"
+import { state, refreshTasks, nav } from "../store"
 
 const CATS = { daily: "🌤 日常", research: "🔬 科研" }
 const URGENCY = [["0", "普通"], ["1", "急"], ["2", "紧急"]]
 const todayStr = new Date().toISOString().slice(0, 10)
 refreshTasks()
+
+const hasApi = computed(() => typeof window !== "undefined" && !!window.pywebview?.api)
+const topped = ref(true)
+async function japi(fn, ...args) {
+  try { return await window.pywebview.api[fn](...args) } catch (e) { /* 非 float 宿主 */ }
+}
+async function shrinkToBall() {
+  await japi("shrink")
+  nav("/todoball")          // 页面内切换球视图（窗口已缩至 78×78）
+}
+async function toggleTop() {
+  topped.value = !topped.value
+  await japi("set_top", topped.value)
+}
+async function closeApp() { await japi("close_app") }
 
 const tab = ref("all")
 const tasks = computed(() => (state.tasks || []).filter(t => !t.done))
@@ -38,10 +54,17 @@ async function openTask(id) {
 
 <template>
   <div class="float-wrap">
-    <div class="f-head">
+    <div class="f-titlebar pywebview-drag-region">
       <b>📌 我的待办</b>
+      <span class="f-tb-btns" @mousedown.stop>
+        <button v-if="hasApi" class="f-tb" :title="topped ? '取消置顶' : '窗口置顶'" @click="toggleTop">{{ topped ? "📌" : "📌̸" }}</button>
+        <button v-if="hasApi" class="f-tb" title="收成悬浮球" @click="shrinkToBall">⚪</button>
+        <button v-if="hasApi" class="f-tb f-tb-x" title="关闭悬浮窗" @click="closeApp">✕</button>
+      </span>
+    </div>
+    <div class="f-head">
       <span v-if="state.dueAlert" class="f-chip hot">⏰ {{ state.dueAlert }}</span>
-      <span class="f-chip">{{ tasks.length }}</span>
+      <span class="f-chip">{{ tasks.length }} 项</span>
     </div>
     <div class="f-tabs">
       <button v-for="(label, k) in CATS" :key="k" class="f-tab" :class="{ on: tab === k }" @click="tab = k">{{ label }} {{ cnt(k) }}</button>
@@ -86,7 +109,17 @@ async function openTask(id) {
   --w-hot: #e5734c; --w-hot-soft: #482417;
   background: #221b13;
 }
-.f-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 16px; }
+.f-titlebar { display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 8px 6px 12px; margin: -4px -4px 6px;
+  background: linear-gradient(135deg, #ef9d5e, #e2894d); border-radius: 12px 12px 0 0;
+  color: #fff; font-size: 13.5px; user-select: none; }
+[data-theme="dark"] .f-titlebar { background: linear-gradient(135deg, #6b4a26, #55391c); }
+.f-tb-btns { display: flex; gap: 2px; }
+.f-tb { background: transparent; border: none; color: #fff; opacity: .85;
+  font-size: 13px; padding: 2px 7px; border-radius: 6px; cursor: pointer; }
+.f-tb:hover { background: rgba(255,255,255,.18); opacity: 1; }
+.f-tb-x:hover { background: #c74e2c; }
+.f-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
 .f-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
 .f-tab { border: 1px solid var(--w-border); background: var(--w-card); color: var(--w-text-2);
   border-radius: 999px; padding: 3px 12px; font-size: 12.5px; cursor: pointer; }
