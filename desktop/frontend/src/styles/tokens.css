@@ -1,6 +1,7 @@
 /* tokens.css — 文献库桌面版设计系统 tokens（v3 视觉升级 2026-10-26）
    规范来源：Balsamiq/Baymard 按钮最佳实践 + Fluent/Material 分层阴影共识
-   亮暗双主题：默认跟随系统，手动切换持久化于 localStorage(lit-theme) */
+   2026-10-27：新增色调体系 data-palette（5 套 × 亮暗）——明暗= data-theme，
+   色调= data-palette（blue 默认），组合出 10 种外观；查看菜单 🎨 可切换 */
 :root {
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", Consolas, "Courier New", monospace;
@@ -37,7 +38,8 @@
   --shadow-1: 0 1px 2px rgba(23, 32, 56, .06), 0 2px 6px rgba(23, 32, 56, .07);
   --shadow-2: 0 2px 6px rgba(23, 32, 56, .08), 0 10px 28px rgba(23, 32, 56, .14);
   --shadow-btn: 0 1px 2px rgba(23, 32, 56, .10);
-  --shadow-primary: 0 1px 2px rgba(43, 99, 217, .28), inset 0 1px 0 rgba(255, 255, 255, .16);
+  --shadow-primary: 0 1px 2px color-mix(in srgb, var(--primary) 30%, transparent),
+                    inset 0 1px 0 rgba(255, 255, 255, .16);
 
   --nav-w: 236px;
   --detail-w: 348px;
@@ -76,4 +78,76 @@
   --shadow-2: 0 4px 10px rgba(0, 0, 0, .45), 0 14px 34px rgba(0, 0, 0, .55);
   --shadow-btn: 0 1px 2px rgba(0, 0, 0, .45);
   --shadow-primary: 0 1px 3px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .10);
+}
+
+/* ---------------------------------------------------------------- 色调（palette）
+   覆盖面/主色系；语义色（ok/warn/danger/star）与文字色跨色调通用。
+   组合块 [data-theme=dark][data-palette=x] 特异性更高，压过两个单属性块。 */
+
+/* —— 暖阳橙 —— */
+[data-palette="warm"] {
+  --bg: #faf5ec; --bg-soft: #f2e9da; --bg-card: #fffdf8; --bg-hover: #f1e8d7; --bg-inset: #faf5ec;
+  --border: #e9dcc4; --border-strong: #d6c3a0;
+  --primary: #d9824a; --primary-strong: #c96f33; --primary-soft: #fae8d8; --primary-contrast: #ffffff;
+  --info-soft: #faeeda;
+  --shadow-1: 0 1px 2px rgba(140, 100, 50, .06), 0 2px 6px rgba(140, 100, 50, .08);
+  --shadow-2: 0 2px 6px rgba(140, 100, 50, .09), 0 10px 28px rgba(140, 100, 50, .15);
+  --shadow-btn: 0 1px 2px rgba(140, 100, 50, .12);
+}
+[data-theme="dark"][data-palette="warm"] {
+  --bg: #1e1811; --bg-soft: #241c12; --bg-card: #2a2115; --bg-hover: #352a1b; --bg-inset: #221b12;
+  --border: #3f3421; --border-strong: #574729;
+  --primary: #e09a5f; --primary-strong: #ebad74; --primary-soft: #43301c; --primary-contrast: #ffffff;
+  --info-soft: #3a2d19;
+}
+
+/* —— 青竹绿 —— */
+[data-palette="green"] {
+  --bg: #f0f6ef; --bg-soft: #e5eee3; --bg-card: #fdfffc; --bg-hover: #e7f0e5; --bg-inset: #f4f9f3;
+  --border: #d8e5d5; --border-strong: #b7cdb2;
+  --primary: #3d8b5f; --primary-strong: #2f7a4f; --primary-soft: #e2f2e8; --primary-contrast: #ffffff;
+  --info-soft: #e6f3e8;
+  --shadow-1: 0 1px 2px rgba(38, 82, 52, .06), 0 2px 6px rgba(38, 82, 52, .08);
+  --shadow-2: 0 2px 6px rgba(38, 82, 52, .09), 0 10px 28px rgba(38, 82, 52, .15);
+  --shadow-btn: 0 1px 2px rgba(38, 82, 52, .12);
+}
+[data-theme="dark"][data-palette="green"] {
+  --bg: #101a12; --bg-soft: #142016; --bg-card: #18251b; --bg-hover: #203127; --bg-inset: #121d15;
+  --border: #26382b; --border-strong: #3a5241;
+  --primary: #6cb98c; --primary-strong: #8bcba6; --primary-soft: #1d3526; --primary-contrast: #0b120d;
+  --info-soft: #182a1e;
+}
+
+/* —— 紫罗兰 —— */
+[data-palette="violet"] {
+  --bg: #f5f3fa; --bg-soft: #eae6f4; --bg-card: #fefeff; --bg-hover: #eeeaf8; --bg-inset: #f8f6fc;
+  --border: #e0daee; --border-strong: #c3b8dd;
+  --primary: #6f55d4; --primary-strong: #5b43c0; --primary-soft: #ece6fb; --primary-contrast: #ffffff;
+  --info-soft: #ece9f8;
+  --shadow-1: 0 1px 2px rgba(66, 51, 128, .06), 0 2px 6px rgba(66, 51, 128, .08);
+  --shadow-2: 0 2px 6px rgba(66, 51, 128, .09), 0 10px 28px rgba(66, 51, 128, .16);
+  --shadow-btn: 0 1px 2px rgba(66, 51, 128, .12);
+}
+[data-theme="dark"][data-palette="violet"] {
+  --bg: #15121d; --bg-soft: #1a1626; --bg-card: #1f1a2d; --bg-hover: #292239; --bg-inset: #171320;
+  --border: #2c2540; --border-strong: #413659;
+  --primary: #9a83ec; --primary-strong: #ae9bf1; --primary-soft: #2b2347; --primary-contrast: #0f0c18;
+  --info-soft: #241f38;
+}
+
+/* —— 玫瑰红 —— */
+[data-palette="rose"] {
+  --bg: #faf2f2; --bg-soft: #f4e6e6; --bg-card: #fffcfc; --bg-hover: #f6eaea; --bg-inset: #fbf4f4;
+  --border: #eddada; --border-strong: #d3b6b6;
+  --primary: #c25450; --primary-strong: #ad4340; --primary-soft: #f9e5e4; --primary-contrast: #ffffff;
+  --info-soft: #f8eaea;
+  --shadow-1: 0 1px 2px rgba(128, 56, 54, .06), 0 2px 6px rgba(128, 56, 54, .08);
+  --shadow-2: 0 2px 6px rgba(128, 56, 54, .09), 0 10px 28px rgba(128, 56, 54, .15);
+  --shadow-btn: 0 1px 2px rgba(128, 56, 54, .12);
+}
+[data-theme="dark"][data-palette="rose"] {
+  --bg: #1c1314; --bg-soft: #221719; --bg-card: #281b1d; --bg-hover: #332325; --bg-inset: #1e1517;
+  --border: #3a2629; --border-strong: #523438;
+  --primary: #e08381; --primary-strong: #eb9b99; --primary-soft: #422326; --primary-contrast: #160e0f;
+  --info-soft: #34201f;
 }

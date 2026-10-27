@@ -3,10 +3,12 @@
 import { ref, onMounted, onUnmounted } from "vue"
 import { state, nav, toggleTheme } from "../store"
 import { apiPost } from "../api"
+import ThemePicker from "./ThemePicker.vue"
 
 const emit = defineEmits(["action"])
 
 const open = ref("")          // 当前展开的菜单 key
+const themeOpen = ref(false)  // 🎨 外观（明暗 × 色调）弹层
 
 function toggle(k) { open.value = open.value === k ? "" : k }
 function close() { open.value = "" }
@@ -47,6 +49,7 @@ const MENUS = [
     { label: "紧凑视图", act: () => { state.cardView = "compact"; localStorage.setItem("lit-card-view", "compact") } },
     { label: "表格视图", act: () => { state.cardView = "table"; localStorage.setItem("lit-card-view", "table") } },
     { sep: true },
+    { label: "🎨 配色主题…", act: () => { themeOpen.value = true } },
     { label: state.theme === "dark" ? "切换亮色主题" : "切换暗色主题",
       act: () => toggleTheme() },
   ]},
@@ -97,6 +100,7 @@ onUnmounted(() => document.removeEventListener("mousedown", onDoc))
       </div>
     </div>
   </nav>
+  <ThemePicker :show="themeOpen" @close="themeOpen = false" />
 </template>
 
 <style scoped>

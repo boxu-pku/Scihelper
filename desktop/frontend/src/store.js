@@ -9,6 +9,14 @@ export const STATUS = {
   reviewed: { label: "已复盘", cls: "green" },
 }
 
+export const PALETTES = {
+  blue:   { label: "经典蓝", dot: "#2b63d9", bg: "#f3f5fa" },
+  warm:   { label: "暖阳橙", dot: "#d9824a", bg: "#faf5ec" },
+  green:  { label: "青竹绿", dot: "#3d8b5f", bg: "#f0f6ef" },
+  violet: { label: "紫罗兰", dot: "#6f55d4", bg: "#f5f3fa" },
+  rose:   { label: "玫瑰红", dot: "#c25450", bg: "#faf2f2" },
+}
+
 export const state = reactive({
   data: null,          // /api/data（主题/论文/速记/看板…）
   loading: false,
@@ -16,6 +24,7 @@ export const state = reactive({
   route: { view: "dashboard", id: "", q: "" },
   selFile: "",         // 详情面板选中的论文（文件名）
   theme: localStorage.getItem("lit-theme") || "",
+  palette: localStorage.getItem("lit-palette") || "blue",   // 2026-10-27：全局色调（PALETTES）
   cardView: localStorage.getItem("lit-card-view") || "cards",   // cards | compact | table
   tasks: null,         // /api/tasks 手动待办（2026-10-27 待办页重制）
   dueAlert: 0,         // 未完成到期（今天+逾期）数：顶栏徽标 + 提醒横幅
@@ -24,10 +33,17 @@ export const state = reactive({
 export function applyTheme() {
   const t = state.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
   document.documentElement.dataset.theme = t
+  document.documentElement.dataset.palette = state.palette || "blue"
 }
 export function toggleTheme() {
   state.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"
   localStorage.setItem("lit-theme", state.theme)
+  applyTheme()
+}
+export function setPalette(key) {
+  if (!PALETTES[key]) return
+  state.palette = key
+  localStorage.setItem("lit-palette", key)
   applyTheme()
 }
 
