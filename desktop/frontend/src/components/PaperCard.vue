@@ -27,6 +27,20 @@ async function cycleStatus() {
   await apiPost("/api/meta", { file: props.paper.file, patch: { status: next } })
   await refreshData()
 }
+// 加队列 toggle（老版功能补齐 2026-10-27：queued 通路一直在，此前缺入口）
+async function toggleQueue() {
+  await apiPost("/api/meta", { file: props.paper.file, patch: { queued: !props.paper.queued } })
+  await refreshData()
+}
+// 标记读完：移出阅读队列并写入阅读记录（read_log 成就统计）
+async function doneReading() {
+  await apiPost("/api/readlog", {
+    file: props.paper.file,
+    title: title.value,
+    topic: props.paper.topic || "",
+  })
+  await refreshData()
+}
 function openPdf() {
   if (props.paper.path) window.open("/open?path=" + encodeURIComponent(props.paper.path), "_blank")
 }
@@ -66,6 +80,9 @@ async function del() { await deletePaperFlow(props.paper) }
       <button class="primary small" @click="openPdf">📕 打开 PDF</button>
       <button class="small" @click="preview">预览</button>
       <button class="ghost small" @click="nav('/workbench/' + encodeURIComponent(paper.file))">工作台</button>
+      <button v-if="!paper.queued" class="ghost small" title="加入阅读队列（左侧智能集合）" @click="toggleQueue">📥 加队列</button>
+      <button v-else class="small q-on" title="点击移出阅读队列" @click="toggleQueue">📥 在队列</button>
+      <button v-if="paper.queued" class="ghost small" title="标记读完：移出队列并记入阅读记录" @click="doneReading">✅ 读完</button>
       <button class="ghost small pc-del" title="删除（移入回收站，可还原）" @click="del">🗑</button>
       <span v-if="paper.ref?.doi" class="mono muted pc-doi" :title="paper.ref.doi">DOI {{ paper.ref.doi }}</span>
     </div>
@@ -79,7 +96,10 @@ async function del() { await deletePaperFlow(props.paper) }
     <td><span class="st-row">{{ "★".repeat(paper.rating || 0) || "—" }}</span></td>
     <td><span class="chip" :class="statusMeta.cls">{{ statusMeta.label }}</span></td>
     <td class="muted pr-file mono" :title="paper.file">{{ paper.file }}</td>
-    <td><button class="ghost small pc-del" title="删除（移入回收站，可还原）" @click.stop="del">🗑</button></td>
+    <td class="pr-act">
+      <button class="ghost small" :title="paper.queued ? '移出阅读队列' : '加入阅读队列'" @click.stop="toggleQueue">{{ paper.queued ? "📥✓" : "📥" }}</button>
+      <button class="ghost small pc-del" title="删除（移入回收站，可还原）" @click.stop="del">🗑</button>
+    </td>
   </tr>
 </template>
 
@@ -131,8 +151,11 @@ export default { name: "PaperCard" }
   border-left: 3px solid var(--warn);
   border-radius: 6px; padding: 4px 10px;
 }
-.pc-foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.pc-foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
+.q-on { background: var(--primary-soft); color: var(--primary); }
 .pc-del:hover { color: var(--danger); border-color: var(--danger); }
+.pr-act { white-space: nowrap; }
+.pr-act .pc-del { margin-left: 2px; }
 .pc-doi { margin-left: auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .paper-row { cursor: default; border-bottom: 1px solid var(--border); }

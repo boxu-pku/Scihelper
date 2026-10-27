@@ -17,6 +17,21 @@ const paper = computed(() => {
 async function del() {
   if (paper.value && await deletePaperFlow(paper.value)) nav("/all")
 }
+// 加队列 toggle + 标记读完（老版功能补齐 2026-10-27）
+async function toggleQueue() {
+  if (!paper.value) return
+  await apiPost("/api/meta", { file: paper.value.file, patch: { queued: !paper.value.queued } })
+  await refreshData()
+}
+async function doneReading() {
+  if (!paper.value) return
+  await apiPost("/api/readlog", {
+    file: paper.value.file,
+    title: paper.value.ref?.title || paper.value.file,
+    topic: paper.value.topicName || "",
+  })
+  await refreshData()
+}
 
 // 题录编辑
 const editOpen = ref(false)
@@ -139,6 +154,11 @@ function windowOpen(url) { window.open(url, "_blank") }
       <button class="small" @click="citeOpen = !citeOpen">❝ 复制引用</button>
       <button class="small" @click="startEdit">✎ 编辑题录</button>
       <button class="small" @click="renameOpen = true; newName = file.replace(/\.pdf$/i, '')">🪪 改名迁移</button>
+      <button v-if="!paper.queued" class="ghost small" title="加入阅读队列（左侧智能集合）" @click="toggleQueue">📥 加队列</button>
+      <template v-else>
+        <button class="small q-on" title="点击移出阅读队列" @click="toggleQueue">📥 在队列</button>
+        <button class="ghost small" title="标记读完：移出队列并记入阅读记录" @click="doneReading">✅ 读完</button>
+      </template>
       <button class="ghost small" @click="del" title="移入回收站（可还原）">🗑 删除文献</button>
       <span v-if="paper.ref?.verified" class="chip green">已核对</span>
     </div>
@@ -209,6 +229,7 @@ function windowOpen(url) { window.open(url, "_blank") }
 .head-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .page-title { font-size: 19px; flex: 1; min-width: 300px; }
 .ops { display: flex; gap: 6px; padding: 10px 12px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
+.q-on { background: var(--primary-soft); color: var(--primary); }
 .cite-panel, .edit-panel { padding: 12px 14px; margin-bottom: 10px; }
 .cite-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 .cite-tip { margin-top: 8px; color: var(--ok); font-size: 12.5px; }
