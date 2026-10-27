@@ -41,6 +41,14 @@ async function doneReading() {
   })
   await refreshData()
 }
+// 人工评注（老版功能补齐 2026-10-27）：prompt 编辑，留空=清除
+function editComment() {
+  const t = prompt("评注（显示在卡片上，留空清除）：", props.paper.comment || "")
+  if (t === null) return   // 取消不动
+  apiPost("/api/meta", { file: props.paper.file, patch: { comment: t } })
+    .then(refreshData)
+    .catch(e => alert("评注保存失败：" + e.message))
+}
 function openPdf() {
   if (props.paper.path) window.open("/open?path=" + encodeURIComponent(props.paper.path), "_blank")
 }
@@ -83,6 +91,7 @@ async function del() { await deletePaperFlow(props.paper) }
       <button v-if="!paper.queued" class="ghost small" title="加入阅读队列（左侧智能集合）" @click="toggleQueue">📥 加队列</button>
       <button v-else class="small q-on" title="点击移出阅读队列" @click="toggleQueue">📥 在队列</button>
       <button v-if="paper.queued" class="ghost small" title="标记读完：移出队列并记入阅读记录" @click="doneReading">✅ 读完</button>
+      <button class="ghost small" :title="paper.comment ? '修改评注' : '添加评注（显示在卡片上）'" @click="editComment">{{ paper.comment ? "💬 改评注" : "💬 评注" }}</button>
       <button class="ghost small pc-del" title="删除（移入回收站，可还原）" @click="del">🗑</button>
       <span v-if="paper.ref?.doi" class="mono muted pc-doi" :title="paper.ref.doi">DOI {{ paper.ref.doi }}</span>
     </div>
