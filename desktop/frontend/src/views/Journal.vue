@@ -1,61 +1,211 @@
 <script setup>
-// Journal.vue — 探索笔记：列表 / 查看(marked 渲染) / 编辑(textarea+预览，乐观锁) / 新建 / 删除入回收站
-import { computed, ref, onMounted } from "vue"
+// Journal.vue — 探索笔记：列表 / 查看(marked+图片代理+@文献) / 编辑(Vditor 即时渲染) / 回收站
+// 2026-10-27 编辑器全面升级（对标 Typora/Obsidian Live Preview，老版验证过的 Vditor 配置）：
+// IR 即时渲染（无分屏）+ 工具栏 + KaTeX 公式 + 停止输入 1s 自动保存（乐观锁）+
+// Ctrl+S 立即保存 + 粘贴截图落盘附件 + 粘贴本地图片路径转引用 + 字数统计 + 全屏
+import { computed, ref, nextTick, onUnmounted, onMounted } from "vue"
 import { apiGet, apiPost } from "../api"
-
-const loadScriptOnce = src => new Promise((ok, no) => {
-  if (document.querySelector(`script[src="${src}"]`)) return ok()
-  const s = document.createElement("script")
-  s.src = src; s.onload = ok; s.onerror = () => no(new Error("加载失败: " + src))
-  document.head.appendChild(s)
-})
+import { state } from "../store"
 
 const topics = ref([])
 const current = ref(null)      // { name, text, mtime }
 const editing = ref(false)
-const draft = ref("")
 const baseMtime = ref("")
 const searchQ = ref("")
 const searchRes = ref(null)
 const newTopic = ref("")
-const status = ref("")
+const estatus = ref("")
+
+let vd = null                  // Vditor 实例
+let saveTimer = null
+let dirty = false
+
+// ---- Vditor 懒加载（~800KB，首次编辑才注入；资源走 /static/vditor 本地化，离线可用）----
+let _vdLoading = null
+function loadVditor() {
+  if (window.Vditor) return Promise.resolve()
+  if (_vdLoading) return _vdLoading
+  _vdLoading = new Promise(res => {
+    const css = document.createElement("link")
+    css.rel = "stylesheet"; css.href = "/static/vditor/index.css"
+    document.head.appendChild(css)
+    const s = document.createElement("script")
+    s.src = "/static/vditor/index.min.js"; s.onload = res
+    document.head.appendChild(s)
+  })
+  return _vdLoading
+}
+
+// ---- 图片路径互转（编辑画布走 /jimg 代理显示；存盘还原原文路径）----
+const jImgUrl = p => "/jimg/?path=" + encodeURIComponent(p)
+function jToEdit(md) {
+  return String(md).replace(/(!\[[^\]]*\]\()([^)]+)(\))/g, (m, a, p, b) =>
+    /^(https?:|data:|#|\/)/.test(p.trim()) ? m : a + jImgUrl(p.trim()) + b)
+}
+function jFromEdit(md) {
+  return String(md).replace(/(!\[[^\]]*\]\()([^)]+)(\))/g, (m, a, p, b) => {
+    p = p.trim()
+    if (p.includes("/jimg/?path=")) {
+      return a + decodeURIComponent(p.split("/jimg/?path=")[1].split("&")[0]) + b
+    }
+    return m
+  })
+}
+
+// ---- 查看态渲染：图片代理 + @文献 chip ----
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])) }
+function findPaper(name) {
+  for (const t of state.data?.topics || [])
+    for (const p of t.papers)
+      if (p.file.toLowerCase() === name.toLowerCase()) return p
+  return null
+}
+function mdHtml(text) {
+  if (!window.marked) return "<pre>" + esc(text || "") + "</pre>"
+  let html = window.marked.parse(String(text || ""))
+  // 相对/绝对路径图片 → /jimg 代理（已带 http/data// 的不动）
+  html = html.replace(/(<img[^>]*src=")([^"]+)(")/g, (m, a, p, b) =>
+    /^(https?:|data:|#|\/)/.test(p.trim()) ? m : a + jImgUrl(p.trim()) + b)
+  // @<库内 pdf 文件名> → 可点 chip 跳工作台；未命中灰色待补
+  html = html.replace(/@([^\s@][^\n@]*?\.pdf)\b/gi, (m, name) => {
+    const p = findPaper(name.trim())
+    return p
+      ? `<a class="jr-cite" href="#/workbench/${encodeURIComponent(p.file)}" title="打开文献工作台">📄 ${esc(p.author_year)} — ${esc(p.keywords)}</a>`
+      : `<span class="jr-cite miss" title="库内未找到同名 PDF，请核对文件名">${esc(name.trim())}</span>`
+  })
+  return html
+}
 
 async function loadList() {
   topics.value = await apiGet("/api/journal")
 }
 onMounted(async () => {
   await loadList()
-  try { await loadScriptOnce("/static/marked.min.js") } catch { /* 渲染降级纯文本 */ }
+  try {
+    await new Promise((ok, no) => {
+      if (document.querySelector('script[src="/static/marked.min.js"]')) return ok()
+      const s = document.createElement("script")
+      s.src = "/static/marked.min.js"; s.onload = ok; s.onerror = () => no(new Error("marked 加载失败"))
+      document.head.appendChild(s)
+    })
+  } catch { /* 渲染降级纯文本 */ }
 })
 
 async function open(t) {
+  await flushSave()
+  destroyVd()
   const d = await apiGet("/api/journal/file?name=" + encodeURIComponent(t.file || t.name || t))
-  if (d.error) { status.value = d.error; return }
+  if (d.error) { estatus.value = d.error; return }
   current.value = d
   editing.value = false
 }
-function mdHtml(text) {
-  return window.marked ? window.marked.parse(text || "") : "<pre>" + text + "</pre>"
+function destroyVd() {
+  if (vd) { try { vd.destroy() } catch { } vd = null }
+  dirty = false
 }
-function startEdit() { draft.value = current.value.text; baseMtime.value = current.value.mtime; editing.value = true }
-async function save(force = false) {
+
+// ---- 编辑：Vditor IR ----
+async function startEdit() {
+  editing.value = true
+  estatus.value = "编辑器加载中…"
+  baseMtime.value = current.value.mtime
+  try { await loadVditor() } catch (e) {
+    estatus.value = "编辑器加载失败：" + e.message + "（检查 /static/vditor 资产）"
+    return
+  }
+  await nextTick()
+  const el = document.getElementById("jr-vditor")
+  if (!el) return
+  vd = new window.Vditor("jr-vditor", {
+    mode: "ir",                     // 即时渲染（Typora 式，无分屏）
+    cdn: "/static/vditor",
+    lang: "zh_CN",
+    cache: { enable: false },
+    value: jToEdit(current.value.text || ""),
+    height: Math.max(480, window.innerHeight - 280),
+    placeholder: "记录探索过程…（Markdown 即时渲染，$公式$ 支持，粘贴截图自动落盘）",
+    toolbar: ["headings", "bold", "italic", "strike", "|", "list", "ordered-list", "check",
+              "quote", "code", "link", "table", "|", "undo", "redo", "fullscreen"],
+    preview: { math: { engine: "KaTeX", inlineMath: [["$", "$"], ["\\(", "\\)"]] } },
+    counter: { enable: true },
+    input: () => {
+      dirty = true
+      estatus.value = "未保存更改…"
+      clearTimeout(saveTimer)
+      saveTimer = setTimeout(doSave, 1000)   // 停止输入 1s 自动写回
+    },
+    upload: {
+      handler: async files => {   // Ctrl+V 截图 → 落盘 附件/<主题>/ 并插入引用
+        const f = files && files[0]
+        if (!f || !f.type || !f.type.startsWith("image/")) return ""
+        const dataUrl = await new Promise(res => {
+          const r = new FileReader()
+          r.onload = () => res(r.result)
+          r.readAsDataURL(f)
+        })
+        const r = await apiPost("/api/journal/paste-image", { name: current.value.name, dataURL: dataUrl })
+        if (r.ok && r.path) return `![截图](${r.path})`
+        alert("截图保存失败：" + (r.error || "未知错误"))
+        return ""
+      },
+    },
+  })
+  // Ctrl+S 立即保存；粘贴本地图片路径文本 → 转引用（vditor 自身只插纯文本）
+  el.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); flushSave() }
+  }, true)
+  el.addEventListener("paste", e => {
+    const items = [...((e.clipboardData && e.clipboardData.items) || [])]
+    if (items.some(i => i.type && i.type.startsWith("image/"))) return   // 截图走 vditor upload
+    const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || ""
+    const m = text.trim().match(/^"?(.+?\.(?:png|jpe?g|gif|webp|bmp|svg))"?$/i)
+    if (m && /^[A-Za-z]:[\\/]/.test(m[1]) && vd) {
+      e.preventDefault(); e.stopPropagation()
+      vd.insertValue(`![粘贴图片](${m[1].replace(/\\/g, "/")})\n`)
+    }
+  }, true)
+  estatus.value = "自动保存已开启：停止输入约 1 秒后写回文件（Ctrl+S 立即保存）"
+}
+
+async function doSave(force = false) {
+  if (!vd) return
+  const text = jFromEdit(vd.getValue())
   try {
     const r = await apiPost("/api/journal/save",
-      { name: current.value.name, text: draft.value, base_mtime: baseMtime.value, force })
-    current.value.mtime = r.mtime; current.value.text = draft.value
-    editing.value = false; status.value = "✓ 已保存"
-    setTimeout(() => status.value = "", 1500)
-    await loadList()
+      { name: current.value.name, text, base_mtime: baseMtime.value, force })
+    current.value.mtime = r.mtime
+    current.value.text = text
+    baseMtime.value = r.mtime
+    dirty = false
+    estatus.value = "✓ 已自动保存 " + new Date().toLocaleTimeString()
+    clearTimeout(saveTimer)
   } catch (e) {
     const d = e.payload || {}
     if (d.conflict) {
-      if (confirm("内容已在别处被修改。确定覆盖保存？")) return save(true)
-      current.value.text = d.text; current.value.mtime = d.mtime; editing.value = false
+      dirty = false
+      if (confirm("内容已在别处被修改。确定覆盖保存？")) {
+        baseMtime.value = d.mtime
+        return doSave(true)
+      }
+      current.value.text = d.text; current.value.mtime = d.mtime
+      editing.value = false; destroyVd()
       return
     }
-    status.value = "保存失败：" + e.message
+    estatus.value = "保存失败：" + e.message + "（将重试）"
+    saveTimer = setTimeout(doSave, 3000)
   }
 }
+async function flushSave() {
+  clearTimeout(saveTimer)
+  if (dirty && vd) await doSave()
+}
+function cancelEdit() {
+  if (dirty && !confirm("有未保存的更改，确定放弃？")) return
+  editing.value = false
+  destroyVd()
+}
+onUnmounted(() => { flushSave(); destroyVd() })
+
 async function createTopic() {
   const t = newTopic.value.trim()
   if (!t) return
@@ -65,8 +215,9 @@ async function createTopic() {
 }
 async function remove() {
   if (!current.value || !confirm("删除主题「" + current.value.name + "」？（移入回收站，附件随迁）")) return
+  await flushSave()
   const r = await apiPost("/api/journal/delete", { name: current.value.name })
-  status.value = r.ok === false ? "删除失败：" + (r.error || "") : "已移入回收站"
+  estatus.value = r.ok === false ? "删除失败：" + (r.error || "") : "已移入回收站"
   current.value = null
   await loadList()
 }
@@ -74,6 +225,7 @@ async function doSearch() {
   if (!searchQ.value.trim()) { searchRes.value = null; return }
   searchRes.value = await apiGet("/api/journal/search?q=" + encodeURIComponent(searchQ.value))
 }
+const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
 </script>
 
 <template>
@@ -101,21 +253,21 @@ async function doSearch() {
     </aside>
 
     <section class="jl-main">
-      <div v-if="status" class="jl-status muted small">{{ status }}</div>
       <template v-if="current">
         <div class="jl-bar card">
           <b>{{ current.name }}</b>
           <span class="muted small">更新 {{ current.mtime }}</span>
+          <span v-if="estatus" class="jl-status muted small">{{ estatus }}</span>
           <span style="flex:1"></span>
           <button v-if="!editing" class="primary small" @click="startEdit">✎ 编辑</button>
           <template v-else>
-            <button class="primary small" @click="save()">保存</button>
-            <button class="small" @click="editing = false">取消</button>
+            <button class="primary small" @click="flushSave()">保存</button>
+            <button class="small" @click="cancelEdit">完成编辑</button>
           </template>
           <button class="ghost small" @click="remove">🗑 删除</button>
         </div>
         <div v-if="!editing" class="card jl-doc" v-html="mdHtml(current.text)"></div>
-        <textarea v-else v-model="draft" class="jl-editor"></textarea>
+        <div v-else id="jr-vditor" class="jl-vditor" :style="{ height: vdHeight }"></div>
       </template>
       <div v-else class="empty-box">左侧选择或新建主题</div>
     </section>
@@ -136,14 +288,18 @@ async function doSearch() {
 .jl-item.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
 .ji-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jl-main { flex: 1; min-width: 0; }
-.jl-status { margin-bottom: 8px; }
-.jl-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 10px; }
+.jl-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 10px; flex-wrap: wrap; }
+.jl-status { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jl-doc { padding: 18px 22px; font-size: 13.5px; line-height: 1.75; }
 .jl-doc :deep(h1) { font-size: 18px; margin: 14px 0 8px; }
 .jl-doc :deep(h2) { font-size: 15.5px; margin: 12px 0 6px; }
 .jl-doc :deep(p) { margin: 6px 0; }
 .jl-doc :deep(img) { max-width: 100%; border-radius: var(--radius-s); }
 .jl-doc :deep(code) { font-family: var(--font-mono); background: var(--bg-soft); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
-.jl-editor { width: 100%; min-height: 60vh; font-family: var(--font-mono); font-size: 13px; padding: 14px;
-  border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg-card); color: var(--text); resize: vertical; }
+.jl-doc :deep(.jr-cite) { display: inline-flex; align-items: center; gap: 4px; margin: 0 3px;
+  padding: 1px 9px; border-radius: 999px; font-size: 12px; text-decoration: none;
+  background: var(--primary-soft); color: var(--primary); border: 1px solid transparent; }
+.jl-doc :deep(.jr-cite:hover) { border-color: var(--primary); }
+.jl-doc :deep(.jr-cite.miss) { background: var(--bg-soft); color: var(--text-3); border: 1px dashed var(--border-strong); }
+.jl-vditor { border-radius: var(--radius); overflow: hidden; border: 1px solid var(--border); }
 </style>
