@@ -1,6 +1,6 @@
 <script setup>
 // Todos.vue — 手动待办（2026-10-27 重制：暖色界面，与问题反馈拆分）
-// 功能：手写待办/完成态/备注/紧急度/截止日/到期提醒(徽标+横幅在 App)/结果链接/两类分类
+// + 📔 科研日记（2026-10-27）：完成待办 × 阅读记录按日期分组的回顾视图
 import { computed, reactive, ref } from "vue"
 import { apiPost } from "../api"
 import { state } from "../store"
@@ -9,6 +9,39 @@ import LinkPicker from "../components/LinkPicker.vue"
 const CATS = { daily: "🌤 日常事务", research: "🔬 科研任务" }
 const URGENCY = [["0", "普通"], ["1", "急"], ["2", "紧急"]]
 const todayStr = new Date().toISOString().slice(0, 10)
+
+// ---- 顶层视图：待办 / 科研日记 ----
+const view = ref("todo")
+
+// ---- 日记：完成待办 + 阅读记录，按日期分组 ----
+const diary = computed(() => {
+  const items = []
+  for (const t of tasks.value) {
+    if (t.done && t.done_at) {
+      items.push({ kind: "todo", ts: t.done_at, date: t.done_at.slice(0, 10),
+        text: t.text, cat: t.cat, link: t.link || "", note: t.note || "" })
+    }
+  }
+  for (const r of (state.data?.read_log || [])) {
+    if (!r.ts) continue
+    items.push({ kind: "read", ts: r.ts, date: r.ts.slice(0, 10),
+      text: r.title || r.file, topic: r.topic || "", link: "" })
+  }
+  items.sort((a, b) => b.ts.localeCompare(a.ts))
+  const groups = []
+  const yest = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+  for (const it of items) {
+    let g = groups.find(x => x.date === it.date)
+    if (!g) {
+      const label = it.date === todayStr ? "今天" : it.date === yest ? "昨天" : it.date
+      g = { date: it.date, label, items: [] }
+      groups.push(g)
+    }
+    g.items.push(it)
+  }
+  return groups
+})
+const diaryTotal = computed(() => diary.value.reduce((n, g) => n + g.items.length, 0))
 
 // ---- 列表 ----
 const tab = ref("all")
@@ -73,14 +106,53 @@ const sysTodos = computed(() => state.data?.todos || [])
 <template>
   <div class="todo-wrap">
     <div class="t-head">
-      <h1 class="page-title">我的待办</h1>
-      <span class="w-chip soft">未完成 {{ open_.length }}</span>
-      <span v-if="state.dueAlert" class="w-chip hot" title="今天到期与逾期的未完成待办">⏰ {{ state.dueAlert }} 项到期</span>
+      <h1 class="page-title">{{ view === "todo" ? "我的待办" : "科研日记" }}</h1>
+      <span v-if="view === 'todo'" class="w-chip soft">未完成 {{ open_.length }}</span>
+      <span v-if="view === 'todo' && state.dueAlert" class="w-chip hot" title="今天到期与逾期的未完成待办">⏰ {{ state.dueAlert }} 项到期</span>
+      <span v-if="view === 'diary'" class="w-chip soft">共 {{ diaryTotal }} 条记录</span>
       <span style="flex:1"></span>
-      <button class="w-tab" :class="{ on: showDone }" @click="showDone = !showDone">
-        已完成 {{ doneList.length }} {{ showDone ? "▾" : "▸" }}
-      </button>
+      <div class="t-view-tabs">
+        <button class="w-tab" :class="{ on: view === 'todo' }" @click="view = 'todo'">✅ 待办</button>
+        <button class="w-tab" :class="{ on: view === 'diary' }" @click="view = 'diary'">📔 科研日记</button>
+        <button v-if="view === 'todo'" class="w-tab" :class="{ on: showDone }" @click="showDone = !showDone">
+          已完成 {{ doneList.length }} {{ showDone ? "▾" : "▸" }}</button>
+      </div>
     </div>
+
+    <!-- ============ 科研日记 ============ -->
+    <template v-if="view === 'diary'">
+      <p class="muted small" style="margin-bottom:12px">
+        按日期回顾完成的待办与读完的文献——科研路上的每一天都算数。
+      </p>
+      <div v-if="diary.length" class="d-list">
+        <div v-for="g in diary" :key="g.date" class="d-day">
+          <div class="d-date">
+            <b>{{ g.label }}</b>
+            <span class="muted small">{{ g.items.filter(i => i.kind === "todo").length }} 项完成 · {{ g.items.filter(i => i.kind === "read").length }} 篇读完</span>
+          </div>
+          <div v-for="(it, i) in g.items" :key="i" class="d-item">
+            <span class="d-time muted small">{{ it.ts.slice(11) }}</span>
+            <span class="d-ico">{{ it.kind === "todo" ? "✅" : "📖" }}</span>
+            <div class="d-body">
+              <div class="d-text">{{ it.text }}</div>
+              <div class="d-metas">
+                <span v-if="it.kind === 'todo'" class="w-chip soft">{{ CATS[it.cat] || it.cat }}</span>
+                <span v-else-if="it.topic" class="w-chip soft">{{ it.topic }}</span>
+                <span v-if="it.note" class="muted small">{{ it.note }}</span>
+                <button v-if="it.link" class="w-chip link" :title="it.link" @click="openLink(it.link)">📎 {{ it.link.split('/').pop() }}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-else class="t-empty">
+        日记还是空的 🌱<br />
+        <span class="muted small">完成第一批待办、读完第一篇文献后，这里会记下每一天</span>
+      </div>
+    </template>
+
+    <!-- ============ 待办 ============ -->
+    <template v-else>
 
     <div class="t-tabs">
       <button v-for="(label, k) in CATS" :key="k" class="w-tab" :class="{ on: tab === k }" @click="tab = k">
@@ -169,6 +241,7 @@ const sysTodos = computed(() => state.data?.todos || [])
         <span>· {{ s.text }}</span><span class="muted small">{{ s.src }}</span>
       </div>
     </div>
+    </template>
 
     <LinkPicker :show="!!pickerFor" @close="pickerFor = ''" @pick="v => { setLink(v); pickerFor = '' }" />
   </div>
@@ -199,6 +272,21 @@ const sysTodos = computed(() => state.data?.todos || [])
 
 .page-title { font-size: 21px; margin: 0; color: var(--w-text); }
 .t-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.t-view-tabs { display: flex; gap: 8px; }
+
+/* —— 科研日记 —— */
+.d-list { display: flex; flex-direction: column; gap: 18px; }
+.d-day { background: var(--w-card); border: 1px solid var(--w-border);
+  border-radius: 14px; padding: 14px 16px; box-shadow: var(--w-shadow); }
+.d-date { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px;
+  padding-bottom: 8px; border-bottom: 1px dashed var(--w-border-2); font-size: 15px; color: var(--w-text); }
+.d-item { display: flex; gap: 10px; align-items: flex-start; padding: 7px 4px; border-radius: 10px; }
+.d-item:hover { background: var(--w-card-2); }
+.d-time { width: 42px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.d-ico { flex-shrink: 0; }
+.d-body { flex: 1; min-width: 0; }
+.d-text { font-size: 14px; line-height: 1.55; color: var(--w-text); }
+.d-metas { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
 .t-tabs { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .w-tab {
   border: 1px solid var(--w-border); background: var(--w-card); color: var(--w-text-2);
