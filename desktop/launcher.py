@@ -172,9 +172,12 @@ class _FloatApi:
 
     def _smart_resize(self, w: int, h: int) -> None:
         """缩放并把窗口夹回所在显示器的工作区内（2026-11-01 用户需求：
-        球贴桌面右/下边缘展开不得越界）。移动+缩放一次 SetWindowPos 完成，
-        取 MonitorFromWindow→GetMonitorInfoW 的 rcWork（多显示器各自正确）。
-        找不到 HWND（异常/非 Windows）时退回 pywebview resize。"""
+        球贴桌面右/下边缘展开不得越界）。
+        尺寸必须交给 pywebview resize——其入参是逻辑像素，内部乘 _scale 转
+        物理（裸 SetWindowPos 传物理像素，高 DPI 屏上卡片会缩小，当日回归
+        即此因）；Win32 只做 move-only 的"夹回工作区"（物理像素、同进程
+        DPI 感知一致）。取 MonitorFromWindow→GetMonitorInfoW 的 rcWork
+        （多显示器各自正确）。异常时退回裸 resize。"""
         try:
             import ctypes
             from ctypes import wintypes
@@ -189,10 +192,13 @@ class _FloatApi:
                             ("rcWork", _RECT), ("dwFlags", wintypes.DWORD)]
 
             hwnd = self._find_hwnd()
-            if not hwnd:
+            if not hwnd or not self._win:
                 raise OSError("悬浮窗不可见（找不到 HWND）")
             if u32.IsIconic(wintypes.HWND(hwnd)):
                 u32.ShowWindow(wintypes.HWND(hwnd), 9)   # SW_RESTORE：最小化态先恢复再定位
+            # 1) 尺寸：pywebview 语义（逻辑像素 → 物理，与 create_window 同源）
+            self._win.resize(w, h)
+            # 2) 位置：贴边时夹回工作区（move-only，不动尺寸）
             wr = _RECT()
             if not u32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(wr)):
                 raise OSError("GetWindowRect 失败")
@@ -202,10 +208,12 @@ class _FloatApi:
             if not u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
                 raise OSError("GetMonitorInfoW 失败")
             wa = mi.rcWork
-            # 目标：保持左上角尽量不动，但整体不出工作区；窗口比工作区大时贴左/上
-            x = max(wa.left, min(wr.left, wa.right - w))
-            y = max(wa.top, min(wr.top, wa.bottom - h))
-            u32.SetWindowPos(wintypes.HWND(hwnd), None, x, y, w, h, 0x0004)  # SWP_NOZORDER
+            ww, wh = wr.right - wr.left, wr.bottom - wr.top
+            x = max(wa.left, min(wr.left, wa.right - ww))
+            y = max(wa.top, min(wr.top, wa.bottom - wh))
+            if (x, y) != (wr.left, wr.top):
+                u32.SetWindowPos(wintypes.HWND(hwnd), None, x, y, 0, 0,
+                                 0x0005)   # SWP_NOSIZE | SWP_NOZORDER
         except Exception:
             try:
                 if self._win:
