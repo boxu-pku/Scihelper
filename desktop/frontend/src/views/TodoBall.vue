@@ -1,14 +1,22 @@
 <script setup>
 // TodoBall.vue — 悬浮球（#/todoball，78×78 无边框小窗）：数字徽标常驻，点击展开
-import { computed, onMounted } from "vue"
+// 2026-11-01：拖拽不再误触展开——球体是拖动区，拖完松手浏览器仍会在按钮上
+// 补发 click（窗口随鼠标平移，视口坐标全程不变，clientX 判不了位移），
+// 必须用屏幕坐标：按下点 screenX/Y 与 click 时位移 >6px 视为拖拽，忽略。
+import { computed, onMounted, reactive } from "vue"
 import { state, refreshTasks, nav } from "../store"
 
 onMounted(refreshTasks)
 const open_ = computed(() => (state.tasks || []).filter(t => !t.done))
 const dueN = computed(() => state.dueAlert || 0)
 
-async function expandToWin() {
-  try { await window.pywebview?.api?.expand() } catch (e) { /* 非 float 宿主 */ }
+const press = reactive({ x: 0, y: 0 })
+function onDown(e) { press.x = e.screenX; press.y = e.screenY }
+
+async function expandToWin(e) {
+  // e.detail=0 是键盘合成的 click（无鼠标轨迹），不作拖拽判定
+  if (e && e.detail && (Math.abs(e.screenX - press.x) > 6 || Math.abs(e.screenY - press.y) > 6)) return
+  try { await window.pywebview?.api?.expand() } catch (err) { /* 非 float 宿主 */ }
   nav("/todofloat")
 }
 </script>
@@ -16,7 +24,8 @@ async function expandToWin() {
 <template>
   <div class="ball-wrap">
     <div class="ball pywebview-drag-region" :class="{ due: dueN > 0 }">
-      <button class="ball-core" title="点击展开待办小窗（拖动球身可移动）" @click="expandToWin">
+      <button class="ball-core" title="点击展开待办小窗（拖动球身可移动）"
+              @mousedown="onDown" @click="expandToWin">
         <span class="ball-num">{{ open_.length > 9 ? "9+" : open_.length }}</span>
         <span class="ball-sub">待办</span>
         <span v-if="dueN" class="ball-dot" :title="dueN + ' 项到期'">{{ dueN > 9 ? "9+" : dueN }}</span>
