@@ -52,7 +52,8 @@ async def api_tasks_post(request: Request):
                 raise ValueError("待办内容为空")
             t = data.task_add(b.get("text"), b.get("cat") or "daily",
                               b.get("urgency") or 0, b.get("due") or "",
-                              b.get("note") or "")
+                              b.get("note") or "", b.get("color") or "",
+                              b.get("minutes") or "")
         elif act == "update":
             if not b.get("id"):
                 raise ValueError("缺少 id")
@@ -151,6 +152,56 @@ def api_pickfile(request: Request):
     except Exception:
         path = ""
     return lit_json({"path": path})
+
+
+# ------------------------------------------------ 悬浮窗开机自启（2026-11-01）
+
+_AS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_AS_NAME = "LitTodoFloat"
+
+
+def _as_cmd() -> str:
+    """Run 键命令：wscript 隐形拉起 待办悬浮窗.vbs（与桌面快捷方式同一链路）。"""
+    vbs = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", "待办悬浮窗.vbs"))
+    if not os.path.isfile(vbs):
+        raise ValueError("找不到 待办悬浮窗.vbs")
+    return 'wscript.exe "%s"' % vbs
+
+
+@router.get("/api/float/autostart")
+def api_float_autostart_get():
+    """查询悬浮窗开机自启状态（HKCU Run 键）。"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AS_KEY) as k:
+            cmd, _ = winreg.QueryValueEx(k, _AS_NAME)
+        return lit_json({"enabled": True, "cmd": cmd})
+    except FileNotFoundError:
+        return lit_json({"enabled": False, "cmd": ""})
+    except OSError as e:
+        return lit_json({"ok": False, "error": str(e)}, 500)
+
+
+@router.post("/api/float/autostart")
+async def api_float_autostart_post(request: Request):
+    """开/关悬浮窗开机自启：写/删 HKCU Run 键（当前用户，无需管理员）。"""
+    try:
+        b = await _body(request)
+        import winreg
+        if b.get("on"):
+            cmd = _as_cmd()
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AS_KEY, 0,
+                                winreg.KEY_SET_VALUE) as k:
+                winreg.SetValueEx(k, _AS_NAME, 0, winreg.REG_SZ, cmd)
+            return lit_json({"ok": True, "enabled": True, "cmd": cmd})
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AS_KEY, 0,
+                            winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, _AS_NAME)
+        return lit_json({"ok": True, "enabled": False, "cmd": ""})
+    except FileNotFoundError:
+        return lit_json({"ok": True, "enabled": False, "cmd": ""})   # 删不存在的键=已关
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 500)
 
 
 @router.get("/api/browse")

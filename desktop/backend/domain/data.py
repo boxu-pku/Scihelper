@@ -631,11 +631,14 @@ def remove_wishlist(ts):
 
 
 # ------------------------------------------- 2026-10-27：手动待办（待办页重制）
-# 结构：{id, text, note, done, done_at, cat(daily|research), urgency(0普通/1急/2紧急),
-#        due(YYYY-MM-DD|空), link(库内相对路径|空), created, updated}
+# 结构：{id, text, note, done, done_at, cat(daily|research|meeting), urgency(0普通/1急/2紧急),
+#        due(YYYY-MM-DD|空), link(库内相对路径|空), color(#rrggbb|空=自动),
+#        minutes(会议纪要|空), created, updated}
+# 2026-11-01：cat 增 meeting 会议子类（写会后总结）；color 圆圈手动填色。
 
-TASK_CATS = ("daily", "research")
+TASK_CATS = ("daily", "research", "meeting")
 _DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_COLOR_RX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 def _task_id():
@@ -643,7 +646,7 @@ def _task_id():
     return "t" + datetime.now().strftime("%Y%m%d%H%M%S") + f"{random.randint(10, 99)}"
 
 
-def task_add(text, cat="daily", urgency=0, due="", note=""):
+def task_add(text, cat="daily", urgency=0, due="", note="", color="", minutes=""):
     with _lock:
         doc = load()
         t = {
@@ -653,7 +656,10 @@ def task_add(text, cat="daily", urgency=0, due="", note=""):
             "cat": cat if cat in TASK_CATS else "daily",
             "urgency": max(0, min(2, int(urgency or 0))),
             "due": due if _DATE_RX.match(str(due or "")) else "",
-            "link": "", "created": _now(), "updated": _now(),
+            "link": "",
+            "color": color if _COLOR_RX.match(str(color or "")) else "",
+            "minutes": str(minutes or "").strip()[:8000],
+            "created": _now(), "updated": _now(),
         }
         doc.setdefault("tasks", []).insert(0, t)
         _save_locked(doc)
@@ -661,7 +667,7 @@ def task_add(text, cat="daily", urgency=0, due="", note=""):
 
 
 def task_update(tid, patch):
-    """白名单字段更新：text/note/cat/urgency/due/link。"""
+    """白名单字段更新：text/note/cat/urgency/due/link/color/minutes。"""
     with _lock:
         doc = load()
         for t in doc.get("tasks", []):
@@ -675,6 +681,10 @@ def task_update(tid, patch):
                 t["note"] = str(patch["note"] or "").strip()[:1000]
             if "cat" in patch and patch["cat"] in TASK_CATS:
                 t["cat"] = patch["cat"]
+            if "color" in patch:
+                t["color"] = patch["color"] if _COLOR_RX.match(str(patch["color"] or "")) else ""
+            if "minutes" in patch:
+                t["minutes"] = str(patch["minutes"] or "").strip()[:8000]
             if "urgency" in patch:
                 t["urgency"] = max(0, min(2, int(patch["urgency"] or 0)))
             if "due" in patch:

@@ -1,11 +1,12 @@
 <script setup>
 // TodoFloat.vue — 待办悬浮小窗（#/todofloat，launcher --float）：随记随看
 // 2026-10-27：无边框自绘标题栏（拖动/置顶切换/收成悬浮球/关闭，pywebview js_api）
-import { computed, reactive, ref } from "vue"
-import { apiPost } from "../api"
+// 2026-11-01：圆形打勾（填色：紧急红/会议蓝/手动色）＋📅会议类＋📝纪要预览＋开机自启开关
+import { computed, onMounted, reactive, ref } from "vue"
+import { apiGet, apiPost } from "../api"
 import { state, refreshTasks, nav } from "../store"
 
-const CATS = { daily: "🌤 日常", research: "🔬 科研" }
+const CATS = { daily: "🌤 日常", research: "🔬 科研", meeting: "📅 会议" }
 const URGENCY = [["0", "普通"], ["1", "急"], ["2", "紧急"]]
 const todayStr = new Date().toISOString().slice(0, 10)
 refreshTasks()
@@ -24,6 +25,30 @@ async function toggleTop() {
   await japi("set_top", topped.value)
 }
 async function closeApp() { await japi("close_app") }
+
+// 开机自启（HKCU Run，与主页面同一开关）
+const autoStart = ref(false)
+const autoStartKnown = ref(false)
+onMounted(async () => {
+  try { autoStart.value = !!(await apiGet("/api/float/autostart")).enabled } catch { /* 保持关 */ }
+  autoStartKnown.value = true
+})
+async function toggleAutoStart() {
+  try { const d = await apiPost("/api/float/autostart", { on: !autoStart.value }); autoStart.value = !!d.enabled }
+  catch (e) { /* 悬浮窗静默 */ }
+}
+
+function ringColor(t) {
+  if (t.color) return t.color
+  if ((t.urgency || 0) >= 2) return "#c74e2c"
+  if (t.cat === "meeting") return "#3b7dd8"
+  return ""
+}
+function ringStyle(t) {
+  const c = ringColor(t)
+  if (!c) return {}
+  return t.done ? { background: c, borderColor: c } : { borderColor: c, background: c + "26" }
+}
 
 const tab = ref("all")
 const tasks = computed(() => (state.tasks || []).filter(t => !t.done))
@@ -50,6 +75,10 @@ async function openTask(id) {
   try { await apiPost("/api/tasks", { action: "open", id }) }
   catch (e) { /* 悬浮窗静默 */ }
 }
+// 会议纪要：点击 📝 展开/收起预览（只读——细编辑去主界面）
+const peek = ref("")
+function togglePeek(id) { peek.value = peek.value === id ? "" : id }
+const peekText = computed(() => (state.tasks || []).find(t => t.id === peek.value)?.minutes || "")
 </script>
 
 <template>
@@ -57,6 +86,8 @@ async function openTask(id) {
     <div class="f-titlebar pywebview-drag-region">
       <b>📌 我的待办</b>
       <span class="f-tb-btns" @mousedown.stop>
+        <button v-if="autoStartKnown" class="f-tb" :title="autoStart ? '开机自启：开（点击关闭）' : '开机自启：关（点击开启）'"
+                @click="toggleAutoStart">🚀</button>
         <button v-if="hasApi" class="f-tb" :title="topped ? '取消置顶' : '窗口置顶'" @click="toggleTop">{{ topped ? "📌" : "📌̸" }}</button>
         <button v-if="hasApi" class="f-tb" title="收成悬浮球" @click="shrinkToBall">⚪</button>
         <button v-if="hasApi" class="f-tb f-tb-x" title="关闭悬浮窗" @click="closeApp">✕</button>
@@ -65,27 +96,35 @@ async function openTask(id) {
     <div class="f-head">
       <span v-if="state.dueAlert" class="f-chip hot">⏰ {{ state.dueAlert }}</span>
       <span class="f-chip">{{ tasks.length }} 项</span>
+      <span v-if="autoStartKnown && autoStart" class="f-chip meet">🚀 开机自启</span>
     </div>
     <div class="f-tabs">
       <button v-for="(label, k) in CATS" :key="k" class="f-tab" :class="{ on: tab === k }" @click="tab = k">{{ label }} {{ cnt(k) }}</button>
       <button class="f-tab" :class="{ on: tab === 'all' }" @click="tab = 'all'">全部</button>
     </div>
     <div class="f-add">
-      <input v-model="nw.text" placeholder="记一条…（Enter）" @keydown.enter="add" />
+      <input v-model="nw.text" placeholder="记一条…（Enter）" @keydown.enter.prevent="add" />
       <select v-model="nw.cat"><option v-for="(l, k) in CATS" :key="k" :value="k">{{ l }}</option></select>
       <select v-model="nw.urgency"><option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option></select>
     </div>
     <div class="f-list">
-      <div v-for="t in shown" :key="t.id" class="f-item" :class="{ u1: t.urgency === 1, u2: t.urgency >= 2 }">
-        <button class="f-check" @click="toggle(t)" title="完成"></button>
+      <div v-for="t in shown" :key="t.id" class="f-item">
+        <button class="f-check" :style="ringStyle(t)" @click="toggle(t)" title="完成">
+          <svg v-if="t.done" viewBox="0 0 16 16" width="9" height="9" aria-hidden="true">
+            <path d="M2.5 8.5 6 12 13.5 4" fill="none" stroke="#fff" stroke-width="2.4"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
         <div class="f-body">
           <div class="f-text">{{ t.text }}</div>
           <div class="f-metas">
             <span v-if="t.urgency > 0" class="f-chip" :class="t.urgency >= 2 ? 'hot' : 'warm'">{{ t.urgency >= 2 ? "🔥" : "⚡" }}</span>
             <span v-if="t.due" class="f-chip" :class="{ hot: t.due <= todayStr }">🕒 {{ t.due.slice(5) }}</span>
             <button v-if="t.link" class="f-chip lnk" :title="t.link" @click="openTask(t.id)">📎</button>
+            <button v-if="(t.minutes || '').trim()" class="f-chip meet" title="会议纪要" @click="togglePeek(t.id)">📝</button>
             <span class="f-chip dim">{{ CATS[t.cat] || "" }}</span>
           </div>
+          <div v-if="peek === t.id && peekText" class="f-minutes">{{ peekText }}</div>
         </div>
       </div>
       <div v-if="!shown.length" class="f-empty">今天没有要做的 🍵</div>
@@ -99,6 +138,7 @@ async function openTask(id) {
   --w-text: #5b4c3d; --w-text-2: #97846f; --w-text-3: #b3a28c;
   --w-accent: #d98a4f; --w-accent-2: #c9722f; --w-accent-soft: #f9e9d8;
   --w-hot: #c74e2c; --w-hot-soft: #f9e2d8; --w-ok: #7d9b6b;
+  --w-meet: #3b7dd8; --w-meet-soft: #e7effa;
   height: 100%; display: flex; flex-direction: column; padding: 12px;
   background: #faf5ec; color: var(--w-text); overflow: hidden;
 }
@@ -107,6 +147,7 @@ async function openTask(id) {
   --w-text: #e9dcc9; --w-text-2: #bda88d; --w-text-3: #94805f;
   --w-accent: #e09a5f; --w-accent-2: #ebad74; --w-accent-soft: #45311c;
   --w-hot: #e5734c; --w-hot-soft: #482417;
+  --w-meet: #5b96e8; --w-meet-soft: #1d2c46;
   background: #221b13;
 }
 .f-titlebar { display: flex; align-items: center; justify-content: space-between;
@@ -120,7 +161,7 @@ async function openTask(id) {
 .f-tb:hover { background: rgba(255,255,255,.18); opacity: 1; }
 .f-tb-x:hover { background: #c74e2c; }
 .f-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
-.f-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+.f-tabs { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
 .f-tab { border: 1px solid var(--w-border); background: var(--w-card); color: var(--w-text-2);
   border-radius: 999px; padding: 3px 12px; font-size: 12.5px; cursor: pointer; }
 .f-tab.on { background: var(--w-accent-soft); color: var(--w-accent-2); border-color: var(--w-accent); font-weight: 600; }
@@ -131,14 +172,12 @@ async function openTask(id) {
 .f-add select { background: var(--w-card); color: var(--w-text); border: 1px solid var(--w-border); border-radius: 9px; font-size: 12.5px; }
 .f-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .f-item { position: relative; display: flex; gap: 9px; align-items: flex-start; background: var(--w-card);
-  border: 1px solid var(--w-border); border-radius: 11px; padding: 9px 11px 9px 15px; }
-.f-item::before { content: ""; position: absolute; left: 5px; top: 9px; bottom: 9px; width: 3px;
-  border-radius: 2px; }
-.f-item.u1::before { background: var(--w-accent); }
-.f-item.u2::before { background: var(--w-hot); }
+  border: 1px solid var(--w-border); border-radius: 11px; padding: 9px 11px; }
 .f-check { width: 17px; height: 17px; border-radius: 50%; margin-top: 2px; flex-shrink: 0;
-  border: 2px solid var(--w-border-2); background: transparent; cursor: pointer; }
+  border: 2px solid var(--w-border-2); background: transparent; cursor: pointer;
+  padding: 0; display: flex; align-items: center; justify-content: center; }
 .f-check:hover { border-color: var(--w-accent); }
+.f-check svg { display: block; }
 .f-body { flex: 1; min-width: 0; }
 .f-text { font-size: 13.5px; line-height: 1.5; word-break: break-word; }
 .f-metas { display: flex; gap: 5px; margin-top: 4px; flex-wrap: wrap; }
@@ -147,5 +186,9 @@ async function openTask(id) {
 .f-chip.hot { background: var(--w-hot-soft); color: var(--w-hot); font-weight: 600; }
 .f-chip.dim { color: var(--w-text-3); }
 .f-chip.lnk { cursor: pointer; }
+.f-chip.meet { background: var(--w-meet-soft); color: var(--w-meet); cursor: pointer; }
+.f-minutes { margin-top: 6px; background: var(--w-meet-soft); border-radius: 8px; padding: 7px 10px;
+  font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+  max-height: 180px; overflow-y: auto; }
 .f-empty { text-align: center; color: var(--w-text-3); padding: 30px 0; font-size: 14px; }
 </style>
