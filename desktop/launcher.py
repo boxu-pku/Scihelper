@@ -138,7 +138,9 @@ class _FloatApi:
         self._win = None
         self._top = True
 
-    def _set_top(self, top: bool) -> None:
+    @staticmethod
+    def _find_hwnd():
+        """按精确标题找悬浮窗 HWND（置顶/智能缩放共用）。"""
         import ctypes
         from ctypes import wintypes
         u32 = ctypes.windll.user32
@@ -156,18 +158,64 @@ class _FloatApi:
             return True
 
         u32.EnumWindows(_cb, 0)
-        if hit.value:
-            u32.SetWindowPos(wintypes.HWND(hit.value), wintypes.HWND(-1 if top else -2),
+        return hit.value or None
+
+    def _set_top(self, top: bool) -> None:
+        import ctypes
+        from ctypes import wintypes
+        u32 = ctypes.windll.user32
+        hwnd = self._find_hwnd()
+        if hwnd:
+            u32.SetWindowPos(wintypes.HWND(hwnd), wintypes.HWND(-1 if top else -2),
                              0, 0, 0, 0, 0x0003)
         self._top = top
 
+    def _smart_resize(self, w: int, h: int) -> None:
+        """缩放并把窗口夹回所在显示器的工作区内（2026-11-01 用户需求：
+        球贴桌面右/下边缘展开不得越界）。移动+缩放一次 SetWindowPos 完成，
+        取 MonitorFromWindow→GetMonitorInfoW 的 rcWork（多显示器各自正确）。
+        找不到 HWND（异常/非 Windows）时退回 pywebview resize。"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u32 = ctypes.windll.user32
+
+            class _RECT(ctypes.Structure):
+                _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG),
+                            ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+            class _MONINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", _RECT),
+                            ("rcWork", _RECT), ("dwFlags", wintypes.DWORD)]
+
+            hwnd = self._find_hwnd()
+            if not hwnd:
+                raise OSError("悬浮窗不可见（找不到 HWND）")
+            if u32.IsIconic(wintypes.HWND(hwnd)):
+                u32.ShowWindow(wintypes.HWND(hwnd), 9)   # SW_RESTORE：最小化态先恢复再定位
+            wr = _RECT()
+            if not u32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(wr)):
+                raise OSError("GetWindowRect 失败")
+            hmon = u32.MonitorFromWindow(wintypes.HWND(hwnd), 1)   # MONITOR_DEFAULTTONEAREST
+            mi = _MONINFO()
+            mi.cbSize = ctypes.sizeof(_MONINFO)
+            if not u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                raise OSError("GetMonitorInfoW 失败")
+            wa = mi.rcWork
+            # 目标：保持左上角尽量不动，但整体不出工作区；窗口比工作区大时贴左/上
+            x = max(wa.left, min(wr.left, wa.right - w))
+            y = max(wa.top, min(wr.top, wa.bottom - h))
+            u32.SetWindowPos(wintypes.HWND(hwnd), None, x, y, w, h, 0x0004)  # SWP_NOZORDER
+        except Exception:
+            try:
+                if self._win:
+                    self._win.resize(w, h)
+            except Exception:
+                pass
+
     def shrink(self):
         """收成悬浮球。"""
-        try:
-            if self._win:
-                self._win.resize(78, 78)
-        except Exception:
-            pass
+        self._smart_resize(78, 78)
 
     def minimize(self):
         """最小化到任务栏（2026-11-01；点任务栏图标恢复）。"""
@@ -178,12 +226,8 @@ class _FloatApi:
             pass
 
     def expand(self):
-        """展开为完整小窗。"""
-        try:
-            if self._win:
-                self._win.resize(400, 640)
-        except Exception:
-            pass
+        """展开为完整小窗（贴边时自动收回桌面工作区内）。"""
+        self._smart_resize(400, 640)
 
     def set_top(self, on: bool = True):
         """置顶切换（球模式建议保持置顶）。"""
