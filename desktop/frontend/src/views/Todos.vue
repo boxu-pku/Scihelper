@@ -315,10 +315,10 @@ const sysTodos = computed(() => state.data?.todos || [])
             <input v-else v-focus v-model="inlineEdit.text" class="t-input inline" @click.stop
                    @keydown.enter.prevent="saveInline" @keydown.esc="inlineEdit.id = ''" @blur="saveInline" />
             <div class="t-metas">
+              <span v-if="dueState(t)" class="w-chip due" :class="dueState(t).cls">🕒 {{ dueState(t).text }}</span>
               <span class="w-chip soft"><i class="cat-dot" :style="{ background: (CATS[t.cat] || {}).color }"></i>{{ (CATS[t.cat] || {}).label || t.cat }}</span>
               <span v-if="t.urgency > 0" class="w-chip" :class="t.urgency >= 2 ? 'hot' : 'warm'">
                 {{ t.urgency >= 2 ? "🔥 紧急" : "⚡ 急" }}</span>
-              <span v-if="dueState(t)" class="w-chip" :class="dueState(t).cls">🕒 {{ dueState(t).text }}</span>
               <span v-if="(t.minutes || '').trim()" class="w-chip min" title="已写会议纪要">📝 纪要</span>
               <button v-if="t.link" class="w-chip link" :title="t.link" @click.stop="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
             </div>
@@ -580,9 +580,11 @@ const sysTodos = computed(() => state.data?.todos || [])
 .w-chip.soft { background: transparent; }
 .w-chip.warm { background: var(--w-accent-soft); color: var(--w-accent-2); border-color: transparent; }
 .w-chip.hot { background: var(--w-hot-soft); color: var(--w-hot); border-color: transparent; font-weight: 600; }
-.w-chip.over { background: var(--w-hot-soft); color: var(--w-hot); border-color: transparent; font-weight: 600; }
-.w-chip.today { background: var(--w-accent-soft); color: var(--w-accent-2); border-color: transparent; font-weight: 600; }
-.w-chip.future { background: var(--w-card-2); color: var(--w-text-3); border-color: transparent; }
+/* 截止日期 chip（条目元信息首位，突出显示）：逾期=红底白字 > 今天=橙底白字 > 未来=描边可读 */
+.w-chip.due { font-weight: 700; }
+.w-chip.over { background: var(--w-hot); color: #fff; border-color: transparent; }
+.w-chip.today { background: var(--w-accent); color: #fff; border-color: transparent; }
+.w-chip.future { background: var(--w-card-2); color: var(--w-text-2); border-color: var(--w-border-2); }
 .w-chip.link { cursor: pointer; background: var(--w-ok-soft); color: var(--w-ok); border-color: transparent; }
 .w-chip.link:hover { filter: brightness(.96); }
 .w-chip.min { background: var(--w-meet-soft); color: var(--w-meet); border-color: transparent; }

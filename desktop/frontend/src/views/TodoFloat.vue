@@ -71,6 +71,14 @@ const shown = computed(() => {
 })
 function cnt(c) { return tasks.value.filter(t => t.cat === c).length }
 
+// 截止 chip（条目首位，突出）：逾期红底白字 / 今天橙底白字 / 未来描边
+function dueChip(t) {
+  if (!t.due) return null
+  if (t.due < todayStr) return { cls: "over", text: "逾期 " + t.due.slice(5) }
+  if (t.due === todayStr) return { cls: "today", text: "今天到期" }
+  return { cls: "future", text: t.due.slice(5).replace("-", "月") + "日" }
+}
+
 const nw = reactive({ text: "", cat: "daily", urgency: "0" })
 async function add() {
   if (!nw.text.trim()) return
@@ -131,8 +139,8 @@ const peekText = computed(() => (state.tasks || []).find(t => t.id === peek.valu
         <div class="f-body">
           <div class="f-text">{{ t.text }}</div>
           <div class="f-metas">
+            <span v-if="dueChip(t)" class="f-chip due" :class="dueChip(t).cls">🕒 {{ dueChip(t).text }}</span>
             <span v-if="t.urgency > 0" class="f-chip" :class="t.urgency >= 2 ? 'hot' : 'warm'">{{ t.urgency >= 2 ? "🔥" : "⚡" }}</span>
-            <span v-if="t.due" class="f-chip" :class="{ hot: t.due <= todayStr }">🕒 {{ t.due.slice(5) }}</span>
             <button v-if="t.link" class="f-chip lnk" :title="t.link" @click="openTask(t.id)">📎</button>
             <button v-if="(t.minutes || '').trim()" class="f-chip meet" title="会议纪要" @click="togglePeek(t.id)">📝</button>
             <span class="f-chip dim">{{ CATS[t.cat] || "" }}</span>
@@ -199,6 +207,11 @@ const peekText = computed(() => (state.tasks || []).find(t => t.id === peek.valu
 .f-chip.hot { background: var(--w-hot-soft); color: var(--w-hot); font-weight: 600; }
 .f-chip.dim { color: var(--w-text-3); }
 .f-chip.lnk { cursor: pointer; }
+/* 截止 chip 首位突出：逾期红底白字 / 今天橙底白字 / 未来描边 */
+.f-chip.due { font-weight: 700; }
+.f-chip.over { background: var(--w-hot); color: #fff; }
+.f-chip.today { background: var(--w-accent); color: #fff; }
+.f-chip.future { border: 1px solid var(--w-border-2); color: var(--w-text-2); }
 .f-chip.meet { background: var(--w-meet-soft); color: var(--w-meet); cursor: pointer; }
 .f-minutes { margin-top: 6px; background: var(--w-meet-soft); border-radius: 8px; padding: 7px 10px;
   font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
