@@ -50,11 +50,12 @@ async function toggleAutoStart() {
   catch (e) { /* 悬浮窗静默 */ }
 }
 
+// 圆圈自动色（2026-11-01 二轮：默认也有色）——手动色 > 紧急红 > 分类色兜底
+const CAT_COLORS = { daily: "#5f9ea0", research: "#9a7bb8", meeting: "#3b7dd8" }
 function ringColor(t) {
   if (t.color) return t.color
   if ((t.urgency || 0) >= 2) return "#c74e2c"
-  if (t.cat === "meeting") return "#3b7dd8"
-  return ""
+  return CAT_COLORS[t.cat] || ""
 }
 function ringStyle(t) {
   const c = ringColor(t)
@@ -95,10 +96,46 @@ async function openTask(id) {
   try { await apiPost("/api/tasks", { action: "open", id }) }
   catch (e) { /* 悬浮窗静默 */ }
 }
-// 会议纪要：点击 📝 展开/收起预览（只读——细编辑去主界面）
+// 会议纪要：点击 📝 展开/收起预览（编辑在条目展开卡里）
 const peek = ref("")
 function togglePeek(id) { peek.value = peek.value === id ? "" : id }
 const peekText = computed(() => (state.tasks || []).find(t => t.id === peek.value)?.minutes || "")
+
+// ---- 编辑（2026-11-01 二轮：悬浮窗内直接改，不必回主界面）----
+// 内联改文本：点击文本 → input（Enter/失焦存，Esc 取消）
+const inlineEdit = reactive({ id: "", text: "" })
+const vFocus = { mounted: el => el.focus() }
+function startInline(t) { inlineEdit.id = t.id; inlineEdit.text = t.text }
+async function saveInline() {
+  const id = inlineEdit.id, v = inlineEdit.text.trim()
+  inlineEdit.id = ""
+  if (!v) return
+  const t = tasks.value.find(x => x.id === id)
+  if (t && v !== t.text) await patch(t, { text: v })
+}
+// 展开编辑卡：分类/紧急度/日期/备注/纪要/删除（即时保存）
+const expanded = ref("")
+function toggleExpand(t) { expanded.value = expanded.value === t.id ? "" : t.id }
+async function patch(t, p) {
+  try {
+    const d = await apiPost("/api/tasks", { action: "update", id: t.id, patch: p })
+    state.tasks = d.tasks
+    state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
+  } catch (e) { /* 悬浮窗静默 */ }
+}
+// 删除二步确认（悬浮窗窄，不弹系统对话框）：🗑 → 3 秒内再点确认
+const armDel = ref("")
+let armTimer = null
+function askRemove(t) {
+  if (armDel.value === t.id) {
+    clearTimeout(armTimer); armDel.value = ""
+    post({ action: "remove", id: t.id })
+  } else {
+    armDel.value = t.id
+    clearTimeout(armTimer)
+    armTimer = setTimeout(() => { armDel.value = "" }, 3000)
+  }
+}
 </script>
 
 <template>
@@ -137,7 +174,10 @@ const peekText = computed(() => (state.tasks || []).find(t => t.id === peek.valu
           </svg>
         </button>
         <div class="f-body">
-          <div class="f-text">{{ t.text }}</div>
+          <div v-if="inlineEdit.id !== t.id" class="f-text" title="点击直接编辑" @click="startInline(t)">{{ t.text }}</div>
+          <input v-else v-focus v-model="inlineEdit.text" class="f-inline" @click.stop
+                 @keydown.enter.prevent="saveInline" @keydown.esc="inlineEdit.id = ''" @blur="saveInline" />
+          <div v-if="t.note" class="f-note">{{ t.note }}</div>
           <div class="f-metas">
             <span v-if="dueChip(t)" class="f-chip due" :class="dueChip(t).cls">🕒 {{ dueChip(t).text }}</span>
             <span v-if="t.urgency > 0" class="f-chip" :class="t.urgency >= 2 ? 'hot' : 'warm'">{{ t.urgency >= 2 ? "🔥" : "⚡" }}</span>
@@ -146,7 +186,32 @@ const peekText = computed(() => (state.tasks || []).find(t => t.id === peek.valu
             <span class="f-chip dim">{{ CATS[t.cat] || "" }}</span>
           </div>
           <div v-if="peek === t.id && peekText" class="f-minutes">{{ peekText }}</div>
+          <Transition name="fexp">
+            <div v-if="expanded === t.id" class="f-exp"><div class="f-detail">
+              <div class="f-d-row">
+                <select :value="t.cat" title="分类" @change="patch(t, { cat: $event.target.value })">
+                  <option v-for="(l, k) in CATS" :key="k" :value="k">{{ l }}</option>
+                </select>
+                <select :value="String(t.urgency || 0)" title="紧急度" @change="patch(t, { urgency: $event.target.value })">
+                  <option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option>
+                </select>
+                <input type="date" :value="t.due" title="截止日期" @change="patch(t, { due: $event.target.value })" />
+              </div>
+              <textarea :value="t.note" class="f-area" rows="2" placeholder="备注（改动后点击别处自动保存）"
+                        @change="patch(t, { note: $event.target.value })"></textarea>
+              <textarea v-if="t.cat === 'meeting'" :value="t.minutes" class="f-area meet" rows="3"
+                        placeholder="📝 会议纪要（改动后点击别处自动保存）"
+                        @change="patch(t, { minutes: $event.target.value })"></textarea>
+              <div class="f-d-foot">
+                <span class="f-hint">改动即时保存 · 文本点击可改</span>
+                <button class="f-del" :class="{ arm: armDel === t.id }" :title="armDel === t.id ? '再点一次确认删除' : '删除'"
+                        @click="askRemove(t)">{{ armDel === t.id ? "确认删除？" : "🗑" }}</button>
+              </div>
+            </div></div>
+          </Transition>
         </div>
+        <button class="f-caret" :title="expanded === t.id ? '收起' : '展开编辑'" @click="toggleExpand(t)">
+          {{ expanded === t.id ? "▾" : "▸" }}</button>
       </div>
       <div v-if="!shown.length" class="f-empty">今天没有要做的 🍵</div>
     </div>
@@ -200,8 +265,42 @@ const peekText = computed(() => (state.tasks || []).find(t => t.id === peek.valu
 .f-check:hover { border-color: var(--w-accent); }
 .f-check svg { display: block; }
 .f-body { flex: 1; min-width: 0; }
-.f-text { font-size: 13.5px; line-height: 1.5; word-break: break-word; }
+.f-text { font-size: 13.5px; line-height: 1.5; word-break: break-word; cursor: text; }
+.f-text:hover { color: var(--w-accent-2); }
+.f-inline { width: 100%; background: var(--w-card-2); color: var(--w-text);
+  border: 1px solid var(--w-accent); border-radius: 7px; padding: 4px 8px; font-size: 13.5px; }
+.f-inline:focus { outline: none; }
+/* 备注直显在条目下方 */
+.f-note { margin-top: 4px; font-size: 12.5px; line-height: 1.5; color: var(--w-text-2);
+  background: var(--w-card-2); border-radius: 7px; padding: 5px 9px;
+  white-space: pre-wrap; word-break: break-word; }
+.f-caret { flex-shrink: 0; background: transparent; border: none; color: var(--w-text-3);
+  font-size: 12px; padding: 2px 2px; cursor: pointer; border-radius: 5px; }
+.f-caret:hover { color: var(--w-accent-2); background: var(--w-card-2); }
 .f-metas { display: flex; gap: 5px; margin-top: 4px; flex-wrap: wrap; }
+
+/* 展开编辑卡（grid-rows 动画同主页面） */
+.f-exp { display: grid; grid-template-rows: 1fr; }
+.f-exp > .f-detail { overflow: hidden; min-height: 0; }
+.fexp-enter-active, .fexp-leave-active { transition: grid-template-rows .24s cubic-bezier(.4, 0, .2, 1), opacity .24s ease; }
+.fexp-enter-from, .fexp-leave-to { grid-template-rows: 0fr; opacity: 0; }
+.f-detail { margin-top: 7px; border-top: 1px dashed var(--w-border-2); padding-top: 7px;
+  display: flex; flex-direction: column; gap: 7px; }
+.f-d-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.f-d-row select, .f-d-row input[type=date] { background: var(--w-card-2); color: var(--w-text);
+  border: 1px solid var(--w-border); border-radius: 7px; padding: 4px 7px; font-size: 12px; }
+.f-area { width: 100%; box-sizing: border-box; background: var(--w-card-2); color: var(--w-text);
+  border: 1px solid var(--w-border); border-radius: 7px; padding: 6px 9px; font-size: 12.5px;
+  font-family: inherit; resize: vertical; }
+.f-area:focus { border-color: var(--w-accent); outline: none; }
+.f-area.meet { background: var(--w-meet-soft); border-color: transparent; }
+.f-area.meet:focus { border-color: var(--w-meet); }
+.f-d-foot { display: flex; justify-content: space-between; align-items: center; }
+.f-hint { font-size: 11px; color: var(--w-text-3); }
+.f-del { background: transparent; border: 1px solid var(--w-border-2); color: var(--w-text-3);
+  border-radius: 7px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.f-del:hover { color: var(--w-hot); border-color: var(--w-hot); }
+.f-del.arm { color: #fff; background: var(--w-hot); border-color: var(--w-hot); font-weight: 600; }
 .f-chip { font-size: 11px; border-radius: 999px; padding: 1px 8px; background: var(--w-card-2); color: var(--w-text-2); }
 .f-chip.warm { background: var(--w-accent-soft); color: var(--w-accent-2); }
 .f-chip.hot { background: var(--w-hot-soft); color: var(--w-hot); font-weight: 600; }

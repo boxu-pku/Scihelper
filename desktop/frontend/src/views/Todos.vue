@@ -37,11 +37,12 @@ const URGENCY = [["0", "普通"], ["1", "急"], ["2", "紧急"]]
 const RING_COLORS = ["", "#c74e2c", "#3b7dd8", "#d98a4f", "#7d9b6b", "#9a7bb8", "#c9a227", "#5f9ea0"]
 const todayStr = new Date().toISOString().slice(0, 10)
 
+// 圆圈自动色（2026-11-01 二轮：默认也有色）——手动色 > 紧急红 > 分类色兜底
+const CAT_COLORS = { daily: "#5f9ea0", research: "#9a7bb8", meeting: "#3b7dd8" }
 function ringColor(t) {
   if (t.color) return t.color
   if ((t.urgency || 0) >= 2) return "#c74e2c"
-  if (t.cat === "meeting") return "#3b7dd8"
-  return ""
+  return CAT_COLORS[t.cat] || ""
 }
 function ringStyle(t) {
   const c = ringColor(t)
@@ -314,6 +315,7 @@ const sysTodos = computed(() => state.data?.todos || [])
             <div v-if="inlineEdit.id !== t.id" class="t-text" title="点击直接编辑" @click.stop="startInline(t)">{{ t.text }}</div>
             <input v-else v-focus v-model="inlineEdit.text" class="t-input inline" @click.stop
                    @keydown.enter.prevent="saveInline" @keydown.esc="inlineEdit.id = ''" @blur="saveInline" />
+            <div v-if="t.note" class="t-note">{{ t.note }}</div>
             <div class="t-metas">
               <span v-if="dueState(t)" class="w-chip due" :class="dueState(t).cls">🕒 {{ dueState(t).text }}</span>
               <span class="w-chip soft"><i class="cat-dot" :style="{ background: (CATS[t.cat] || {}).color }"></i>{{ (CATS[t.cat] || {}).label || t.cat }}</span>
