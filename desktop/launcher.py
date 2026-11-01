@@ -169,6 +169,14 @@ class _FloatApi:
         except Exception:
             pass
 
+    def minimize(self):
+        """最小化到任务栏（2026-11-01；点任务栏图标恢复）。"""
+        try:
+            if self._win:
+                self._win.minimize()
+        except Exception:
+            pass
+
     def expand(self):
         """展开为完整小窗。"""
         try:

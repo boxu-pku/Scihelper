@@ -11,7 +11,18 @@ const URGENCY = [["0", "普通"], ["1", "急"], ["2", "紧急"]]
 const todayStr = new Date().toISOString().slice(0, 10)
 refreshTasks()
 
-const hasApi = computed(() => typeof window !== "undefined" && !!window.pywebview?.api)
+const hasApi = ref(typeof window !== "undefined" && !!window.pywebview?.api)
+// 2026-11-01 修复：pywebview 的 JS 桥是页面加载后异步注入的（本地页快于注入），
+// 一次性 computed 在挂载瞬间判 false 后永不更新——置顶/收球/关闭全隐身。
+// 正解＝监听官方 pywebviewready 事件；个别宿主不派发则轮询兜底。
+if (typeof window !== "undefined" && !hasApi.value) {
+  window.addEventListener("pywebviewready", () => { hasApi.value = true }, { once: true })
+  let n = 0
+  const iv = setInterval(() => {
+    if (window.pywebview?.api) { hasApi.value = true; clearInterval(iv) }
+    else if (++n > 20) clearInterval(iv)
+  }, 500)
+}
 const topped = ref(true)
 async function japi(fn, ...args) {
   try { return await window.pywebview.api[fn](...args) } catch (e) { /* 非 float 宿主 */ }
@@ -20,6 +31,7 @@ async function shrinkToBall() {
   await japi("shrink")
   nav("/todoball")          // 页面内切换球视图（窗口已缩至 78×78）
 }
+async function minimizeWin() { await japi("minimize") }   // 最小化到任务栏
 async function toggleTop() {
   topped.value = !topped.value
   await japi("set_top", topped.value)
@@ -88,8 +100,9 @@ const peekText = computed(() => (state.tasks || []).find(t => t.id === peek.valu
       <span class="f-tb-btns" @mousedown.stop>
         <button v-if="autoStartKnown" class="f-tb" :title="autoStart ? '开机自启：开（点击关闭）' : '开机自启：关（点击开启）'"
                 @click="toggleAutoStart">🚀</button>
-        <button v-if="hasApi" class="f-tb" :title="topped ? '取消置顶' : '窗口置顶'" @click="toggleTop">{{ topped ? "📌" : "📌̸" }}</button>
+        <button v-if="hasApi" class="f-tb" title="最小化到任务栏" @click="minimizeWin">—</button>
         <button v-if="hasApi" class="f-tb" title="收成悬浮球" @click="shrinkToBall">⚪</button>
+        <button v-if="hasApi" class="f-tb" :title="topped ? '取消置顶' : '窗口置顶'" @click="toggleTop">{{ topped ? "📌" : "📌̸" }}</button>
         <button v-if="hasApi" class="f-tb f-tb-x" title="关闭悬浮窗" @click="closeApp">✕</button>
       </span>
     </div>
