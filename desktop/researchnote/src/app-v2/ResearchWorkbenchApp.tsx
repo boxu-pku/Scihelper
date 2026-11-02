@@ -286,10 +286,20 @@ function WorkbenchRoutes() {
   );
 }
 
+// 2026-11-02 文献库同源嵌入：宿主（本软件 8790 反代 /rn/）会预写
+// localStorage["lit.rnBase"]="/rn"；独立运行（3782）时无此键走根路径。
+const routerBasename = (() => {
+  try {
+    return localStorage.getItem("lit.rnBase") || "/";
+  } catch {
+    return "/";
+  }
+})();
+
 export default function ResearchWorkbenchApp() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter basename={routerBasename}>
         <WorkbenchRoutes />
       </BrowserRouter>
     </QueryClientProvider>

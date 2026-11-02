@@ -137,7 +137,7 @@ onMounted(() => {
       <span>⏰ {{ state.dueAlert }} 项待办已到期，去看看</span>
       <button class="due-x" title="今天不再提醒" @click.stop="dismissDue">✕</button>
     </div>
-    <header v-show="!state.fullpage" class="topbar">
+    <header class="topbar">
       <div class="tb-row">
         <MenuBar @action="m => menuMsg = m" />
         <span class="tb-flex"></span>
@@ -161,8 +161,8 @@ onMounted(() => {
       </div>
     </header>
 
-    <div class="layout" :class="{ fullpage: state.fullpage }">
-      <SideNav v-show="!state.hideNav && !state.fullpage" :active="active" />
+    <div class="layout">
+      <SideNav v-show="!state.hideNav" :active="active" />
       <main class="content fade-in">
         <div v-if="state.loadError" class="empty-box">数据加载失败：{{ state.loadError }}<br />
           <button class="primary" style="margin-top:10px" @click="refreshData">重试</button></div>
@@ -191,7 +191,7 @@ onMounted(() => {
         <div v-else class="empty-box">正在加载文献库数据…</div>
       </main>
       <!-- 探索笔记右侧无文献详情可言（2026-10-27 用户反馈白占地方），仅论文相关页显示 -->
-      <DetailPanel v-show="!state.hideNav && !state.fullpage && !['journal', 'todos', 'notes', 'feedback', 'help', 'inbox'].includes(view)" />
+      <DetailPanel v-show="!state.hideNav && !['journal', 'todos', 'notes', 'feedback', 'help', 'inbox'].includes(view)" />
     </div>
   </div>
 </template>

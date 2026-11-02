@@ -1,6 +1,6 @@
 // store.js — 全局状态 + mini hash 路由（P2）
 import { reactive } from "vue"
-import { apiGet } from "./api"
+import { apiGet, apiPost } from "./api"
 
 export const STATUS = {
   unread: { label: "未读", cls: "gray" },

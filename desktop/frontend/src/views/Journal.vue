@@ -74,7 +74,10 @@ function rnFuseTheme() {
 async function rnBoot() {
   rnReady.value = false
   rnErr.value = ""
-  try { localStorage.setItem("researchapp.workbench.theme", rnThemeFor()) } catch { }
+  try {
+    localStorage.setItem("researchapp.workbench.theme", rnThemeFor())
+    localStorage.setItem("lit.rnBase", "/rn")   // 同源嵌入：RN BrowserRouter basename
+  } catch { }
   try { await apiPost("/api/rn/start", {}) }
   catch (e) { rnErr.value = "启动服务失败：" + e.message; return }
   let n = 0
@@ -342,18 +345,18 @@ onMounted(async () => {
     try { localStorage.setItem("researchapp.workbench.theme", rnThemeFor()) } catch { }
     rnFuseTheme()
   })
-  // RN 模式整页沉浸（收起软件顶栏/侧栏/详情栏，页面即工作台）；
-  // 经典→工作台切换时补启动（校验报告 P2：rnBoot 原来只在挂载时跑）
+  // RN 模式沉浸收窄为"两侧栏收起"（hideNav 语义），顶栏导航保留——
+  // 用户反馈：顶栏收掉就没法快速返回其它页
   watch(mode, m => {
-    state.fullpage = m === "rn"
+    state.hideNav = m === "rn"
     if (m === "rn" && !rnReady.value && !rnErr.value) rnBoot()
   }, { immediate: true })
 onUnmounted(() => {
   document.querySelector(".content")?.removeEventListener("scroll", onScroll)
   document.removeEventListener("keydown", onDocKey)
   clearInterval(rnTimer)
-  state.fullpage = false
-  flushSave(); destroyVd(); state.hideNav = false
+  state.hideNav = false
+  flushSave(); destroyVd()
 })
 
 async function open(t) {
@@ -529,7 +532,8 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
 
 <template>
   <!-- ═══ 模式一：ResearchNotebook 工作台（默认，整页嵌入） ═══ -->
-  <div v-show="mode === 'rn'" class="rn-host">
+  <!-- 离屏保活（不 display:none）：避免重排版卡死渲染进程（IAB/真实窗口实测） -->
+  <div class="rn-host" :class="{ offscreen: mode !== 'rn' }">
     <div class="rn-bar card">
       <b>🔬 探索笔记 · ResearchNotebook</b>
       <span class="chip" :class="rnErr ? 'err' : (rnReady ? 'ok' : '')">
@@ -679,10 +683,11 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
 </template>
 
 <style scoped>
-/* —— ResearchNotebook 宿主（整页沉浸：父级 fullpage 时顶栏/侧栏已隐） —— */
+/* —— ResearchNotebook 宿主（RN 模式：两侧栏收起 hideNav，顶栏导航保留） —— */
 .rn-host { display: flex; flex-direction: column; gap: 10px; height: calc(100vh - 150px); min-height: 480px; padding: 4px 2px; }
-/* 整页沉浸时铺满整个窗口 */
-.layout.fullpage .rn-host { height: 100%; min-height: 0; padding: 0 10px 10px; gap: 8px; }
+/* 经典模式时离屏保活（不销毁 iframe 排版，避免切回时重排卡死） */
+.rn-host.offscreen { position: fixed; left: -20000px; top: 0; width: 1280px; height: 800px;
+  visibility: hidden; pointer-events: none; z-index: -1; }
 .rn-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; flex-wrap: wrap; }
 .chip.ok { background: color-mix(in srgb, #4a8 16%, transparent); color: #4a8; }
 .chip.err { background: color-mix(in srgb, #d04 14%, transparent); color: #d04; }
