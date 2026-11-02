@@ -22,6 +22,7 @@ import http.client
 import mimetypes
 import os
 import subprocess
+import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
@@ -227,7 +228,9 @@ async def _proxy(request: Request, section: str, path: str):
     url = _assert_fixed_loopback(url)
     body = await request.body()
     headers = {}
-    for k in ("content-type", "accept", "authorization", "x-requested-with", "accept-encoding"):
+    # 透传白名单 + Cookie（RN 的本地会话凭证靠 Cookie——漏转必 401）
+    for k in ("content-type", "accept", "authorization", "x-requested-with",
+              "accept-encoding", "cookie", "if-match", "if-none-match"):
         v = request.headers.get(k)
         if v:
             headers[k] = v
@@ -239,6 +242,8 @@ async def _proxy(request: Request, section: str, path: str):
 
     try:
         resp = await run_in_threadpool(_call)
+    except urllib.error.HTTPError as e:   # 401/404/500 等是对端真实答复，原样透传
+        resp = e
     except (ConnectionError, OSError, ValueError):
         return lit_json({"ok": False, "error": "ResearchApp 服务未运行——请先从探索笔记页启动"},
                         503)
@@ -253,7 +258,8 @@ async def _proxy(request: Request, section: str, path: str):
         finally:
             resp.close()
 
+    status = getattr(resp, "status", None) or getattr(resp, "code", 200)   # HTTPError 用 .code
     out_headers = {k: v for k, v in resp.headers.items() if k.lower() not in _HOP}
-    return StreamingResponse(_gen(), status_code=resp.status,
+    return StreamingResponse(_gen(), status_code=status,
                              media_type=resp.headers.get("content-type"),
                              headers=out_headers)
