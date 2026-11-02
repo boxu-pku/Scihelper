@@ -122,16 +122,51 @@ def rn_root_redirect():
     return RedirectResponse("/rn/workbench", 302)
 
 
+def _serve_dist(rel: str):
+    """从 researchnote/dist 出文件；不存在 → None（交由调用方回退）。"""
+    dist = _dist()
+    target = (dist / rel).resolve()
+    if target.is_file() and str(target).startswith(str(dist.resolve()) + os.sep):
+        suffix = target.suffix.lower()
+        mt = _mime_fix.get(suffix) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        return Response(target.read_bytes(), media_type=mt)
+    return None
+
+
+# RN 的 public 资产是绝对路径引用（vite base 不波及）：/brand、/icons、
+# /manifest.webmanifest、/sw.js 都要由我们补挂，否则 logo/图标 404
+@router.get("/brand/{path:path}")
+def rn_brand(path: str):
+    r = _serve_dist("brand/" + path)
+    return r if r is not None else Response(status_code=404)
+
+
+@router.get("/icons/{path:path}")
+def rn_icons(path: str):
+    r = _serve_dist("icons/" + path)
+    return r if r is not None else Response(status_code=404)
+
+
+@router.get("/manifest.webmanifest")
+def rn_manifest():
+    r = _serve_dist("manifest.webmanifest")
+    return r if r is not None else Response(status_code=404)
+
+
+@router.get("/sw.js")
+def rn_sw():
+    r = _serve_dist("sw.js")
+    return r if r is not None else Response(status_code=404)
+
+
 @router.get("/rn/{path:path}")
 def rn_static(path: str):
     dist = _dist()
     if not (dist / "index.html").is_file():
         return lit_json({"ok": False, "error": "researchnote/dist 未构建"}, 500)
-    target = (dist / path).resolve()
-    if target.is_file() and str(target).startswith(str(dist.resolve()) + os.sep):
-        suffix = target.suffix.lower()
-        mt = _mime_fix.get(suffix) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-        return Response(target.read_bytes(), media_type=mt)
+    r = _serve_dist(path)
+    if r is not None:
+        return r
     # SPA 深路径回退
     idx = (dist / "index.html").read_bytes()
     return Response(idx, media_type="text/html; charset=utf-8")
