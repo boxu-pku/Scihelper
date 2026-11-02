@@ -780,6 +780,13 @@ def set_ui(patch):
                     ui["jlCollapsed"] = "1"
                 else:
                     ui.pop("jlCollapsed", None)
+        if "journalMode" in patch:   # 探索笔记页模式（2026-11-02）："classic"=经典 md，""=ResearchNotebook
+            v = str(patch["journalMode"] or "")
+            if not v or v == "classic":
+                if v:
+                    ui["journalMode"] = "classic"
+                else:
+                    ui.pop("journalMode", None)
         _save_locked(doc)
         return get_ui()
 

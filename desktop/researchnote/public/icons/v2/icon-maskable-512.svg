@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="ResearchApp">
+  <rect width="512" height="512" fill="#335CFF"/>
+  <circle cx="256" cy="256" r="168" fill="#FFFFFF" opacity=".08"/>
+  <g transform="translate(128 128) scale(4)">
+    <path d="M7.5 32.5C10 19 22 10.5 37.2 12.5C49 14 57 22.2 56.5 33.4C56 44.8 45.2 52.4 31.8 51.5C18.4 50.6 9.8 43.2 7.5 32.5Z" fill="none" stroke="#58D5CF" stroke-width="2.3" stroke-linecap="round"/>
+    <path d="M31.7 23.5C26 18.8 18.4 16.8 10.8 18.4V44.6C18.7 43.2 26 45.3 31.7 50V23.5Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.25" stroke-linejoin="round"/>
+    <path d="M32.3 23.5C38 18.8 45.6 16.8 53.2 18.4V44.6C45.3 43.2 38 45.3 32.3 50V23.5Z" fill="#D8F4F1" stroke="#FFFFFF" stroke-width="2.25" stroke-linejoin="round"/>
+    <path d="M32 23.8V50" fill="none" stroke="#335CFF" stroke-width="2.25" stroke-linecap="round"/>
+    <path d="M16.2 25.2C20 24.9 23.5 25.8 27 27.8M16.2 31.8C20.2 31.5 23.7 32.4 27 34.3M37 27.8C40.4 25.8 44 24.9 47.8 25.2M37 34.3C40.3 32.4 43.8 31.5 47.8 31.8" fill="none" stroke="#5872D1" stroke-width="1.55" stroke-linecap="round" opacity=".8"/>
+    <circle cx="7.8" cy="32.5" r="3.2" fill="#58D5CF" stroke="#FFFFFF" stroke-width="1.5"/>
+    <circle cx="38" cy="12.6" r="3.2" fill="#FFFFFF" stroke="#335CFF" stroke-width="1.5"/>
+    <circle cx="56.2" cy="33.5" r="3.2" fill="#58D5CF" stroke="#FFFFFF" stroke-width="1.5"/>
+  </g>
+</svg>
+

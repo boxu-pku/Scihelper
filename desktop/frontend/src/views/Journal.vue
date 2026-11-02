@@ -24,6 +24,41 @@ function toggleList() {
   setUi({ jlCollapsed: listCollapsed.value ? "1" : "" })
 }
 
+// ---- 2026-11-02 页面重做：默认嵌入 ResearchNotebook 工作台，经典 md 笔记保留为第二模式 ----
+const mode = ref(state.ui?.journalMode === "classic" ? "classic" : "rn")
+function setMode(m) {
+  mode.value = m
+  setUi({ journalMode: m === "classic" ? "classic" : "" })
+}
+const RN_URL = "http://127.0.0.1:3782/workbench"
+const rnReady = ref(false)
+const rnErr = ref("")
+const rnFrame = ref(null)
+let rnTimer = null
+async function rnBoot() {
+  rnReady.value = false
+  rnErr.value = ""
+  try { await apiPost("/api/rn/start", {}) }
+  catch (e) { rnErr.value = "启动服务失败：" + e.message; return }
+  let n = 0
+  clearInterval(rnTimer)
+  rnTimer = setInterval(async () => {
+    try {
+      const s = await apiGet("/api/rn/status")
+      if (s.running) { clearInterval(rnTimer); rnReady.value = true }
+    } catch { /* 探测失败继续等 */ }
+    if (++n > 40) {
+      clearInterval(rnTimer)
+      rnErr.value = "ResearchNotebook 服务启动超时——查看 researchnote/rn_embed.log"
+    }
+  }, 1000)
+}
+function rnReload() {
+  rnReady.value = false
+  if (rnFrame.value) { rnFrame.value.src = RN_URL; rnBoot() }
+}
+function rnExternal() { window.open(RN_URL, "_blank") }
+
 // ---- 2026-11-02 升级（参考 ResearchNotebook/keyDiary 模型）----
 // ① 快速记录四类型（灵感/实验/文献/日程）→ 追加进「日志_YYYY-MM-DD.md」
 const QTYPES = [
@@ -239,6 +274,13 @@ async function loadList() {
 onMounted(async () => {
   document.querySelector(".content")?.addEventListener("scroll", onScroll, { passive: true })
   document.addEventListener("keydown", onDocKey)
+  // 模式以持久化真源为准（setup 期读 state.ui 会与 syncUi 异步竞态）
+  try {
+    const ui = await apiGet("/api/ui")
+    state.ui = Object.assign({}, state.ui, ui)
+  } catch { /* 后端不可达：保持默认 */ }
+  mode.value = state.ui?.journalMode === "classic" ? "classic" : "rn"
+  if (mode.value === "rn") rnBoot()
   await loadList()
   try {
     await new Promise((ok, no) => {
@@ -254,6 +296,7 @@ onMounted(async () => {
 onUnmounted(() => {
   document.querySelector(".content")?.removeEventListener("scroll", onScroll)
   document.removeEventListener("keydown", onDocKey)
+  clearInterval(rnTimer)
   flushSave(); destroyVd(); state.hideNav = false
 })
 
@@ -429,7 +472,33 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
 </script>
 
 <template>
-  <div class="jl" :class="{ wide: editing }">
+  <!-- ═══ 模式一：ResearchNotebook 工作台（默认，整页嵌入） ═══ -->
+  <div v-show="mode === 'rn'" class="rn-host">
+    <div class="rn-bar card">
+      <b>🔬 探索笔记 · ResearchNotebook</b>
+      <span class="chip" :class="rnErr ? 'err' : (rnReady ? 'ok' : '')">
+        {{ rnErr ? "服务异常" : rnReady ? "运行中" : "启动中…" }}</span>
+      <span class="muted small">科研记录 / AI 写作 / 知识中心 / 学习空间——独立本地服务（数据：ResearchNotebook数据/）</span>
+      <span style="flex:1"></span>
+      <button class="small ghost" title="重载嵌入页" @click="rnReload">↻ 刷新</button>
+      <button class="small ghost" title="用系统浏览器打开（独立窗口）" @click="rnExternal">🪟 新窗口</button>
+      <button class="small" @click="setMode('classic')">📄 经典 md 笔记</button>
+    </div>
+    <div v-if="rnErr" class="rn-center card">
+      <div style="margin-bottom:10px">{{ rnErr }}</div>
+      <button class="primary small" @click="rnBoot">重试启动</button>
+      <button class="small" style="margin-left:8px" @click="setMode('classic')">先用经典 md 笔记</button>
+    </div>
+    <div v-else-if="!rnReady" class="rn-center card">
+      <div class="rn-spin"></div>
+      正在启动 ResearchNotebook 本地服务（首次约需几秒）…
+    </div>
+    <iframe v-show="rnReady" ref="rnFrame" :src="RN_URL" class="rn-frame card"
+            title="ResearchNotebook 工作台"></iframe>
+  </div>
+
+  <!-- ═══ 模式二：经典 md 笔记（原探索笔记完整保留） ═══ -->
+  <div v-show="mode !== 'rn'" class="jl" :class="{ wide: editing }">
     <!-- 折叠态：竖条展开钮 -->
     <button v-if="listCollapsed" v-show="!editing" class="jl-rail card" title="展开笔记列表" @click="toggleList">⟨ 探索笔记</button>
     <aside v-else v-show="!editing" class="jl-list card">
@@ -437,6 +506,7 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
         <h2>探索笔记</h2>
         <span class="chip">{{ topics.length }}</span>
         <span style="flex:1"></span>
+        <button class="jl-fold" title="切换到 ResearchNotebook 工作台" @click="setMode('rn')">🔬 工作台</button>
         <button class="jl-fold" title="向左收起列表" @click="toggleList">⟨</button>
       </div>
       <button class="jl-qc-btn" title="四类型快速记录，自动写进今日日志" @click="qcOpen = true">⚡ 记一条</button>
@@ -553,6 +623,20 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
 </template>
 
 <style scoped>
+/* —— ResearchNotebook 宿主 —— */
+.rn-host { display: flex; flex-direction: column; gap: 10px; height: calc(100vh - 150px); min-height: 480px; }
+.rn-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; flex-wrap: wrap; }
+.chip.ok { background: color-mix(in srgb, #4a8 16%, transparent); color: #4a8; }
+.chip.err { background: color-mix(in srgb, #d04 14%, transparent); color: #d04; }
+.rn-frame { flex: 1; width: 100%; border: 1px solid var(--border); border-radius: var(--radius);
+  background: #fff; }
+.rn-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; color: var(--text-2); font-size: 14px; }
+.rn-spin { width: 22px; height: 22px; border-radius: 50%;
+  border: 3px solid var(--border); border-top-color: var(--primary);
+  animation: rnspin 0.9s linear infinite; }
+@keyframes rnspin { to { transform: rotate(360deg); } }
+
 .jl { display: flex; gap: 14px; align-items: flex-start; }
 .jl-list { width: 260px; flex-shrink: 0; padding: 12px; }
 .jl-fold { background: transparent; border: none; color: var(--text-3); font-size: 14px;

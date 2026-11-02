@@ -1,0 +1,10 @@
+include README.md THIRD_PARTY.md package.json package-lock.json index.html
+include tsconfig.json vite.config.ts vitest.config.ts
+recursive-include src *
+recursive-include public *
+recursive-include packaging/licenses *.json *.txt
+include scripts/release_licenses.py
+recursive-include backend/vendor/deeptutor_upstream LICENSE UPSTREAM.json
+global-exclude *.bak *.py[cod] __pycache__
+prune dist
+prune node_modules

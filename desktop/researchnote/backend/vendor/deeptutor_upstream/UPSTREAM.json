@@ -1,0 +1,21 @@
+{
+  "name": "DeepTutor",
+  "repository": "https://github.com/HKUDS/DeepTutor.git",
+  "version": "v1.5.2",
+  "commit": "b728354863540466f5410bec3530eb55a9fe0edc",
+  "short_commit": "b728354",
+  "license": "Apache-2.0",
+  "license_sha256": "cd2f54e1e5066644023203dcbd956776a9f4ef6eb8b6225afe1ffa2d380fede4",
+  "tree_sha256": null,
+  "git_trees": {
+    "deeptutor/": "d2e029bb2fc9c7f2494a648b6b6fde81452fe800",
+    "deeptutor_cli/": "9c131116346827d6726e59369c31de6e58e43632"
+  },
+  "verified_at": "2026-07-21",
+  "verification": "The pinned checkout and both source trees were inspected byte-for-byte before switching to manifest-locked materialization.",
+  "distribution": "manifest_locked_materialization",
+  "materialize_command": "./scripts/materialize-deeptutor.sh",
+  "materialized_paths": ["deeptutor/", "deeptutor_cli/"],
+  "tracked_source_files": 0,
+  "local_modifications": []
+}

@@ -1,0 +1,5 @@
+# Build-only dependencies. Use the exact constraints in
+# packaging/licenses/python-release.lock.txt for a reproducible release environment.
+pyinstaller>=6.16,<7
+cryptography>=45,<47
+packaging>=24,<27

@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import config
-from backend.routers import api_get, api_post, files, tasks, topics, inbox
+from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn
 
 app = FastAPI(title="文献库桌面版", version="0.2.0-P1")
 
@@ -20,6 +20,7 @@ app.include_router(files.router)
 app.include_router(tasks.router)
 app.include_router(topics.router)
 app.include_router(inbox.router)   # 文献收件箱（2026-11-01）
+app.include_router(rn.router)      # ResearchNotebook 嵌入服务（2026-11-02）
 
 
 @app.get("/health")

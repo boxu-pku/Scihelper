@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192" role="img" aria-label="科研日记">
+  <rect width="192" height="192" rx="44" fill="#f4f7fb"/>
+  <rect x="34" y="34" width="124" height="124" rx="30" fill="#ffffff" stroke="#d9e2ec" stroke-width="4"/>
+  <path d="M62 62c17-9 34-8 51 2v80c-17-10-34-11-51-2V62Z" fill="#dbeafe" stroke="#1d4ed8" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M113 64c11-6 23-7 36-2v80c-13-5-25-4-36 2V64Z" fill="#eff6ff" stroke="#1d4ed8" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M76 88h21M76 110h21M126 88h13M126 110h13" stroke="#1d4ed8" stroke-width="7" stroke-linecap="round"/>
+</svg>

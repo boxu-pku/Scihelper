@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">ResearchApp 单色标志</title>
+  <desc id="desc">展开的研究笔记与三个沿轨道运行的知识节点</desc>
+  <g fill="none" stroke="#172033" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7.5 32.5C10 19 22 10.5 37.2 12.5C49 14 57 22.2 56.5 33.4C56 44.8 45.2 52.4 31.8 51.5C18.4 50.6 9.8 43.2 7.5 32.5Z" stroke-width="2" opacity=".62"/>
+    <path d="M31.7 23.5C26 18.8 18.4 16.8 10.8 18.4V44.6C18.7 43.2 26 45.3 31.7 50V23.5Z" fill="#FFFFFF" stroke-width="2.25"/>
+    <path d="M32.3 23.5C38 18.8 45.6 16.8 53.2 18.4V44.6C45.3 43.2 38 45.3 32.3 50V23.5Z" fill="#FFFFFF" stroke-width="2.25"/>
+    <path d="M32 23.8V50" stroke-width="2.25"/>
+    <path d="M16.2 25.2C20 24.9 23.5 25.8 27 27.8M16.2 31.8C20.2 31.5 23.7 32.4 27 34.3M37 27.8C40.4 25.8 44 24.9 47.8 25.2M37 34.3C40.3 32.4 43.8 31.5 47.8 31.8" stroke-width="1.55" opacity=".7"/>
+  </g>
+  <g fill="#172033" stroke="#FFFFFF" stroke-width="1.5">
+    <circle cx="7.8" cy="32.5" r="3.2"/>
+    <circle cx="38" cy="12.6" r="3.2"/>
+    <circle cx="56.2" cy="33.5" r="3.2"/>
+  </g>
+</svg>
+

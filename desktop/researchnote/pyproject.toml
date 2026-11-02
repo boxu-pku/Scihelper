@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=69", "wheel", "packaging>=24,<27"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "researchapp-workbench"
+version = "2.0.0a1"
+description = "Local-first ResearchApp scientific workbench service"
+requires-python = ">=3.11"
+license = { text = "Proprietary; bundled third-party components retain their own licenses" }
+dependencies = [
+  "SQLAlchemy>=2.0.36,<2.1",
+  "alembic>=1.14,<2",
+  "pydantic>=2.7,<3",
+  "keyring>=25,<26",
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.30,<1",
+  "httpx>=0.27,<1",
+  "pypdf>=5,<7",
+  "llama-index-core==0.14.23",
+]
+
+[project.optional-dependencies]
+# Compatibility aliases retained for existing install commands. A plain wheel
+# install now contains everything required by `researchapp start`.
+server = []
+test = [
+  "researchapp-workbench[server]",
+  "httpx>=0.27,<1",
+  "pytest>=8,<10",
+  "setuptools>=69",
+  "wheel",
+]
+retrieval = []
+deeptutor = [
+  "PyYAML>=6",
+  "jinja2>=3.1",
+  "openai>=1.30",
+  "httpx>=0.27",
+  "aiosqlite>=0.19",
+]
+
+[project.scripts]
+researchapp = "backend.researchapp.cli:main"
+
+[tool.setuptools]
+packages = [
+  "backend",
+  "backend.researchapp",
+  "backend.researchapp.migrations",
+  "backend.researchapp.migrations.versions",
+]
+include-package-data = false
+
+[tool.setuptools.package-data]
+"backend.researchapp" = ["_frontend/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+addopts = "-q"
