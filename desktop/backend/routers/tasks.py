@@ -138,20 +138,23 @@ def api_pickfile(request: Request):
               "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
               "{ Write-Output $d.SelectedPath }")
     else:
+        multi = "$d.Multiselect = $true;" if request.query_params.get("multi") == "1" else ""
         ps = (dpi
               + "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
               "$d = New-Object System.Windows.Forms.OpenFileDialog;"
-              "$d.Title = '选择文件'; $d.CheckFileExists = $true;"
+              "$d.Title = '选择文件'; $d.CheckFileExists = $true;" + multi +
+              "$d.Filter = 'PDF 文献|*.pdf|所有文件|*.*';"
               "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
-              "{ Write-Output $d.FileName }")
+              "{ $d.FileNames | ForEach-Object { Write-Output $_ } }")
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
                            capture_output=True, text=True, timeout=600,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        path = (r.stdout or "").strip().splitlines()[-1].strip() if (r.stdout or "").strip() else ""
+        lines = [l.strip() for l in (r.stdout or "").strip().splitlines() if l.strip()]
+        path = lines[-1] if lines else ""
     except Exception:
-        path = ""
-    return lit_json({"path": path})
+        path, lines = "", []
+    return lit_json({"path": path, "paths": lines})   # paths=多选全集（收件箱批量导入用）
 
 
 # ------------------------------------------------ 悬浮窗开机自启（2026-11-01）

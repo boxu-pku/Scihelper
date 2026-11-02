@@ -22,6 +22,7 @@ import Missing from "./views/Missing.vue"
 import Help from "./views/Help.vue"
 import Smart from "./views/Smart.vue"
 import Trash from "./views/Trash.vue"
+import Inbox from "./views/Inbox.vue"
 import MenuBar from "./components/MenuBar.vue"
 import Placeholder from "./components/Placeholder.vue"
 import { apiPost } from "./api"
@@ -29,7 +30,7 @@ import { state, initRouter, refreshData, refreshTasks, syncUi, applyTheme, toggl
 
 const searchQ = ref("")
 const view = computed(() => state.route.view)
-const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "notes", "feedback", "todofloat", "todoball", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash"]
+const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "notes", "feedback", "todofloat", "todoball", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash", "inbox"]
 const active = computed(() => known.includes(view.value) ? view.value : "")
 const QUICK = [
   { key: "dashboard", label: "总览", hash: "#/dashboard" },
@@ -184,12 +185,13 @@ onMounted(() => {
           <Help v-else-if="view === 'help'" />
           <Smart v-else-if="view === 'smart'" />
           <Trash v-else-if="view === 'trash'" />
+          <Inbox v-else-if="view === 'inbox'" />
           <Placeholder v-else :view="view" />
         </template>
         <div v-else class="empty-box">正在加载文献库数据…</div>
       </main>
       <!-- 探索笔记右侧无文献详情可言（2026-10-27 用户反馈白占地方），仅论文相关页显示 -->
-      <DetailPanel v-show="!state.hideNav && !['journal', 'todos', 'notes', 'feedback', 'help'].includes(view)" />
+      <DetailPanel v-show="!state.hideNav && !['journal', 'todos', 'notes', 'feedback', 'help', 'inbox'].includes(view)" />
     </div>
   </div>
 </template>

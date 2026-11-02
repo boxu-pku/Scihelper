@@ -1,9 +1,14 @@
 <script setup>
-import { computed, ref } from "vue"
+import { computed, onMounted, ref } from "vue"
 import { state, allPapers, refreshData } from "../store"
-import { apiPost } from "../api"
+import { apiGet, apiPost } from "../api"
 
 defineProps({ active: String })
+
+// 文献收件箱计数（独立轻接口；Inbox 页操作时也会更新 state.inboxCnt）
+onMounted(async () => {
+  try { state.inboxCnt = (await apiGet("/api/inbox")).count || 0 } catch { /* 后端未起 */ }
+})
 
 const allTopics = computed(() => (state.data?.topics || []))
 // 隐藏 ./_ 开头的系统目录（.mimosa、_主题回收站 等）；空主题（用户新建）保留显示
@@ -106,6 +111,7 @@ async function move(t, dir) {
         <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'deep' }" href="#/smart/deep">📖 精读中 <span class="cnt">{{ smartCnt.deep }}</span></a>
         <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'reviewed' }" href="#/smart/reviewed">✅ 已复盘 <span class="cnt">{{ smartCnt.reviewed }}</span></a>
         <a class="nav-item" :class="{ on: active === 'trash' }" href="#/trash">🗑 回收站 <span class="cnt">{{ state.data?.trash_count || 0 }}</span></a>
+        <a class="nav-item" :class="{ on: active === 'inbox' }" href="#/inbox">📫 文献收件箱 <span class="cnt" v-if="state.inboxCnt">{{ state.inboxCnt }}</span></a>
       </template>
     </div>
 
