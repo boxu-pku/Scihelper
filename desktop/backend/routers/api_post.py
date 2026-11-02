@@ -183,8 +183,8 @@ async def api_journal_append(request: Request):
 async def api_journal_create(request: Request):
     try:
         body = await _body(request)
-        journal.create_topic(str(body.get("topic") or ""))
-        return lit_json({"ok": True})
+        fn = journal.create_topic(str(body.get("topic") or ""))
+        return lit_json({"ok": True, "file": fn})   # 2026-11-02：带文件名（模板新建要接着写入/打开）
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
 

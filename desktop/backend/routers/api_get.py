@@ -265,6 +265,12 @@ def api_journal_list():
     return lit_json(journal.list_topics())
 
 
+@router.get("/api/journal/timeline")
+def api_journal_timeline():
+    """跨主题条目时间线（2026-11-02 探索笔记升级，参考 ResearchNotebook 日志流）。"""
+    return lit_json(journal.timeline())
+
+
 @router.get("/api/journal/file")
 def api_journal_file(request: Request):
     fn = os.path.basename(qp(request.query_params, "name"))

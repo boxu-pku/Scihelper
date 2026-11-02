@@ -4,6 +4,7 @@
 // IR 即时渲染（无分屏）+ 工具栏 + KaTeX 公式 + 停止输入 1s 自动保存（乐观锁）+
 // Ctrl+S 立即保存 + 粘贴截图落盘附件 + 粘贴本地图片路径转引用 + 字数统计 + 全屏
 import { computed, ref, nextTick, onUnmounted, onMounted } from "vue"
+import DOMPurify from "dompurify"
 import { apiGet, apiPost } from "../api"
 import { state, setUi } from "../store"
 
@@ -21,6 +22,94 @@ const listCollapsed = ref(state.ui?.jlCollapsed === "1")
 function toggleList() {
   listCollapsed.value = !listCollapsed.value
   setUi({ jlCollapsed: listCollapsed.value ? "1" : "" })
+}
+
+// ---- 2026-11-02 升级（参考 ResearchNotebook/keyDiary 模型）----
+// ① 快速记录四类型（灵感/实验/文献/日程）→ 追加进「日志_YYYY-MM-DD.md」
+const QTYPES = [
+  { type: "inspiration", icon: "💡", label: "灵感", contentLabel: "灵感内容" },
+  { type: "experiment", icon: "🧪", label: "实验", contentLabel: "实验记录" },
+  { type: "literature", icon: "📚", label: "文献", contentLabel: "阅读笔记" },
+  { type: "schedule", icon: "📅", label: "日程", contentLabel: "安排细节" },
+]
+const qcOpen = ref(false)
+const qcType = ref("inspiration")
+const qcTitle = ref("")
+const qcBody = ref("")
+const qcTags = ref("")
+const qcTypeMeta = computed(() => QTYPES.find(x => x.type === qcType.value) || QTYPES[0])
+// 本地日期（toISOString 是 UTC——凌晨 0-8 点会写进"昨天"的日志文件，校验报告 P4）
+const todayStr = () => {
+  const d = new Date()
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0")
+}
+async function quickCapture() {
+  if (!qcTitle.value.trim() || !qcBody.value.trim()) { estatus.value = "快速记录需要标题与内容"; return }
+  const dayTopic = "日志_" + todayStr()
+  try {
+    await apiPost("/api/journal/create", { topic: dayTopic })   // 幂等：当日日志已存在则跳过
+    let body = qcBody.value.trim()
+    if (qcTags.value.trim()) body += "\n\n标签：" + qcTags.value.trim()
+    // file 键与后端对齐（曾用 fn——后端读 file，静默落 topic 兜底，校验报告 P1）；
+    // source:"user" 防止手敲内容被误标〔AI〕（校验报告 P2）
+    await apiPost("/api/journal/append",
+      { topic: dayTopic, title: qcTypeMeta.value.icon + " " + qcTitle.value.trim(), body,
+        file: dayTopic + ".md", source: "user" })
+    qcOpen.value = false
+    qcTitle.value = ""; qcBody.value = ""; qcTags.value = ""
+    await loadList()
+    await open({ file: dayTopic + ".md" })
+    estatus.value = "✓ 已记入 " + dayTopic
+    if (lmode.value === "timeline") loadTimeline()
+  } catch (e) { estatus.value = "快速记录失败：" + e.message }
+}
+
+// ② 模板新建（空白 / 科研记录 / 文献阅读卡片——结构取自 ResearchNotebook 示例）
+const TPLS = [
+  { id: "blank", label: "空白" },
+  { id: "research", label: "🔬 科研记录" },
+  { id: "paper", label: "📄 文献阅读卡片" },
+]
+const newTpl = ref("blank")
+function tplText(id, title) {
+  if (id === "research") return `# ${title}\n\n- 日期：${todayStr()}\n- 标签：\n\n## 本次目标\n\n\n\n## 操作过程\n\n\n\n## 观察结果\n\n\n\n## 下一步\n\n- \n`
+  if (id === "paper") return `# ${title}\n\n> 阅读状态：初读\n\n## 文献信息\n\n- 题名：\n- 作者：\n- 年份：\n- DOI：\n\n## 研究问题\n\n\n\n## 方法概述\n\n\n\n## 可复用内容\n\n- 可借鉴的：\n- 需进一步确认：\n\n## 个人批注\n\n`
+  return ""
+}
+
+// ③ 标签过滤（后端 list_topics 已带 tags）
+const tagFilter = ref("")
+const allTags = computed(() => {
+  const freq = {}
+  for (const t of topics.value) for (const tag of t.tags || []) freq[tag] = (freq[tag] || 0) + 1
+  return Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 18)
+})
+const shownTopics = computed(() =>
+  tagFilter.value ? topics.value.filter(t => (t.tags || []).includes(tagFilter.value)) : topics.value)
+
+// ④ 时间线（跨主题条目流）
+const lmode = ref("list")   // list | timeline
+const tl = ref([])
+async function loadTimeline() {
+  try { tl.value = await apiGet("/api/journal/timeline") } catch { tl.value = [] }
+}
+function switchMode(m) {
+  lmode.value = m
+  if (m === "timeline") loadTimeline()
+}
+
+// ⑤ 字数统计（编辑态实时 / 查看态常驻）
+function textStats(t) {
+  const s = String(t || "").trim()
+  return { words: s ? s.split(/\s+/).length : 0, chars: String(t || "").length }
+}
+const curStats = computed(() => current.value ? textStats(current.value.text) : null)
+
+// ⑥ Ctrl+E 编辑⇄查看（查看态监听 document；编辑态在 Vditor keydown 里）
+function onDocKey(e) {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "e" && !editing.value && current.value) {
+    e.preventDefault(); startEdit()
+  }
 }
 
 // 目录导航（TOC）：查看态从 markdown 标题行生成，点击滚动定位、滚动跟随高亮
@@ -118,7 +207,9 @@ function mdHtml(text) {
       ? `<a class="jr-cite" href="#/workbench/${encodeURIComponent(p.file)}" title="打开文献工作台">📄 ${esc(p.author_year)} — ${esc(p.keywords)}</a>`
       : `<span class="jr-cite miss" title="库内未找到同名 PDF，请核对文件名">${esc(name.trim())}</span>`
   })
-  return html
+  // XSS 净化（校验报告 P3）：marked v5+ 无 sanitize，v-html 前必须过 DOMPurify
+  // （<img onerror>/javascript: 链接等由本人或 AI 写入笔记的极端情形）
+  return DOMPurify.sanitize(html, { ADD_ATTR: ["target"] })
 }
 
 // 图片失联占位（文件被移走/删除）：不裂图，显示路径 + 复制按钮（老版 jPlaceholder 模式）
@@ -147,6 +238,7 @@ async function loadList() {
 }
 onMounted(async () => {
   document.querySelector(".content")?.addEventListener("scroll", onScroll, { passive: true })
+  document.addEventListener("keydown", onDocKey)
   await loadList()
   try {
     await new Promise((ok, no) => {
@@ -161,6 +253,7 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   document.querySelector(".content")?.removeEventListener("scroll", onScroll)
+  document.removeEventListener("keydown", onDocKey)
   flushSave(); destroyVd(); state.hideNav = false
 })
 
@@ -206,7 +299,8 @@ async function startEdit() {
     outline: { enable: true, position: "right" },   // 编辑态大纲（Typora 式）
     input: () => {
       dirty = true
-      estatus.value = "未保存更改…"
+      const st = textStats(jFromEdit(vd.getValue()))
+      estatus.value = `${st.words} 词 · ${st.chars} 字符 · 未保存…`
       clearTimeout(saveTimer)
       saveTimer = setTimeout(doSave, 1000)   // 停止输入 1s 自动写回
     },
@@ -226,11 +320,12 @@ async function startEdit() {
       },
     },
   })
-  // Ctrl+S 立即保存 + Typora 式快捷键（2026-10-27）+ 粘贴本地图片路径转引用
+  // Ctrl+S 立即保存 + Ctrl+E 完成编辑 + Typora 式快捷键（2026-10-27）+ 粘贴本地图片路径转引用
   el.addEventListener("keydown", e => {
     const k = e.key.toLowerCase()
     const mod = e.ctrlKey || e.metaKey
     if (mod && !e.shiftKey && k === "s") { e.preventDefault(); flushSave(); return }
+    if (mod && !e.shiftKey && k === "e") { e.preventDefault(); flushSave().then(() => cancelEdit()); return }   // Ctrl+E 完成编辑
     if (mod && e.shiftKey) {
       if (k === "m") { e.preventDefault(); vd?.insertValue("\n$$\n\n$$\n"); return }          // 公式块
       if (k === "k") { e.preventDefault(); triggerToolbar("code") || vd?.insertValue("\n```\n\n```\n"); return }
@@ -306,9 +401,17 @@ onUnmounted(() => { flushSave(); destroyVd(); state.hideNav = false })
 async function createTopic() {
   const t = newTopic.value.trim()
   if (!t) return
-  await apiPost("/api/journal/create", { topic: t })
-  newTopic.value = ""
-  await loadList()
+  try {
+    const r = await apiPost("/api/journal/create", { topic: t })
+    const fn = r?.file || ""
+    const tpl = tplText(newTpl.value, t)
+    if (tpl && fn.endsWith(".md")) {
+      await apiPost("/api/journal/save", { name: fn, text: tpl, force: true })
+    }
+    newTopic.value = ""
+    await loadList()
+    if (fn.endsWith(".md")) await open({ file: fn })
+  } catch (e) { estatus.value = "新建失败：" + e.message }
 }
 async function remove() {
   if (!current.value || !confirm("删除主题「" + current.value.name + "」？（移入回收站，附件随迁）")) return
@@ -336,20 +439,58 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
         <span style="flex:1"></span>
         <button class="jl-fold" title="向左收起列表" @click="toggleList">⟨</button>
       </div>
-      <div class="jl-new">
-        <input v-model="newTopic" placeholder="新主题…" @keydown.enter="createTopic" />
-        <button class="small" @click="createTopic">建</button>
+      <button class="jl-qc-btn" title="四类型快速记录，自动写进今日日志" @click="qcOpen = true">⚡ 记一条</button>
+      <div class="jl-modes">
+        <button class="jl-mode" :class="{ on: lmode === 'list' }" @click="switchMode('list')">列表</button>
+        <button class="jl-mode" :class="{ on: lmode === 'timeline' }" @click="switchMode('timeline')">时间线</button>
       </div>
-      <div class="jl-search">
-        <input v-model="searchQ" placeholder="检索笔记…" @keydown.enter="doSearch" />
-      </div>
-      <div v-if="searchRes" class="jl-sr muted small">命中 {{ searchRes.results.length }} 条</div>
-      <div class="jl-items">
-        <a v-for="t in topics" :key="t.file" class="jl-item"
-           :class="{ on: current?.name === t.file }" @click="open(t)">
-          <span class="ji-name">{{ t.title || t.file }}</span>
-          <span class="muted small">{{ t.n_entries }}</span>
+      <template v-if="lmode === 'list'">
+        <div class="jl-new">
+          <input v-model="newTopic" placeholder="新主题…" @keydown.enter="createTopic" />
+          <select v-model="newTpl" class="jl-tpl" title="新建模板">
+            <option v-for="t in TPLS" :key="t.id" :value="t.id">{{ t.label }}</option>
+          </select>
+          <button class="small" @click="createTopic">建</button>
+        </div>
+        <div class="jl-search">
+          <input v-model="searchQ" placeholder="检索笔记…" @keydown.enter="doSearch" />
+          <button v-if="searchRes" class="small ghost" @click="searchRes = null; searchQ = ''">✕</button>
+        </div>
+        <!-- 搜索结果：命中条目直达 -->
+        <div v-if="searchRes" class="jl-sr">
+          <div class="muted small" style="margin-bottom:4px">命中 {{ searchRes.results.length }} 条</div>
+          <a v-for="(r, i) in searchRes.results" :key="i" class="jl-hit" @click="open({ file: r.file })">
+            <b>{{ r.title }}</b>
+            <span class="muted small">{{ r.topic }} · {{ r.date }}</span>
+            <span class="small">{{ r.snippet }}</span>
+          </a>
+        </div>
+        <!-- 标签聚合过滤 -->
+        <div v-if="allTags.length" class="jl-tags">
+          <button v-for="[tag, n] in allTags" :key="tag" class="jl-tag"
+                  :class="{ on: tagFilter === tag }" @click="tagFilter = tagFilter === tag ? '' : tag">
+            #{{ tag }} <i>{{ n }}</i></button>
+        </div>
+        <div class="jl-items">
+          <a v-for="t in shownTopics" :key="t.file" class="jl-item"
+             :class="{ on: current?.name === t.file }" @click="open(t)">
+            <span class="ji-name">{{ t.title || t.file }}</span>
+            <span class="muted small">{{ t.n_entries }}</span>
+          </a>
+          <div v-if="!shownTopics.length" class="muted small" style="padding:8px">
+            {{ tagFilter ? "「#" + tagFilter + "」下暂无笔记" : "暂无笔记" }}
+          </div>
+        </div>
+      </template>
+      <!-- 时间线：跨主题条目流 -->
+      <div v-else class="jl-tl">
+        <a v-for="(e, i) in tl" :key="i" class="jl-tl-item" @click="open({ file: e.file })">
+          <span class="jl-tl-date muted small">{{ (e.date || "").slice(5) }} {{ e.time || "" }}</span>
+          <span class="jl-tl-title">{{ e.ai ? "〔AI〕" : "" }}{{ e.title }}</span>
+          <span class="jl-tl-topic small">{{ e.topic }}</span>
+          <span v-if="e.snippet" class="jl-tl-sn muted small">{{ e.snippet }}</span>
         </a>
+        <div v-if="!tl.length" class="muted small" style="padding:8px">时间线为空</div>
       </div>
     </aside>
 
@@ -357,13 +498,14 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
       <template v-if="current">
         <div class="jl-bar card">
           <b>{{ current.name }}</b>
+          <span v-if="curStats" class="muted small" title="字数统计">{{ curStats.words }} 词 · {{ curStats.chars }} 字符</span>
           <span class="muted small">更新 {{ current.mtime }}</span>
           <span v-if="estatus" class="jl-status muted small">{{ estatus }}</span>
           <span style="flex:1"></span>
-          <button v-if="!editing" class="primary small" @click="startEdit">✎ 编辑</button>
+          <button v-if="!editing" class="primary small" title="Ctrl+E 进入编辑" @click="startEdit">✎ 编辑</button>
           <template v-else>
             <button class="primary small" @click="flushSave()">保存</button>
-            <button class="small" @click="cancelEdit">完成编辑</button>
+            <button class="small" title="Ctrl+E 完成编辑" @click="cancelEdit">完成编辑</button>
           </template>
           <button class="ghost small" @click="remove">🗑 删除</button>
         </div>
@@ -382,6 +524,31 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
         <span class="jt-lv">{{ t.level }}</span>{{ t.text }}
       </a>
     </aside>
+
+    <!-- 快速记录弹层（灵感/实验/文献/日程 → 今日日志） -->
+    <div v-if="qcOpen" class="jl-modal" @click.self="qcOpen = false">
+      <div class="jl-modal-card card">
+        <div class="jl-modal-head">
+          <b>⚡ 快速记录</b>
+          <span class="muted small">写完自动追加到「日志_{{ todayStr() }}」</span>
+          <span style="flex:1"></span>
+          <button class="jl-fold" @click="qcOpen = false">✕</button>
+        </div>
+        <div class="jl-qc-types">
+          <button v-for="t in QTYPES" :key="t.type" class="jl-qc-type"
+                  :class="{ on: qcType === t.type }" @click="qcType = t.type">
+            {{ t.icon }} {{ t.label }}</button>
+        </div>
+        <input v-model="qcTitle" class="jl-qc-in" placeholder="标题" @keydown.enter.prevent="$refs.qcBodyEl?.focus()" />
+        <textarea ref="qcBodyEl" v-model="qcBody" class="jl-qc-area"
+                  :placeholder="qcTypeMeta.contentLabel + '（支持 Markdown、$公式$、@文献.pdf）'"></textarea>
+        <input v-model="qcTags" class="jl-qc-in" placeholder="标签（可选，顿号分隔：检索式、方法记录）" />
+        <div class="jl-qc-foot">
+          <span class="muted small">Enter 快捷键在正文区不拦截；点下方按钮提交</span>
+          <button class="primary" :disabled="!qcTitle.trim() || !qcBody.trim()" @click="quickCapture">记入今日日志</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -438,4 +605,47 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
   color: var(--text-2); cursor: pointer; }
 .jl-doc :deep(.jimg-copy:hover) { color: var(--primary); border-color: var(--primary); }
 .jl-vditor { border-radius: var(--radius); overflow: hidden; border: 1px solid var(--border); }
+
+/* —— 2026-11-02 升级：快速记录/模式切换/标签/时间线/搜索命中 —— */
+.jl-qc-btn { width: 100%; margin-bottom: 8px; padding: 8px 10px; font-size: 13px; font-weight: 600;
+  border: 1px dashed var(--primary); color: var(--primary); background: var(--primary-soft);
+  border-radius: var(--radius-s); cursor: pointer; }
+.jl-qc-btn:hover { filter: brightness(.97); }
+.jl-modes { display: flex; gap: 6px; margin-bottom: 8px; }
+.jl-mode { flex: 1; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-3);
+  border-radius: 999px; padding: 3px 0; font-size: 12px; cursor: pointer; }
+.jl-mode.on { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); font-weight: 600; }
+.jl-tpl { max-width: 108px; font-size: 12px; padding: 5px 4px; }
+.jl-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.jl-tag { border: 1px solid var(--border); background: var(--bg-soft); color: var(--text-2);
+  border-radius: 999px; padding: 1px 8px; font-size: 11.5px; cursor: pointer; }
+.jl-tag i { font-style: normal; color: var(--text-3); margin-left: 2px; }
+.jl-tag.on { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); font-weight: 600; }
+.jl-sr { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.jl-hit { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; border-radius: var(--radius-s);
+  background: var(--bg-soft); cursor: pointer; overflow: hidden; }
+.jl-hit:hover { background: var(--bg-hover); }
+.jl-hit b { font-size: 12.5px; color: var(--text); }
+.jl-hit .small { font-size: 11.5px; color: var(--text-3); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jl-tl { display: flex; flex-direction: column; gap: 6px; max-height: 66vh; overflow-y: auto; }
+.jl-tl-item { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border-left: 3px solid var(--border);
+  border-radius: var(--radius-s); cursor: pointer; background: var(--bg-soft); }
+.jl-tl-item:hover { background: var(--bg-hover); border-left-color: var(--primary); }
+.jl-tl-date { font-variant-numeric: tabular-nums; }
+.jl-tl-title { font-size: 13px; color: var(--text); font-weight: 600; }
+.jl-tl-topic { color: var(--primary); font-size: 11.5px; }
+.jl-tl-sn { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jl-modal { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.42);
+  display: flex; align-items: center; justify-content: center; padding: 20px; }
+.jl-modal-card { width: min(560px, 94vw); padding: 14px 16px; display: flex; flex-direction: column; gap: 9px; }
+.jl-modal-head { display: flex; align-items: center; gap: 8px; }
+.jl-qc-types { display: flex; gap: 6px; flex-wrap: wrap; }
+.jl-qc-type { border: 1px solid var(--border); background: var(--bg-soft); color: var(--text-2);
+  border-radius: 999px; padding: 4px 13px; font-size: 12.5px; cursor: pointer; }
+.jl-qc-type.on { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); font-weight: 600; }
+.jl-qc-in, .jl-qc-area { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius-s); padding: 8px 11px; font-size: 13px; font-family: inherit; }
+.jl-qc-in:focus, .jl-qc-area:focus { border-color: var(--primary); outline: none; }
+.jl-qc-area { min-height: 120px; resize: vertical; }
+.jl-qc-foot { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 </style>

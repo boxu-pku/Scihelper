@@ -110,7 +110,8 @@ def parse(text):
 
 
 def list_topics():
-    """主题列表（最近更新在前）：[{file, title, desc, n_entries, last_date, mtime}]。"""
+    """主题列表（最近更新在前）：[{file, title, desc, n_entries, last_date, mtime, tags}]。
+    tags：正文 #标签 与「标签：」行聚合（2026-11-02 参考 ResearchNotebook 标签体系）。"""
     out = []
     if not os.path.isdir(JOURNAL_DIR):
         return out
@@ -118,7 +119,8 @@ def list_topics():
         fp = os.path.join(JOURNAL_DIR, fn)
         if not fn.endswith(".md") or not os.path.isfile(fp):
             continue
-        d = parse(_read(fp))
+        text = _read(fp)
+        d = parse(text)
         ents = d["entries"]
         out.append({
             "file": fn,
@@ -127,12 +129,63 @@ def list_topics():
             "n_entries": len(ents),
             "last_date": ents[-1]["date"] if ents else "",
             "mtime": datetime.fromtimestamp(os.path.getmtime(fp)).strftime("%Y-%m-%d %H:%M"),
+            "tags": extract_tags(text),
             "_ts": os.path.getmtime(fp),
         })
     out.sort(key=lambda x: -x["_ts"])
     for o in out:
         o.pop("_ts")
     return out
+
+
+_TAG_INLINE_RE = re.compile(r"(?<![\w/])[#＃]([^\s#＃，,；;、。：:\[\](){}]{1,24})")
+_TAG_LINE_RE = re.compile(r"^[-*>]?\s*标签[：:]\s*(.+)$", re.M)
+
+
+def _tag_ok(t):
+    """标签合法性：拒纯数字（#1 编号）、十六进制色值（#FF0000）——校验报告 C 节。"""
+    if not t or t.isdigit():
+        return False
+    if re.fullmatch(r"[0-9a-fA-F]{3,8}", t):   # 形如色值
+        return False
+    return True
+
+
+def extract_tags(text, cap=12):
+    """标签提取：`- 标签：a、b` 头部行（科研记录 front 惯例）+ `#标签` 行内
+    （前置不得是字词字符或 /——排除 URL 锚点 url#section）。"""
+    tags, seen = [], set()
+    m = _TAG_LINE_RE.search(str(text or ""))
+    if m:
+        for t in re.split(r"[、,，;；\s]+", m.group(1).strip())[:cap]:
+            t = t.strip().strip("#＃")
+            if _tag_ok(t) and t not in seen:
+                seen.add(t); tags.append(t)
+    for m in _TAG_INLINE_RE.finditer(str(text or "")):
+        t = m.group(1).strip()
+        if _tag_ok(t) and t not in seen:
+            seen.add(t); tags.append(t)
+        if len(tags) >= cap:
+            break
+    return tags
+
+
+def timeline(limit=80):
+    """跨主题时间线（2026-11-02 参考 ResearchNotebook 日志流）：全部条目按
+    日期+时间倒序展平，供「最近在忙什么」快速回溯。"""
+    out = []
+    for t in list_topics():
+        text = read_topic(t["file"])
+        if not text:
+            continue
+        for e in parse(text)["entries"]:
+            out.append({
+                "file": t["file"], "topic": t["title"],
+                "date": e["date"], "time": e["time"], "title": e["title"], "ai": e["ai"],
+                "snippet": " ".join(e["body"].split())[:120],
+            })
+    out.sort(key=lambda x: (x["date"] or "", x["time"] or ""), reverse=True)
+    return out[:limit]
 
 
 def read_topic(fn):
@@ -259,11 +312,35 @@ def topic_mtime(fn):
     return os.path.getmtime(fp)
 
 
+BAK_DIR = os.path.join(JOURNAL_DIR, ".备份")   # 覆盖写前自动快照（2026-11-02）
+
+
+def _backup(fp):
+    """全文覆盖前的自动快照：每文件保留最近 3 份（探索笔记/.备份/）。
+    背景是本轮校验中一次 force 覆盖真实笔记的事故——save 语义上允许整体
+    覆盖任意现有笔记，必须有兜底。"""
+    try:
+        if not os.path.isfile(fp):
+            return
+        os.makedirs(BAK_DIR, exist_ok=True)
+        base = os.path.basename(fp)
+        shutil.copy2(fp, os.path.join(BAK_DIR, "%s.%d.bak" % (base, int(os.path.getmtime(fp) * 1000))))
+        baks = sorted(b for b in os.listdir(BAK_DIR) if b.startswith(base + "."))
+        for old in baks[:-3]:
+            try:
+                os.remove(os.path.join(BAK_DIR, old))
+            except OSError:
+                pass
+    except Exception:
+        pass   # 备份失败不阻塞保存
+
+
 def save_topic(fn, text, base_mtime=None, force=False):
     """全文写回（人工分屏编辑，自动保存）。
 
     base_mtime 为编辑器载入时的 mtime：与当前文件不符（期间被 AI/外部改过）
     且未 force → 返回冲突 dict（附当前原文与 mtime），由前端选择加载新版或覆盖。
+    覆盖写前自动快照到 .备份/（每文件 3 份）。
     """
     fp = _confined(fn)
     if not fp or not os.path.isfile(fp):
@@ -278,6 +355,7 @@ def save_topic(fn, text, base_mtime=None, force=False):
             return {"ok": False, "conflict": True,
                     "mtime": os.path.getmtime(fp), "text": _read(fp)}
     with _lock:
+        _backup(fp)
         _write(fp, text)
     return {"ok": True, "mtime": os.path.getmtime(fp)}
 
