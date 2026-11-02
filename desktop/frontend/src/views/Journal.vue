@@ -1,135 +1,578 @@
 <script setup>
-// Journal.vue — 探索笔记 = ResearchNotebook 工作台宿主（2026-11-02 定稿）
-// 经典 md 笔记模式已下线（其功能被 ResearchNotebook 完整替代）；旧 md 文件
-// 仍在 探索笔记/ 目录原样保留，后端 journal API 不变（AI 写入约定继续有效）。
-// 集成形态：同源嵌入（/rn 静态 + /api/v1、/data 反代 8001），主题/字体融合，
-// 顶栏导航常驻、两侧栏收起（hideNav）。
-import { onUnmounted, onMounted, ref, watch } from "vue"
+// Journal.vue — 探索笔记（2026-11-02 五轮：极简笔记页 + 侧栏管理增强）
+// 侧栏贴左（库侧栏整页隐藏、顶栏保留）；一键新建免标题（首存按 H1 自动落名）；
+// 侧栏三视图：目录（标签分组折叠）/时间线/逻辑图谱（共享标签力导图）。
+// 编辑器：TipTap 所见即所得（粘贴截图/数学/表格），1s 防抖自动保存+乐观锁。
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue"
+import { Editor } from "@tiptap/core"
+import StarterKit from "@tiptap/starter-kit"
+import Image from "@tiptap/extension-image"
+import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table"
+import Link from "@tiptap/extension-link"
+import Placeholder from "@tiptap/extension-placeholder"
+import { Mathematics } from "@tiptap/extension-mathematics"
+import { Markdown } from "tiptap-markdown"
+import "katex/dist/katex.min.css"
 import { apiGet, apiPost } from "../api"
 import { state } from "../store"
 
-const RN_URL = "/rn/workbench"
-const WEB_EXTERNAL = "http://127.0.0.1:3782/workbench"
-const rnReady = ref(false)
-const rnErr = ref("")
-const rnFrame = ref(null)
-let rnTimer = null
+// ---- 列表 ----
+const topics = ref([])
+const current = ref(null)          // { name, text, mtime }
+const baseMtime = ref("")
+const estatus = ref("")
+const searchQ = ref("")
+const searchRes = ref(null)
 
-// 主题融合：我方 theme/palette → 其 workbench 主题 + --ra-* 变量覆盖
-function rnThemeFor() {
-  const t = document.documentElement.dataset.theme || state.theme
-  if (t === "dark") return "dark"
-  return ["warm", "rose"].includes(state.palette) ? "paper" : "lab"
-}
-function rnFuseTheme() {
-  try { localStorage.setItem("researchapp.workbench.theme", rnThemeFor()) } catch { /* 宿主禁用时跳过 */ }
-  const doc = rnFrame.value?.contentDocument
-  if (!doc) return
-  const root = doc.querySelector(".ra-workbench")
-  if (root) root.setAttribute("data-workbench-theme", rnThemeFor())
-  const cs = getComputedStyle(document.documentElement)
-  const pick = n => cs.getPropertyValue(n).trim()
-  let style = doc.getElementById("lit-fuse")
-  if (!style) {
-    style = doc.createElement("style")
-    style.id = "lit-fuse"
-    doc.head.appendChild(style)
+// 侧栏视图：目录（标签分组）/ 时间线 / 图谱
+const lmode = ref("dir")
+const openFolders = ref(new Set())   // 折叠的分组名
+
+// ---- 分类目录：标签分组（一篇笔记可出现在多个标签组；无标签进「未分类」）----
+const tagGroups = computed(() => {
+  const byTag = new Map()
+  for (const t of topics.value) {
+    const tags = t.tags || []
+    if (!tags.length) {
+      if (!byTag.has("__none__")) byTag.set("__none__", { name: "未分类", items: [] })
+      byTag.get("__none__").items.push(t)
+      continue
+    }
+    for (const tag of tags) {
+      if (!byTag.has(tag)) byTag.set(tag, { name: tag, items: [] })
+      byTag.get(tag).items.push(t)
+    }
   }
-  style.textContent = `
-    .ra-workbench[data-workbench-theme] {
-      --ra-bg: ${pick("--bg") || "#faf5ec"}; --ra-card: ${pick("--bg-card") || "#fffdf8"};
-      --ra-text: ${pick("--text") || "#5b4c3d"}; --ra-text-secondary: ${pick("--text-2") || "#97846f"};
-      --ra-border: ${pick("--border") || "#eee0c8"}; --ra-primary: ${pick("--primary") || "#d98a4f"};
-      --ra-on-primary: #fff;
-    }
-    .ra-workbench { font-family: ${cs.fontFamily || "inherit"}; }
-  `
+  // 标签多的组在前，未分类垫底
+  const arr = [...byTag.values()].sort((a, b) => b.items.length - a.items.length)
+  arr.sort((a, b) => (a.name === "未分类") - (b.name === "未分类"))
+  return arr
+})
+function toggleFolder(name) {
+  const s = new Set(openFolders.value)
+  s.has(name) ? s.delete(name) : s.add(name)
+  openFolders.value = s
 }
 
-async function rnBoot() {
-  rnReady.value = false
-  rnErr.value = ""
-  try {
-    localStorage.setItem("researchapp.workbench.theme", rnThemeFor())
-    localStorage.setItem("lit.rnBase", "/rn")   // RN BrowserRouter basename
-  } catch { /* 宿主禁用 localStorage 时跳过 */ }
-  try { await apiPost("/api/rn/start", {}) }
-  catch (e) { rnErr.value = "启动服务失败：" + e.message; return }
-  let n = 0
-  clearInterval(rnTimer)
-  rnTimer = setInterval(async () => {
-    try {
-      const s = await apiGet("/api/rn/status")
-      if (s.running) {
-        clearInterval(rnTimer)
-        const f = rnFrame.value
-        if (f && !f.src) f.src = RN_URL
-        rnReady.value = true
+async function loadList() {
+  topics.value = await apiGet("/api/journal")
+}
+
+// ---- 时间线 ----
+const tl = ref([])
+async function loadTimeline() {
+  try { tl.value = await apiGet("/api/journal/timeline") } catch { tl.value = [] }
+}
+
+// ---- 图谱（共享标签力导图，手卷 canvas）----
+const graphRef = ref(null)
+let graphAnim = null
+let graphNodes = []
+async function drawGraph() {
+  await nextTick()
+  const cv = graphRef.value
+  if (!cv) return
+  const list = topics.value
+  // 节点
+  const nodes = list.map((t, i) => ({
+    id: t.file, title: t.title || t.file.replace(/\.md$/, ""),
+    tags: t.tags || [], n: t.n_entries || 1,
+    x: 160 + 100 * Math.cos(i / list.length * 6.28), y: 130 + 90 * Math.sin(i / list.length * 6.28),
+    vx: 0, vy: 0,
+  }))
+  // 边：共享标签
+  const edges = []
+  for (let i = 0; i < nodes.length; i++)
+    for (let j = i + 1; j < nodes.length; j++) {
+      const shared = nodes[i].tags.filter(t => nodes[j].tags.includes(t))
+      if (shared.length) edges.push({ a: i, b: j, w: shared.length, label: shared[0] })
+    }
+  graphNodes = nodes
+  const ctx = cv.getContext("2d")
+  const W = cv.width, H = cv.height
+  // 力导迭代
+  function tick(steps) {
+    for (let s = 0; s < steps; s++) {
+      for (const n of nodes) { n.vx *= 0.85; n.vy *= 0.85 }
+      for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i], b = nodes[j]
+        let dx = b.x - a.x, dy = b.y - a.y
+        let d2 = dx * dx + dy * dy + 40
+        let rep = 900 / d2
+        dx *= rep; dy *= rep
+        a.vx -= dx; a.vy -= dy; b.vx += dx; b.vy += dy
       }
-    } catch { /* 探测失败继续等 */ }
-    if (++n > 40) {
-      clearInterval(rnTimer)
-      rnErr.value = "ResearchNotebook 服务启动超时——查看 researchnote/rn_embed.log"
+      for (const e of edges) {
+        const a = nodes[e.a], b = nodes[e.b]
+        let dx = b.x - a.x, dy = b.y - a.y
+        const d = Math.hypot(dx, dy) || 1
+        const f = (d - 110) * 0.012 * e.w
+        dx = dx / d * f; dy = dy / d * f
+        a.vx += dx; a.vy += dy; b.vx -= dx; b.vy -= dy
+      }
+      // 向心弱引力防飘出
+      for (const n of nodes) { n.vx += (W / 2 - n.x) * 0.003; n.vy += (H / 2 - n.y) * 0.003 }
+      for (const n of nodes) { n.x += n.vx; n.y += n.vy }
     }
-  }, 1000)
+    render()
+  }
+  function render() {
+    ctx.clearRect(0, 0, W, H)
+    const cs = getComputedStyle(document.documentElement)
+    const lineC = cs.getPropertyValue("--border").trim() || "#ccc"
+    const textC = cs.getPropertyValue("--text").trim() || "#333"
+    const acc = cs.getPropertyValue("--primary").trim() || "#d98a4f"
+    ctx.lineWidth = 1.4
+    ctx.strokeStyle = lineC
+    for (const e of edges) {
+      const a = nodes[e.a], b = nodes[e.b]
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke()
+      // 边中点标签（首个共享标签）
+      ctx.font = "10px sans-serif"; ctx.fillStyle = lineC
+      ctx.fillText(e.label, (a.x + b.x) / 2 + 3, (a.y + b.y) / 2 - 3)
+    }
+    for (const n of nodes) {
+      const r = 14 + Math.min(10, n.n)
+      ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, 6.29)
+      ctx.fillStyle = acc; ctx.globalAlpha = 0.9; ctx.fill()
+      ctx.globalAlpha = 1
+      ctx.fillStyle = "#fff"; ctx.font = "bold 11px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"
+      ctx.fillText(String(n.n), n.x, n.y)
+      ctx.fillStyle = textC; ctx.font = "11px sans-serif"; ctx.textBaseline = "top"
+      ctx.fillText(n.title.slice(0, 10), n.x, n.y + r + 3)
+    }
+  }
+  // 点击命中 → 打开
+  cv.onclick = ev => {
+    const rct = cv.getBoundingClientRect()
+    const x = (ev.clientX - rct.left) * (cv.width / rct.width)
+    const y = (ev.clientY - rct.top) * (cv.height / rct.height)
+    const hit = nodes.find(n => Math.hypot(n.x - x, n.y - y) < 14 + Math.min(10, n.n) + 6)
+    if (hit) open({ file: hit.id })
+  }
+  // 逐步收敛动画
+  cancelAnimationFrame(graphAnim)
+  let done = 0
+  function loop() { tick(2); if (done++ < 90) graphAnim = requestAnimationFrame(loop) }
+  loop()
 }
-function rnReload() {
-  rnReady.value = false
-  if (rnFrame.value) { rnFrame.value.src = RN_URL; rnBoot() }
+
+// ---- 编辑器（TipTap，同 ResearchNotebook 的 ResearchRichEditor 引擎）----
+let ed = null
+let saveTimer = null
+let dirty = false
+const wordCount = ref(0)
+const charCount = ref(0)
+
+function destroyEditor() {
+  if (ed) { try { ed.destroy() } catch { } ed = null }
+  dirty = false
 }
-function rnExternal() { window.open(WEB_EXTERNAL, "_blank") }
 
-onMounted(() => {
-  state.hideNav = true   // RN 模式两侧栏收起（顶栏导航保留）
-  rnBoot()
-})
-onUnmounted(() => {
-  clearInterval(rnTimer)
-  state.hideNav = false
-})
+function currentMd() {
+  if (!ed) return ""
+  // 画布内图片走 /jimg 代理显示；存盘前还原为原文路径（防双重代理 404）
+  return ed.storage.markdown.getMarkdown()
+    .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (m, alt, p) => {
+      if (p.includes("/jimg/?path=")) {
+        const raw = decodeURIComponent(p.split("/jimg/?path=")[1].split("&")[0])
+        return `![${alt}](${raw})`
+      }
+      return m
+    })
+}
 
-// 我方换主题即时融合
-watch(() => [state.theme, state.palette], () => {
-  try { localStorage.setItem("researchapp.workbench.theme", rnThemeFor()) } catch { }
-  rnFuseTheme()
+async function doSave(force = false) {
+  if (!ed || !current.value) return
+  const text = currentMd()
+  const nameAtSave = current.value.name      // 快照：响应到达时可能已切走（子agent校验P2）
+  try {
+    const r = await apiPost("/api/journal/save",
+      { name: nameAtSave, text, base_mtime: baseMtime.value, force })
+    if (current.value?.name !== nameAtSave) return   // 已切笔记：不写回状态
+    current.value.mtime = r.mtime
+    current.value.text = text
+    baseMtime.value = r.mtime
+    dirty = false
+    estatus.value = "✓ 已保存 " + new Date().toLocaleTimeString()
+    // 未命名首存：按首个 H1 自动落名（附件目录随迁）
+    if (nameAtSave.startsWith("未命名_")) {
+      const h1 = text.split("\n").map(l => l.trim()).find(l => l.startsWith("# "))
+      if (h1) {
+        const title = h1.replace(/^#+\s*/, "").trim().slice(0, 60)   // 剥全部前导 # 与空格
+        if (title) {
+          const rr = await apiPost("/api/journal/rename-file", { name: nameAtSave, title })
+          if (rr.ok && rr.file && rr.file !== nameAtSave) {
+            current.value.name = rr.file
+            await loadList()
+          }
+        }
+      }
+    }
+  } catch (e) {
+    const d = e.payload || {}
+    if (d.conflict) {
+      dirty = false
+      if (confirm("内容已在别处被修改。确定覆盖保存？（原文已自动备份到 探索笔记/.备份/）")) {
+        baseMtime.value = d.mtime
+        return doSave(true)
+      }
+      return
+    }
+    estatus.value = "保存失败：" + e.message + "（将重试）"
+    saveTimer = setTimeout(doSave, 3000)
+  }
+}
+async function flushSave() {
+  clearTimeout(saveTimer)
+  if (dirty && ed) await doSave()
+}
+
+// 图片引用路径：画布内走 /jimg 代理显示；存盘还原原文路径（老机制）
+const jImgUrl = p => "/jimg/?path=" + encodeURIComponent(p)
+function mdToHtml(md) {
+  if (!window.marked) return "<pre>" + String(md || "") + "</pre>"
+  let html = window.marked.parse(String(md || ""))
+  html = html.replace(/(<img[^>]*src=")([^"]+)(")/g, (m, a, p, b) => {
+    const t = p.trim()
+    if (/^(https?:|data:|#|\/)/.test(t)) return m
+    let raw = t
+    try { raw = decodeURIComponent(t) } catch { /* 裸 % 保留 */ }
+    return a + jImgUrl(raw) + b
+  })
+  return html
+}
+
+async function loadMarked() {
+  if (window.marked) return
+  await new Promise((ok, no) => {
+    const s = document.createElement("script")
+    s.src = "/static/marked.min.js"; s.onload = ok; s.onerror = () => no(new Error("marked 加载失败"))
+    document.head.appendChild(s)
+  })
+}
+
+async function mountEditor() {
+  await nextTick()
+  const el = document.getElementById("jr-editor")
+  if (!el) return
+  destroyEditor()
+  await loadMarked()
+  ed = new Editor({
+    element: el,
+    extensions: [
+      StarterKit,
+      Image,
+      Table.configure({ resizable: true }),
+      TableRow, TableHeader, TableCell,
+      Link.configure({ openOnClick: false }),
+      Placeholder.configure({ placeholder: "写点什么…（第一行写 # 标题；支持 Markdown、$公式$、直接粘贴截图）" }),
+      Mathematics,
+      Markdown,
+    ],
+    content: mdToHtml(current.value?.text || ""),
+    autofocus: "end",
+    editorProps: {
+      handlePaste(_view, event) {
+        const items = [...((event.clipboardData && event.clipboardData.items) || [])]
+        const imgItem = items.find(i => i.type && i.type.startsWith("image/"))
+        if (imgItem) {
+          const f = imgItem.getAsFile()
+          const reader = new FileReader()
+          reader.onload = async () => {
+            try {
+              const r = await apiPost("/api/journal/paste-image", { name: current.value.name, dataURL: reader.result })
+              if (r.ok && r.path) ed.chain().focus().setImage({ src: jImgUrl(r.path), alt: "截图" }).run()
+              else alert("截图保存失败：" + (r.error || "未知错误"))
+            } catch (e) { alert("截图保存失败：" + e.message) }
+          }
+          reader.readAsDataURL(f)
+          return true
+        }
+        // 粘贴本机图片路径 → 转图片引用
+        const text = (event.clipboardData && event.clipboardData.getData("text/plain")) || ""
+        const m = text.trim().match(/^"?(.+?\.(?:png|jpe?g|gif|webp|bmp|svg))"?$/i)
+        if (m && /^[A-Za-z]:[\\/]/.test(m[1])) {
+          ed.chain().focus().setImage({ src: jImgUrl(m[1].replace(/\\/g, "/")), alt: "图片" }).run()
+          return true
+        }
+        return false
+      },
+    },
+    onUpdate: () => {
+      dirty = true
+      const t = currentMd()
+      charCount.value = t.length
+      wordCount.value = t.trim() ? t.trim().split(/\s+/).length : 0
+      estatus.value = "未保存…"
+      clearTimeout(saveTimer)
+      saveTimer = setTimeout(doSave, 1000)
+    },
+  })
+  // Ctrl+S 立即保存
+  el.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault(); flushSave()
+    }
+  }, true)
+  const t = current.value?.text || ""
+  charCount.value = t.length
+  wordCount.value = t.trim() ? t.trim().split(/\s+/).length : 0
+  estatus.value = ""
+}
+
+async function open(t) {
+  await flushSave()
+  destroyEditor()
+  const d = await apiGet("/api/journal/file?name=" + encodeURIComponent(t.file || t.name || t))
+  if (d.error) { estatus.value = d.error; return }
+  current.value = d
+  baseMtime.value = d.mtime
+  await mountEditor()
+}
+
+// 一键新建免标题：未命名文件直开编辑，用户自己写标题（首存按 H1 落名）
+async function createNote() {
+  try {
+    const now = new Date()
+    const pad = n => String(n).padStart(2, "0")
+    const name = `未命名_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`
+    const r = await apiPost("/api/journal/create", { topic: name, blank: true })   // 空白文件：标题行由用户自己写
+    await loadList()
+    if (r?.file) await open({ file: r.file })
+  } catch (e) { estatus.value = "新建失败：" + e.message }
+}
+
+async function remove() {
+  if (!current.value) return
+  if (!confirm("删除笔记「" + current.value.name + "」？（移入回收站，附件随迁）")) return
+  await flushSave()
+  const r = await apiPost("/api/journal/delete", { name: current.value.name })
+  estatus.value = r.ok === false ? "删除失败：" + (r.error || "") : "已移入回收站"
+  current.value = null
+  destroyEditor()
+  await loadList()
+}
+
+async function doSearch() {
+  if (!searchQ.value.trim()) { searchRes.value = null; return }
+  searchRes.value = await apiGet("/api/journal/search?q=" + encodeURIComponent(searchQ.value))
+}
+
+function switchMode(m) {
+  lmode.value = m
+  if (m === "timeline") loadTimeline()
+  if (m === "graph") drawGraph()
+}
+watch(topics, () => { if (lmode.value === "graph") drawGraph() })
+
+// ---- 工具栏命令 ----
+function cmd(name) {
+  if (!ed) return
+  const c = ed.chain().focus()
+  const map = {
+    undo: () => c.undo().run(), redo: () => c.redo().run(),
+    bold: () => c.toggleBold().run(), italic: () => c.toggleItalic().run(), strike: () => c.toggleStrike().run(),
+    h1: () => c.toggleHeading({ level: 1 }).run(), h2: () => c.toggleHeading({ level: 2 }).run(),
+    h3: () => c.toggleHeading({ level: 3 }).run(),
+    bullet: () => c.toggleBulletList().run(), ordered: () => c.toggleOrderedList().run(),
+    task: () => c.toggleTaskList().run(), quote: () => c.toggleBlockquote().run(),
+    code: () => c.toggleCodeBlock().run(),
+    table: () => c.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
+    math: () => c.insertContent("$$ \n$$").run(),
+    link: () => {
+      const url = prompt("链接地址：")
+      if (url) c.setLink({ href: url }).run()
+    },
+    clear: () => c.unsetAllMarks().clearNodes().run(),
+  }
+  map[name]?.()
+}
+
+onMounted(async () => {
+  state.hideNav = true     // 本页隐藏库侧栏（顶栏保留）
+  await loadList()
+  const t = topics.value[0]
+  if (t) await open(t)
 })
+onUnmounted(() => { flushSave(); destroyEditor(); state.hideNav = false })
 </script>
 
 <template>
-  <div class="rn-host">
-    <div class="rn-bar card">
-      <b>🔬 探索笔记 · ResearchNotebook</b>
-      <span class="chip" :class="rnErr ? 'err' : (rnReady ? 'ok' : '')">
-        {{ rnErr ? "服务异常" : rnReady ? "运行中" : "启动中…" }}</span>
-      <span class="muted small">科研记录 / AI 写作 / 知识中心 / 学习空间——独立本地服务（数据：ResearchNotebook数据/）</span>
-      <span style="flex:1"></span>
-      <button class="small ghost" title="重载嵌入页" @click="rnReload">↻ 刷新</button>
-      <button class="small ghost" title="用系统浏览器打开（独立窗口）" @click="rnExternal">🪟 新窗口</button>
-    </div>
-    <div v-if="rnErr" class="rn-center card">
-      <div style="margin-bottom:10px">{{ rnErr }}</div>
-      <button class="primary small" @click="rnBoot">重试启动</button>
-    </div>
-    <div v-else-if="!rnReady" class="rn-center card">
-      <div class="rn-spin"></div>
-      正在启动 ResearchNotebook 本地服务（首次约需几秒）…
-    </div>
-    <iframe v-show="rnReady" ref="rnFrame" class="rn-frame card"
-            title="ResearchNotebook 工作台" @load="rnFuseTheme"></iframe>
+  <div class="jn">
+    <!-- 左：笔记管理侧栏（贴左、加宽；库侧栏整页隐藏） -->
+    <aside class="jn-list card">
+      <div class="jn-head">
+        <h2>探索笔记</h2>
+        <span class="chip">{{ topics.length }}</span>
+      </div>
+      <button class="jn-create" title="直接新建并开始写（标题在文档第一行写）" @click="createNote">＋ 新建笔记</button>
+      <div class="jn-search">
+        <input v-model="searchQ" placeholder="检索笔记…" @keydown.enter="doSearch" />
+        <button v-if="searchRes" class="small ghost" @click="searchRes = null; searchQ = ''">✕</button>
+      </div>
+      <div v-if="searchRes" class="jn-sr">
+        <div class="muted small" style="margin-bottom:4px">命中 {{ searchRes.results.length }} 条</div>
+        <a v-for="(r, i) in searchRes.results" :key="i" class="jn-hit" @click="open({ file: r.file })">
+          <b>{{ r.title }}</b>
+          <span class="muted small">{{ r.topic }} · {{ r.date }}</span>
+          <span class="small">{{ r.snippet }}</span>
+        </a>
+      </div>
+      <!-- 三视图切换 -->
+      <div class="jn-modes">
+        <button class="jn-mode" :class="{ on: lmode === 'dir' }" @click="switchMode('dir')">📁 目录</button>
+        <button class="jn-mode" :class="{ on: lmode === 'timeline' }" @click="switchMode('timeline')">🕒 时间线</button>
+        <button class="jn-mode" :class="{ on: lmode === 'graph' }" @click="switchMode('graph')">🕸 图谱</button>
+      </div>
+
+      <!-- 目录：标签分组折叠 -->
+      <div v-if="lmode === 'dir'" class="jn-groups">
+        <div v-for="g in tagGroups" :key="g.name" class="jn-group">
+          <div class="jn-folder" @click="toggleFolder(g.name)">
+            <span class="jn-fold-ic">{{ openFolders.has(g.name) ? "▸" : "▾" }}</span>
+            {{ g.name === "未分类" ? g.name : "#" + g.name }}
+            <span class="muted small">{{ g.items.length }}</span>
+          </div>
+          <div v-if="!openFolders.has(g.name)" class="jn-gitems">
+            <a v-for="t in g.items" :key="g.name + t.file" class="jn-item"
+               :class="{ on: current?.name === t.file }" @click="open(t)">
+              <span class="ji-name">{{ t.title || t.file }}</span>
+              <span class="muted small">{{ t.mtime?.slice(5) }}</span>
+            </a>
+          </div>
+        </div>
+        <div v-if="!topics.length" class="muted small" style="padding:8px">暂无笔记，点上方新建</div>
+      </div>
+
+      <!-- 时间线 -->
+      <div v-else-if="lmode === 'timeline'" class="jn-tl">
+        <a v-for="(e, i) in tl" :key="i" class="jn-tl-item" @click="open({ file: e.file })">
+          <span class="jn-tl-date muted small">{{ (e.date || "").slice(5) }} {{ e.time || "" }}</span>
+          <span class="jn-tl-title">{{ e.ai ? "〔AI〕" : "" }}{{ e.title }}</span>
+          <span class="jn-tl-topic small">{{ e.topic }}</span>
+          <span v-if="e.snippet" class="jn-tl-sn muted small">{{ e.snippet }}</span>
+        </a>
+        <div v-if="!tl.length" class="muted small" style="padding:8px">时间线为空</div>
+      </div>
+
+      <!-- 图谱 -->
+      <div v-else class="jn-graph">
+        <canvas ref="graphRef" width="320" height="300"></canvas>
+        <div class="muted small" style="padding:6px 2px">共享标签连线 · 节点大小=条目数 · 点击打开</div>
+      </div>
+    </aside>
+
+    <!-- 右：编辑器 -->
+    <section class="jn-main">
+      <template v-if="current">
+        <div class="jn-bar card">
+          <b>{{ current.name }}</b>
+          <span class="muted small">{{ wordCount }} 词 · {{ charCount }} 字符</span>
+          <span class="muted small">更新 {{ current.mtime }}</span>
+          <span v-if="estatus" class="jn-status muted small">{{ estatus }}</span>
+          <span style="flex:1"></span>
+          <button class="ghost small" @click="remove">🗑 删除</button>
+        </div>
+        <div class="jn-toolbar card">
+          <button title="撤销" @click="cmd('undo')">↶</button>
+          <button title="重做" @click="cmd('redo')">↷</button>
+          <span class="jn-sep"></span>
+          <button title="加粗 (Ctrl+B)" @click="cmd('bold')"><b>B</b></button>
+          <button title="斜体 (Ctrl+I)" @click="cmd('italic')"><i>I</i></button>
+          <button title="删除线" @click="cmd('strike')"><s>S</s></button>
+          <span class="jn-sep"></span>
+          <button title="一级标题" @click="cmd('h1')">H1</button>
+          <button title="二级标题" @click="cmd('h2')">H2</button>
+          <button title="三级标题" @click="cmd('h3')">H3</button>
+          <span class="jn-sep"></span>
+          <button title="无序列表" @click="cmd('bullet')">• 列表</button>
+          <button title="有序列表" @click="cmd('ordered')">1. 列表</button>
+          <button title="任务清单" @click="cmd('task')">☑ 任务</button>
+          <button title="引用" @click="cmd('quote')">❝</button>
+          <button title="代码块" @click="cmd('code')">{ }</button>
+          <span class="jn-sep"></span>
+          <button title="插入表格" @click="cmd('table')">▦ 表格</button>
+          <button title="插入公式块" @click="cmd('math')">∑ 公式</button>
+          <button title="插入链接" @click="cmd('link')">🔗 链接</button>
+          <span class="jn-sep"></span>
+          <button title="清除格式" @click="cmd('clear')">⌫ 清格式</button>
+        </div>
+        <div id="jr-editor" class="jn-editor card"></div>
+      </template>
+      <div v-else class="empty-box">左侧选择或新建一篇笔记</div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.rn-host { display: flex; flex-direction: column; gap: 10px; height: calc(100vh - 150px); min-height: 480px; padding: 4px 2px; }
-.rn-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; flex-wrap: wrap; }
-.chip.ok { background: color-mix(in srgb, #4a8 16%, transparent); color: #4a8; }
-.chip.err { background: color-mix(in srgb, #d04 14%, transparent); color: #d04; }
-.rn-frame { flex: 1; width: 100%; border: 1px solid var(--border); border-radius: var(--radius);
-  background: #fff; }
-.rn-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 8px; color: var(--text-2); font-size: 14px; }
-.rn-spin { width: 22px; height: 22px; border-radius: 50%;
-  border: 3px solid var(--border); border-top-color: var(--primary);
-  animation: rnspin 0.9s linear infinite; }
-@keyframes rnspin { to { transform: rotate(360deg); } }
+.jn { display: flex; gap: 14px; align-items: flex-start; }
+.jn-list { width: 300px; flex-shrink: 0; padding: 12px; }
+.jn-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.jn-head h2 { font-size: 15px; }
+.jn-create { width: 100%; margin-bottom: 8px; padding: 8px 10px; font-size: 13px; font-weight: 600;
+  border: 1px dashed var(--primary); color: var(--primary); background: var(--primary-soft);
+  border-radius: var(--radius-s); cursor: pointer; }
+.jn-create:hover { filter: brightness(.97); }
+.jn-search { display: flex; gap: 6px; margin-bottom: 8px; }
+.jn-search input { flex: 1; min-width: 0; }
+.jn-modes { display: flex; gap: 5px; margin-bottom: 8px; }
+.jn-mode { flex: 1; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-3);
+  border-radius: 999px; padding: 3px 0; font-size: 12px; cursor: pointer; }
+.jn-mode.on { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); font-weight: 600; }
+.jn-groups { display: flex; flex-direction: column; gap: 3px; max-height: 62vh; overflow-y: auto; }
+.jn-folder { display: flex; align-items: center; gap: 6px; padding: 5px 6px; font-size: 12.5px;
+  color: var(--text-2); cursor: pointer; border-radius: var(--radius-s); font-weight: 600; }
+.jn-folder:hover { background: var(--bg-hover); color: var(--primary); }
+.jn-fold-ic { color: var(--text-3); width: 12px; }
+.jn-gitems { display: flex; flex-direction: column; gap: 1px; margin-left: 14px; }
+.jn-item { display: flex; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: var(--radius-s);
+  font-size: 13px; color: var(--text-2); cursor: pointer; }
+.jn-item:hover { background: var(--bg-hover); }
+.jn-item.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.ji-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jn-sr { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.jn-hit { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; border-radius: var(--radius-s);
+  background: var(--bg-soft); cursor: pointer; overflow: hidden; }
+.jn-hit:hover { background: var(--bg-hover); }
+.jn-hit b { font-size: 12.5px; color: var(--text); }
+.jn-hit .small { font-size: 11.5px; color: var(--text-3); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jn-tl { display: flex; flex-direction: column; gap: 6px; max-height: 62vh; overflow-y: auto; }
+.jn-tl-item { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border-left: 3px solid var(--border);
+  border-radius: var(--radius-s); cursor: pointer; background: var(--bg-soft); }
+.jn-tl-item:hover { background: var(--bg-hover); border-left-color: var(--primary); }
+.jn-tl-date { font-variant-numeric: tabular-nums; }
+.jn-tl-title { font-size: 13px; color: var(--text); font-weight: 600; }
+.jn-tl-topic { color: var(--primary); font-size: 11.5px; }
+.jn-tl-sn { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jn-graph canvas { width: 100%; border-radius: var(--radius-s); background: var(--bg-soft); cursor: pointer; }
+
+.jn-main { flex: 1; min-width: 0; }
+.jn-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 8px; flex-wrap: wrap; }
+.jn-status { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jn-toolbar { display: flex; align-items: center; gap: 3px; padding: 6px 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.jn-toolbar button { background: transparent; border: none; color: var(--text-2); font-size: 12.5px;
+  padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+.jn-toolbar button:hover { background: var(--bg-hover); color: var(--primary); }
+.jn-sep { width: 1px; height: 18px; background: var(--border); margin: 0 3px; }
+.jn-editor { padding: 14px 18px; min-height: calc(100vh - 330px); font-size: 13.5px; line-height: 1.75; }
+.jn-editor :deep(.ProseMirror) { outline: none; min-height: calc(100vh - 380px); }
+.jn-editor :deep(.ProseMirror p) { margin: 5px 0; }
+.jn-editor :deep(.ProseMirror img) { max-width: 100%; border-radius: var(--radius-s); }
+.jn-editor :deep(.ProseMirror h1) { font-size: 19px; margin: 14px 0 8px; }
+.jn-editor :deep(.ProseMirror h2) { font-size: 16.5px; margin: 12px 0 6px; }
+.jn-editor :deep(.ProseMirror h3) { font-size: 15px; margin: 10px 0 5px; }
+.jn-editor :deep(.ProseMirror code) { font-family: var(--font-mono); background: var(--bg-soft);
+  padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.jn-editor :deep(.ProseMirror pre) { background: var(--bg-soft); padding: 10px 14px; border-radius: 8px; overflow-x: auto; }
+.jn-editor :deep(.ProseMirror pre code) { background: transparent; padding: 0; }
+.jn-editor :deep(.ProseMirror blockquote) { border-left: 3px solid var(--border-strong); padding-left: 12px;
+  color: var(--text-2); margin: 8px 0; }
+.jn-editor :deep(.ProseMirror table) { border-collapse: collapse; margin: 10px 0; }
+.jn-editor :deep(.ProseMirror th), .jn-editor :deep(.ProseMirror td) { border: 1px solid var(--border); padding: 5px 10px; }
+.jn-editor :deep(.ProseMirror th) { background: var(--bg-soft); }
+.jn-editor :deep(.ProseMirror ul[data-type="taskList"]) { list-style: none; padding-left: 4px; }
+.jn-editor :deep(.ProseMirror p.is-editor-empty:first-child::before) { color: var(--text-3);
+  content: attr(data-placeholder); float: left; height: 0; pointer-events: none; }
+.jn-editor :deep(.katex-display) { margin: 10px 0; }
 </style>

@@ -183,7 +183,7 @@ async def api_journal_append(request: Request):
 async def api_journal_create(request: Request):
     try:
         body = await _body(request)
-        fn = journal.create_topic(str(body.get("topic") or ""))
+        fn = journal.create_topic(str(body.get("topic") or ""), blank=body.get("blank") is True)
         return lit_json({"ok": True, "file": fn})   # 2026-11-02：带文件名（模板新建要接着写入/打开）
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
@@ -204,6 +204,16 @@ async def api_journal_rename(request: Request):
     try:
         body = await _body(request)
         return lit_json(journal.rename_title(str(body.get("name") or ""), body.get("title")))
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 500)
+
+
+@router.post("/api/journal/rename-file")
+async def api_journal_rename_file(request: Request):
+    """改文件名（免标题新建的首存自动落名；附件目录随迁）。"""
+    try:
+        body = await _body(request)
+        return lit_json(journal.rename_file(str(body.get("name") or ""), str(body.get("title") or "")))
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
 

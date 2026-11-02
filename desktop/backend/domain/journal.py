@@ -233,8 +233,8 @@ def append_entry(topic, title, body, source="ai", fn=None):
     return ts
 
 
-def create_topic(topic):
-    """新建空主题文件（幂等：已存在则不动）。"""
+def create_topic(topic, blank=False):
+    """新建空主题文件（幂等：已存在则不动）。blank=True 时写空文件（免标题新建）。"""
     stem = _safe_stem(topic)
     if not stem:
         raise ValueError("缺少主题名")
@@ -244,7 +244,7 @@ def create_topic(topic):
         if not fp:
             raise ValueError("非法主题名")
         if not os.path.isfile(fp):
-            _write(fp, f"# {str(topic).strip()}\n")
+            _write(fp, "" if blank else f"# {str(topic).strip()}\n")
     return stem + ".md"
 
 
@@ -294,8 +294,10 @@ def image_info(path):
         full = os.path.normpath(raw)
     elif raw.startswith("//") or raw.startswith("/"):
         return None, None                  # UNC / 网站式根路径不接受
-    else:                                  # 相对路径：按库根解析
-        full = os.path.normpath(os.path.join(LIB_ROOT, raw))
+    else:                                  # 相对路径：先试 探索笔记/（粘贴截图
+        cand = os.path.normpath(os.path.join(JOURNAL_DIR, raw))   # 惯例=附件/…），
+        full = cand if os.path.isfile(cand) else os.path.normpath(os.path.join(LIB_ROOT, raw))
+        # 再按库根解析（历史兼容；2026-11-02 截图 404 修复）
     mime = IMG_EXTS.get(os.path.splitext(full)[1].lower())   # 闸 2：图片白名单
     if not mime or not os.path.isfile(full):                 # 闸 3：必须存在
         return None, mime
@@ -377,6 +379,54 @@ def rename_title(fn, new_title):
     with _lock:
         _write(fp, text)
     return {"ok": True}
+
+
+def rename_file(fn, new_title):
+    """改文件名（2026-11-02 免标题新建配套）：未命名笔记首存后按 H1 落名。
+
+    附件目录随迁（附件/<旧主干>/ → 附件/<新主干>/），且同步改写正文中
+    附件/<旧主干>/ 引用 → 附件/<新主干>/（校验报告：引用含主干名，不改写
+    则改名后图片全 404）。新名撞车时自动加序号。返回 {ok, file}。
+    """
+    fp = _confined(fn)
+    if not fp or not os.path.isfile(fp):
+        raise ValueError("主题不存在")
+    stem_new = _safe_stem(new_title)
+    if not stem_new or not stem_new.strip("."):
+        raise ValueError("新文件名非法")
+    base = os.path.basename(fp)
+    if base == stem_new + ".md":
+        return {"ok": True, "file": base}   # 已是目标名
+    stem_old = os.path.splitext(base)[0]
+    with _lock:   # 撞名探测+替换全部锁内（校验报告：锁外 TOCTOU 隐患）
+        cand = stem_new + ".md"
+        dst = _confined(cand)
+        if not dst:
+            raise ValueError("新文件名非法")
+        k = 1
+        while os.path.exists(dst):
+            cand = "%s-%d.md" % (stem_new, k)
+            dst = _confined(cand)
+            k += 1
+        stem_final = os.path.splitext(cand)[0]
+        att_old = os.path.join(ATTACH_DIR, stem_old)
+        att_new = os.path.join(ATTACH_DIR, stem_final)
+        moved_att = False
+        if os.path.isdir(att_old):
+            j = 1
+            while os.path.exists(att_new):
+                att_new = os.path.join(ATTACH_DIR, "%s-%d" % (stem_final, j))
+                j += 1
+            shutil.move(att_old, att_new)
+            moved_att = True
+        # 正文引用改写：附件/<旧主干>/ → 附件/<新主干>/（移动了才需要）
+        if moved_att:
+            text = _read(fp)
+            text = text.replace("附件/" + stem_old + "/", "附件/" + os.path.basename(att_new) + "/")
+            _write(fp, text)
+        os.replace(fp, dst)
+    return {"ok": True, "file": cand}
+
 
 
 def delete_topic(fn):
