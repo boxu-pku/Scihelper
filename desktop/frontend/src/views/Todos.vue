@@ -86,13 +86,14 @@ const diary = computed(() => {
 const diaryTotal = computed(() => diary.value.reduce((n, g) => n + g.items.length, 0))
 
 // ---- 列表 ----
-const tab = ref("all")     // all | daily | research | meeting | due（到期）
-const hideDone = ref(false)   // 完成项默认常显（划线置底），可一键隐藏
+const tab = ref("all")     // all | daily | research | meeting | due（到期）| done（已完成）
+const hideDone = ref(false)   // 完成项默认常显（划线置底），可一键隐藏；done 页签下强制全显
 const tasks = computed(() => state.tasks || [])
 const open_ = computed(() => tasks.value.filter(t => !t.done))
 const doneList = computed(() => tasks.value.filter(t => t.done))
 const dueCnt = computed(() => open_.value.filter(t => t.due && t.due <= todayStr).length)
 const shownOpen = computed(() => {
+  if (tab.value === "done") return []   // 已完成页签只看完成的
   let l = open_.value
   if (tab.value === "due") l = l.filter(t => t.due && t.due <= todayStr)
   else if (tab.value !== "all") l = l.filter(t => t.cat === tab.value)
@@ -101,6 +102,10 @@ const shownOpen = computed(() => {
     || (a.due || "9999").localeCompare(b.due || "9999"))
 })
 const shownDone = computed(() => {
+  if (tab.value === "done") {
+    // 已完成页签：全量、按完成时间倒序
+    return [...doneList.value].sort((a, b) => (b.done_at || "").localeCompare(a.done_at || ""))
+  }
   if (hideDone.value || tab.value === "due") return []
   let l = doneList.value
   if (tab.value !== "all") l = l.filter(t => t.cat === tab.value)
@@ -284,8 +289,9 @@ const sysTodos = computed(() => state.data?.todos || [])
         <i class="cat-dot" :style="{ background: c.color }"></i>{{ c.label }} {{ cnt(k) }}</button>
       <button class="w-tab" :class="{ on: tab === 'all' }" @click="tab = 'all'">全部 {{ open_.length }}</button>
       <button class="w-tab due-tab" :class="{ on: tab === 'due' }" @click="tab = 'due'">⏰ 到期 {{ dueCnt }}</button>
+      <button class="w-tab done-tab" :class="{ on: tab === 'done' }" @click="tab = 'done'">✅ 已完成 {{ doneList.length }}</button>
       <span style="flex:1"></span>
-      <button v-if="doneList.length" class="w-tab" @click="hideDone = !hideDone">
+      <button v-if="doneList.length && tab !== 'done'" class="w-tab" @click="hideDone = !hideDone">
         {{ hideDone ? `▸ 显示已完成 ${doneList.length}` : `▾ 隐藏已完成 ${doneList.length}` }}</button>
     </div>
 
@@ -549,6 +555,7 @@ const sysTodos = computed(() => state.data?.todos || [])
 .cat-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: baseline; }
 .w-tab .cat-dot { margin-right: 3px; }
 .due-tab:not(.on) { color: var(--w-hot); }
+.done-tab:not(.on) { color: var(--w-ok); }
 
 /* 圆形打勾圈：未完成=色边+15% 透明内填；完成=实心+白勾（svg） */
 .t-check {

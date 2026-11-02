@@ -63,9 +63,12 @@ function ringStyle(t) {
   return t.done ? { background: c, borderColor: c } : { borderColor: c, background: c + "26" }
 }
 
-const tab = ref("all")
+const tab = ref("all")     // all | daily | research | meeting | done（已完成）
 const tasks = computed(() => (state.tasks || []).filter(t => !t.done))
+const doneTasks = computed(() => (state.tasks || []).filter(t => t.done)
+  .sort((a, b) => (b.done_at || "").localeCompare(a.done_at || "")))
 const shown = computed(() => {
+  if (tab.value === "done") return doneTasks.value
   const l = tab.value === "all" ? tasks.value : tasks.value.filter(t => t.cat === tab.value)
   return [...l].sort((a, b) => (b.urgency || 0) - (a.urgency || 0)
     || (a.due || "9999").localeCompare(b.due || "9999"))
@@ -159,6 +162,7 @@ function askRemove(t) {
     <div class="f-tabs">
       <button v-for="(label, k) in CATS" :key="k" class="f-tab" :class="{ on: tab === k }" @click="tab = k">{{ label }} {{ cnt(k) }}</button>
       <button class="f-tab" :class="{ on: tab === 'all' }" @click="tab = 'all'">全部</button>
+      <button class="f-tab done" :class="{ on: tab === 'done' }" @click="tab = 'done'">✅ {{ doneTasks.length }}</button>
     </div>
     <div class="f-add">
       <input v-model="nw.text" placeholder="记一条…（Enter）" @keydown.enter.prevent="add" />
@@ -166,8 +170,8 @@ function askRemove(t) {
       <select v-model="nw.urgency"><option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option></select>
     </div>
     <div class="f-list">
-      <div v-for="t in shown" :key="t.id" class="f-item">
-        <button class="f-check" :style="ringStyle(t)" @click="toggle(t)" title="完成">
+      <div v-for="t in shown" :key="t.id" class="f-item" :class="{ done: t.done }">
+        <button class="f-check" :style="ringStyle(t)" @click="toggle(t)" :title="t.done ? '恢复为未完成' : '完成'">
           <svg v-if="t.done" viewBox="0 0 16 16" width="9" height="9" aria-hidden="true">
             <path d="M2.5 8.5 6 12 13.5 4" fill="none" stroke="#fff" stroke-width="2.4"
                   stroke-linecap="round" stroke-linejoin="round"/>
@@ -264,6 +268,10 @@ function askRemove(t) {
   padding: 0; display: flex; align-items: center; justify-content: center; }
 .f-check:hover { border-color: var(--w-accent); }
 .f-check svg { display: block; }
+/* 已完成条目（✅ 页签）：划线浅灰 */
+.f-item.done { opacity: .7; }
+.f-item.done .f-text { color: var(--w-text-3); text-decoration: line-through; }
+.f-tab.done:not(.on) { color: var(--w-ok); }
 .f-body { flex: 1; min-width: 0; }
 .f-text { font-size: 13.5px; line-height: 1.5; word-break: break-word; cursor: text; }
 .f-text:hover { color: var(--w-accent-2); }
