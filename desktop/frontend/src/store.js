@@ -30,6 +30,7 @@ export const state = reactive({
   tasks: null,        // /api/tasks 手动待办（2026-10-27 待办页重制）
   dueAlert: 0,         // 未完成到期（今天+逾期）数：顶栏徽标 + 提醒横幅
   hideNav: false,      // 沉浸编辑信号（2026-10-27）：编辑器全宽时收起两侧栏
+  fullpage: false,     // 整页沉浸（2026-11-02 探索笔记 RN 模式）：顶栏/侧栏/详情全部收起
 })
 
 export function applyTheme() {

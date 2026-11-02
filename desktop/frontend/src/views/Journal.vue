@@ -3,7 +3,7 @@
 // 2026-10-27 编辑器全面升级（对标 Typora/Obsidian Live Preview，老版验证过的 Vditor 配置）：
 // IR 即时渲染（无分屏）+ 工具栏 + KaTeX 公式 + 停止输入 1s 自动保存（乐观锁）+
 // Ctrl+S 立即保存 + 粘贴截图落盘附件 + 粘贴本地图片路径转引用 + 字数统计 + 全屏
-import { computed, ref, nextTick, onUnmounted, onMounted } from "vue"
+import { computed, ref, nextTick, onUnmounted, onMounted, watch } from "vue"
 import DOMPurify from "dompurify"
 import { apiGet, apiPost } from "../api"
 import { state, setUi } from "../store"
@@ -25,19 +25,56 @@ function toggleList() {
 }
 
 // ---- 2026-11-02 页面重做：默认嵌入 ResearchNotebook 工作台，经典 md 笔记保留为第二模式 ----
+// 二轮（同源融合）：/rn/ 静态+API 反代到 8001 → iframe 同源可注入样式；整页沉浸由 App 的 state.fullpage 承担
 const mode = ref(state.ui?.journalMode === "classic" ? "classic" : "rn")
 function setMode(m) {
   mode.value = m
   setUi({ journalMode: m === "classic" ? "classic" : "" })
 }
-const RN_URL = "http://127.0.0.1:3782/workbench"
+const RN_URL = "/rn/workbench"       // 同源（8790 反代 8001），不再是跨域端口
 const rnReady = ref(false)
 const rnErr = ref("")
 const rnFrame = ref(null)
 let rnTimer = null
+
+// 主题融合：我方 theme/palette → 其 workbench 主题 + --ra-* 变量覆盖
+function rnThemeFor() {
+  // 读生效值（跟随系统时 state.theme 为 ""，但 document dataset 已解析出 dark/light）
+  const t = document.documentElement.dataset.theme || state.theme
+  if (t === "dark") return "dark"
+  return ["warm", "rose"].includes(state.palette) ? "paper" : "lab"
+}
+function rnFuseTheme() {
+  try { localStorage.setItem("researchapp.workbench.theme", rnThemeFor()) } catch { /* 同源下可写 */ }
+  const doc = rnFrame.value?.contentDocument
+  if (!doc) return
+  const root = doc.querySelector(".ra-workbench")
+  if (root) root.setAttribute("data-workbench-theme", rnThemeFor())
+  const cs = getComputedStyle(document.documentElement)
+  const pick = n => cs.getPropertyValue(n).trim()
+  let style = doc.getElementById("lit-fuse")
+  if (!style) {
+    style = doc.createElement("style")
+    style.id = "lit-fuse"
+    doc.head.appendChild(style)
+  }
+  style.textContent = `
+    /* 注入选择器提到 .ra-workbench[data-workbench-theme]（0,2,0），与其主题
+       重声明同级且后载胜出——dark/paper 模式下我方配色也生效（校验报告 P3） */
+    .ra-workbench[data-workbench-theme] {
+      --ra-bg: ${pick("--bg") || "#faf5ec"}; --ra-card: ${pick("--bg-card") || "#fffdf8"};
+      --ra-text: ${pick("--text") || "#5b4c3d"}; --ra-text-secondary: ${pick("--text-2") || "#97846f"};
+      --ra-border: ${pick("--border") || "#eee0c8"}; --ra-primary: ${pick("--primary") || "#d98a4f"};
+      --ra-on-primary: #fff;
+    }
+    .ra-workbench { font-family: ${cs.fontFamily || "inherit"}; }
+  `
+}
+
 async function rnBoot() {
   rnReady.value = false
   rnErr.value = ""
+  try { localStorage.setItem("researchapp.workbench.theme", rnThemeFor()) } catch { }
   try { await apiPost("/api/rn/start", {}) }
   catch (e) { rnErr.value = "启动服务失败：" + e.message; return }
   let n = 0
@@ -45,7 +82,13 @@ async function rnBoot() {
   rnTimer = setInterval(async () => {
     try {
       const s = await apiGet("/api/rn/status")
-      if (s.running) { clearInterval(rnTimer); rnReady.value = true }
+      if (s.running) {
+        clearInterval(rnTimer)
+        // 预写主题后给 iframe 设 src（同源融合：先主题后载入，避免首帧异色闪烁）
+        const f = rnFrame.value
+        if (f && !f.src) f.src = RN_URL
+        rnReady.value = true
+      }
     } catch { /* 探测失败继续等 */ }
     if (++n > 40) {
       clearInterval(rnTimer)
@@ -57,7 +100,8 @@ function rnReload() {
   rnReady.value = false
   if (rnFrame.value) { rnFrame.value.src = RN_URL; rnBoot() }
 }
-function rnExternal() { window.open(RN_URL, "_blank") }
+function rnExternal() { window.open(WEB_EXTERNAL, "_blank") }
+const WEB_EXTERNAL = "http://127.0.0.1:3782/workbench"
 
 // ---- 2026-11-02 升级（参考 ResearchNotebook/keyDiary 模型）----
 // ① 快速记录四类型（灵感/实验/文献/日程）→ 追加进「日志_YYYY-MM-DD.md」
@@ -293,10 +337,22 @@ onMounted(async () => {
   await nextTick()
   tagHeadings()
 })
+  // 我方换主题 → 立即融合到嵌入页（同源）
+  watch(() => [state.theme, state.palette], () => {
+    try { localStorage.setItem("researchapp.workbench.theme", rnThemeFor()) } catch { }
+    rnFuseTheme()
+  })
+  // RN 模式整页沉浸（收起软件顶栏/侧栏/详情栏，页面即工作台）；
+  // 经典→工作台切换时补启动（校验报告 P2：rnBoot 原来只在挂载时跑）
+  watch(mode, m => {
+    state.fullpage = m === "rn"
+    if (m === "rn" && !rnReady.value && !rnErr.value) rnBoot()
+  }, { immediate: true })
 onUnmounted(() => {
   document.querySelector(".content")?.removeEventListener("scroll", onScroll)
   document.removeEventListener("keydown", onDocKey)
   clearInterval(rnTimer)
+  state.fullpage = false
   flushSave(); destroyVd(); state.hideNav = false
 })
 
@@ -493,8 +549,8 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
       <div class="rn-spin"></div>
       正在启动 ResearchNotebook 本地服务（首次约需几秒）…
     </div>
-    <iframe v-show="rnReady" ref="rnFrame" :src="RN_URL" class="rn-frame card"
-            title="ResearchNotebook 工作台"></iframe>
+    <iframe v-show="rnReady" ref="rnFrame" class="rn-frame card"
+            title="ResearchNotebook 工作台" @load="rnFuseTheme"></iframe>
   </div>
 
   <!-- ═══ 模式二：经典 md 笔记（原探索笔记完整保留） ═══ -->
@@ -623,8 +679,10 @@ const vdHeight = computed(() => Math.max(480, window.innerHeight - 280) + "px")
 </template>
 
 <style scoped>
-/* —— ResearchNotebook 宿主 —— */
-.rn-host { display: flex; flex-direction: column; gap: 10px; height: calc(100vh - 150px); min-height: 480px; }
+/* —— ResearchNotebook 宿主（整页沉浸：父级 fullpage 时顶栏/侧栏已隐） —— */
+.rn-host { display: flex; flex-direction: column; gap: 10px; height: calc(100vh - 150px); min-height: 480px; padding: 4px 2px; }
+/* 整页沉浸时铺满整个窗口 */
+.layout.fullpage .rn-host { height: 100%; min-height: 0; padding: 0 10px 10px; gap: 8px; }
 .rn-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; flex-wrap: wrap; }
 .chip.ok { background: color-mix(in srgb, #4a8 16%, transparent); color: #4a8; }
 .chip.err { background: color-mix(in srgb, #d04 14%, transparent); color: #d04; }

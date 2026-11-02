@@ -22,6 +22,7 @@ function localApiProxy() {
 }
 
 export default defineConfig({
+  base: '/rn/',   // 2026-11-02 文献库同源嵌入：静态资产与路由全部挂 /rn/ 前缀（主程序 8790 反向代理）
   plugins: [react()],
   resolve: {
     dedupe: ['react', 'react-dom']
