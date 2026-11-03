@@ -139,11 +139,14 @@ def api_pickfile(request: Request):
               "{ Write-Output $d.SelectedPath }")
     else:
         multi = "$d.Multiselect = $true;" if request.query_params.get("multi") == "1" else ""
+        # 待办结果链接可选任意成果文件；收件箱仍默认 PDF 优先。filter 只切换固定白名单文案。
+        file_filter = ("所有文件|*.*|PDF 文献|*.pdf" if request.query_params.get("filter") == "all"
+                       else "PDF 文献|*.pdf|所有文件|*.*")
         ps = (dpi
               + "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
               "$d = New-Object System.Windows.Forms.OpenFileDialog;"
               "$d.Title = '选择文件'; $d.CheckFileExists = $true;" + multi +
-              "$d.Filter = 'PDF 文献|*.pdf|所有文件|*.*';"
+              "$d.Filter = '" + file_filter + "';"
               "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
               "{ $d.FileNames | ForEach-Object { Write-Output $_ } }")
     try:

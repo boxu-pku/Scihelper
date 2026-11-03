@@ -176,15 +176,73 @@ async function post(body) {
   state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
 }
 
-// ---- 展开详情（丝滑 grid 动画）+ 即时保存 ----
+// ---- 展开详情（丝滑 grid 动画）+ 手动保存 ----
+// 本地草稿与待办列表刷新隔离，避免输入备注时被自动保存/状态回写覆盖。
 const expanded = ref("")
-function toggleExpand(t) { expanded.value = expanded.value === t.id ? "" : t.id }
+const drafts = reactive({})
+const draftBase = reactive({})   // 服务端基线：只提交实际修改，避免双窗口旧草稿回写
+const saving = ref(false)
+const savedFor = ref("")
+let savedTimer = null
+function makeDraft(t) {
+  return {
+    cat: t.cat || "daily", urgency: String(t.urgency || 0), due: t.due || "",
+    color: t.color || "", note: t.note || "", minutes: t.minutes || "",
+  }
+}
+function ensureDraft(t) {
+  if (!drafts[t.id]) {
+    drafts[t.id] = makeDraft(t)
+    draftBase[t.id] = makeDraft(t)
+  }
+}
+function syncDraft(saved, submitted = {}) {
+  // 干净字段/仍等于提交快照的字段可同步；保存期间继续输入的内容必须保留。
+  const d = drafts[saved.id], b = draftBase[saved.id]
+  if (!d || !b) return
+  const fresh = makeDraft(saved)
+  for (const k of Object.keys(fresh)) {
+    if (d[k] === b[k] || (k in submitted && d[k] === submitted[k])) d[k] = fresh[k]
+    b[k] = fresh[k]
+  }
+}
+function toggleExpand(t) {
+  expanded.value = expanded.value === t.id ? "" : t.id
+  if (expanded.value) ensureDraft(t)
+}
+function detailDirty(t) {
+  const d = drafts[t.id], b = draftBase[t.id]
+  return !!(d && b && Object.keys(d).some(k => d[k] !== b[k]))
+}
 async function patchTask(t, patch) {
   try {
     const d = await apiPost("/api/tasks", { action: "update", id: t.id, patch })
     state.tasks = d.tasks
     state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
-  } catch (e) { alert("保存失败：" + e.message) }
+    const saved = d.tasks.find(x => x.id === t.id) || null
+    if (saved) syncDraft(saved, patch)
+    return saved
+  } catch (e) { alert("保存失败：" + e.message); return null }
+}
+async function saveDetail(t) {
+  if (saving.value || !detailDirty(t)) return
+  saving.value = true
+  const d = drafts[t.id], b = draftBase[t.id]
+  const payload = {}
+  for (const k of Object.keys(d)) if (d[k] !== b[k]) payload[k] = d[k]
+  const saved = await patchTask(t, payload)
+  if (saved) {
+    savedFor.value = detailDirty(t) ? "" : t.id
+    clearTimeout(savedTimer)
+    savedTimer = setTimeout(() => { if (savedFor.value === t.id) savedFor.value = "" }, 2600)
+    if (!detailDirty(t)) minutesPing.value = ""
+  }
+  saving.value = false
+}
+function resetDetail(t) {
+  drafts[t.id] = makeDraft(t)
+  draftBase[t.id] = makeDraft(t)
+  minutesPing.value = ""
 }
 
 // ---- 内联编辑：点击文本直接改（Enter/失焦保存，Esc 取消）----
@@ -206,7 +264,10 @@ async function toggle(t) {
   await post({ action: "toggle", id: t.id })
   // 会议待办首次完成且尚无纪要 → 自动展开并唤起纪要区（会后趁热记录）
   if (!wasDone && t.cat === "meeting" && !(t.minutes || "").trim()) {
+    hideDone.value = false                 // 完成卡必须真的可见，不能只设置 expanded
+    if (tab.value === "due") tab.value = "all"
     expanded.value = t.id
+    ensureDraft(t)
     minutesPing.value = t.id
   }
 }
@@ -220,9 +281,20 @@ async function setLink(t, v) { await patchTask(t, { link: v || "" }) }
 
 // ---- 结果链接 ----
 const pickerFor = ref("")
+const pickingFor = ref("")
 async function openTask(id) {
   try { await apiPost("/api/tasks", { action: "open", id }) }
   catch (e) { alert("打开失败：" + e.message) }
+}
+// 主页面也提供一键系统文件选择；只写 link，不提交详情草稿。
+async function pickResult(t) {
+  if (pickingFor.value) return
+  pickingFor.value = t.id
+  try {
+    const r = await apiGet("/api/pickfile?type=file&filter=all")
+    if (r.path) await setLink(t, r.path)
+  } catch (e) { alert("选择文件失败：" + e.message) }
+  finally { pickingFor.value = "" }
 }
 const sysTodos = computed(() => state.data?.todos || [])
 </script>
@@ -333,43 +405,48 @@ const sysTodos = computed(() => state.data?.todos || [])
           </div>
           <button class="w-icon" title="删除" @click="remove(t)">🗑</button>
           <button class="t-caret" :title="expanded === t.id ? '收起' : '展开详情'" @click="toggleExpand(t)">
-            {{ expanded === t.id ? "▾" : "▸" }}</button>
+            {{ expanded === t.id ? "收起" : "编辑" }}</button>
         </div>
         <Transition name="exp">
-          <div v-if="expanded === t.id" class="exp-grid"><div class="t-detail">
+          <div v-if="expanded === t.id" class="exp-grid"><div class="t-detail" @keydown.ctrl.s.prevent="saveDetail(t)">
             <div class="t-d-row">
-              <select :value="t.cat" class="t-sel" title="分类" @change="patchTask(t, { cat: $event.target.value })">
+              <select v-model="drafts[t.id].cat" class="t-sel" title="分类">
                 <option v-for="(c, k) in CATS" :key="k" :value="k">{{ c.label }}</option>
               </select>
-              <select :value="String(t.urgency || 0)" class="t-sel" title="紧急度" @change="patchTask(t, { urgency: $event.target.value })">
+              <select v-model="drafts[t.id].urgency" class="t-sel" title="紧急度">
                 <option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option>
               </select>
-              <input type="date" :value="t.due" class="t-sel" title="截止日期（清空=取消）" @change="patchTask(t, { due: $event.target.value })" />
+              <input v-model="drafts[t.id].due" type="date" class="t-sel" title="截止日期（清空=取消）" />
               <div class="ring-pick" title="圆圈颜色（自动=紧急红/会议蓝）">
                 <button v-for="c in RING_COLORS" :key="c" class="ring-dot"
-                        :class="{ sel: (t.color || '') === c }"
-                        :style="c ? { background: c } : {}" @click="patchTask(t, { color: c })">
+                        :class="{ sel: drafts[t.id].color === c }"
+                        :style="c ? { background: c } : {}" @click="drafts[t.id].color = c">
                   <span v-if="!c" class="ring-auto">A</span>
                 </button>
               </div>
               <span style="flex:1"></span>
-              <button v-if="!t.link" class="w-btn-ghost" @click="pickerFor = t.id">📎 结果链接</button>
-              <template v-else>
-                <button class="w-chip link" :title="t.link" @click="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
-                <button class="w-btn-ghost" @click="pickerFor = t.id">改</button>
+              <button class="w-btn-ghost" :disabled="!!pickingFor" @click="pickResult(t)">
+                {{ pickingFor === t.id ? "正在等待选择…" : (t.link ? "📂 更换结果文件" : "📂 选择结果文件") }}</button>
+              <button class="w-btn-ghost" title="从文献库内部选择" @click="pickerFor = t.id">库内选择</button>
+              <template v-if="t.link">
+                <button class="w-chip link" :title="'打开结果：' + t.link" @click="openTask(t.id)">📎 打开结果</button>
                 <button class="w-btn-ghost" title="清除链接" @click="patchTask(t, { link: '' })">✕ 链接</button>
               </template>
             </div>
-            <textarea v-if="t.cat === 'meeting'" :value="t.minutes" class="t-input area minutes"
+            <textarea v-if="drafts[t.id].cat === 'meeting'" v-model="drafts[t.id].minutes" class="t-input area minutes"
                       :class="{ ping: minutesPing === t.id }" rows="4"
-                      placeholder="📝 会议纪要——决定了什么、待办谁来做、下次什么时候（改动后点击别处自动保存）"
-                      @change="patchTask(t, { minutes: $event.target.value }); minutesPing = ''"
+                      placeholder="📝 会议纪要——决定了什么、待办谁来做、下次什么时候（点击保存修改）"
                       @focus="minutesPing = ''"></textarea>
-            <textarea :value="t.note" class="t-input area" rows="2" placeholder="备注（改动后点击别处自动保存）"
-                      @change="patchTask(t, { note: $event.target.value })"></textarea>
+            <textarea v-model="drafts[t.id].note" class="t-input area" rows="3"
+                      placeholder="备注——编辑后点击“保存修改”，不再自动保存"></textarea>
             <div class="t-d-foot">
-              <span class="muted small">创建于 {{ t.created }} · 文本点击可改 · 改动即时保存</span>
-              <button class="w-btn-ghost danger" @click="remove(t)">🗑 删除</button>
+              <span class="muted small">创建于 {{ t.created }} · {{ savedFor === t.id ? "修改已保存" : (detailDirty(t) ? "有未保存修改 · Ctrl+S 保存" : "详情手动保存，收起不清空草稿") }}</span>
+              <div class="t-d-actions">
+                <button v-if="detailDirty(t)" class="w-btn-ghost" @click="resetDetail(t)">撤销修改</button>
+                <button class="w-btn save" :disabled="saving || !detailDirty(t)" @click="saveDetail(t)">
+                  {{ saving ? "保存中…" : "💾 保存修改" }}</button>
+                <button class="w-btn-ghost danger" @click="remove(t)">🗑 删除</button>
+              </div>
             </div>
           </div></div>
         </Transition>
@@ -393,10 +470,14 @@ const sysTodos = computed(() => state.data?.todos || [])
               <button v-if="t.link" class="w-chip link" :title="t.link" @click.stop="openTask(t.id)">📎 {{ t.link.split('/').pop() }}</button>
             </div>
           </div>
-          <div class="t-ops"><button class="w-icon" title="删除" @click="remove(t)">🗑</button></div>
+          <div class="t-ops">
+            <button class="w-icon" title="删除" @click="remove(t)">🗑</button>
+            <button class="t-caret" :title="expanded === t.id ? '收起' : '展开详情'" @click="toggleExpand(t)">
+              {{ expanded === t.id ? "收起" : "编辑" }}</button>
+          </div>
         </div>
         <Transition name="exp">
-          <div v-if="expanded === t.id" class="exp-grid"><div class="t-detail">
+          <div v-if="expanded === t.id" class="exp-grid"><div class="t-detail" @keydown.ctrl.s.prevent="saveDetail(t)">
             <template v-if="t.cat === 'meeting'">
               <!-- 已有纪要：只读视图 + 编辑切换；空：直接编辑（会后补写场景） -->
               <div v-if="(t.minutes || '').trim() && editMinutesDone !== t.id" class="t-min-view">
@@ -404,15 +485,29 @@ const sysTodos = computed(() => state.data?.todos || [])
                   <button class="min-edit" @click="editMinutesDone = t.id">✏️ 编辑</button></div>
                 <div class="d-min-body">{{ t.minutes }}</div>
               </div>
-              <textarea v-else :value="t.minutes" class="t-input area minutes"
+              <textarea v-else v-model="drafts[t.id].minutes" class="t-input area minutes"
                         :class="{ ping: minutesPing === t.id }" rows="4"
-                        placeholder="📝 会开完了，写几句纪要吧——决定了什么、待办谁来做（改动后点击别处自动保存）"
-                        @change="patchTask(t, { minutes: $event.target.value }); minutesPing = ''"
+                        placeholder="📝 会开完了，写几句纪要吧——决定了什么、待办谁来做（点击保存修改）"
                         @focus="minutesPing = ''"></textarea>
             </template>
+            <div class="t-d-row">
+              <button class="w-btn-ghost" :disabled="!!pickingFor" @click="pickResult(t)">
+                {{ pickingFor === t.id ? "正在等待选择…" : (t.link ? "📂 更换结果文件" : "📂 选择结果文件") }}</button>
+              <button class="w-btn-ghost" title="从文献库内部选择" @click="pickerFor = t.id">库内选择</button>
+              <template v-if="t.link">
+                <button class="w-chip link" :title="'打开结果：' + t.link" @click="openTask(t.id)">📎 打开结果</button>
+                <button class="w-btn-ghost" title="清除链接" @click="patchTask(t, { link: '' })">✕ 链接</button>
+              </template>
+            </div>
+            <textarea v-model="drafts[t.id].note" class="t-input area" rows="3"
+                      placeholder="备注——编辑后点击“保存修改”，不再自动保存"></textarea>
             <div class="t-d-foot">
-              <span class="muted small">完成于 {{ t.done_at }}</span>
-              <button class="w-btn-ghost" @click="expanded = ''; editMinutesDone = ''">收起</button>
+              <span class="muted small">完成于 {{ t.done_at }} · {{ savedFor === t.id ? "修改已保存" : (detailDirty(t) ? "有未保存修改" : "手动保存") }}</span>
+              <div class="t-d-actions">
+                <button v-if="detailDirty(t)" class="w-btn-ghost" @click="resetDetail(t)">撤销修改</button>
+                <button class="w-btn save" :disabled="saving || !detailDirty(t)" @click="saveDetail(t)">💾 保存修改</button>
+                <button class="w-btn-ghost" @click="expanded = ''; editMinutesDone = ''">收起</button>
+              </div>
             </div>
           </div></div>
         </Transition>
@@ -534,9 +629,10 @@ const sysTodos = computed(() => state.data?.todos || [])
 
 .t-row { display: flex; gap: 12px; align-items: flex-start; }
 .t-main { flex: 1; min-width: 0; cursor: pointer; }
-.t-caret { flex-shrink: 0; background: transparent; border: none; color: var(--w-text-3);
-  font-size: 13px; padding: 4px 4px; cursor: pointer; border-radius: 6px; }
-.t-caret:hover { color: var(--w-accent-2); background: var(--w-card-2); }
+.t-caret { flex-shrink: 0; min-width: 48px; min-height: 38px; padding: 7px 10px;
+  border: 1px solid var(--w-border-2); border-radius: 9px; background: var(--w-card-2);
+  color: var(--w-text-2); font-size: 13px; font-weight: 600; cursor: pointer; }
+.t-caret:hover { color: var(--w-accent-2); border-color: var(--w-accent); background: var(--w-accent-soft); }
 
 /* 展开动画：grid-template-rows 0fr→1fr（高度真丝滑，无 max-height 上限坑） */
 .exp-grid { display: grid; grid-template-rows: 1fr; }
@@ -546,7 +642,10 @@ const sysTodos = computed(() => state.data?.todos || [])
 
 .t-detail { border-top: 1px dashed var(--w-border-2); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .t-d-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.t-d-foot { display: flex; justify-content: space-between; align-items: center; }
+.t-d-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.t-d-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; }
+.w-btn.save { padding: 7px 15px; font-size: 13px; }
+.w-btn:disabled, .w-btn-ghost:disabled { opacity: .45; cursor: default; }
 .t-min-view { background: var(--w-meet-soft); border-radius: 10px; padding: 8px 12px; }
 .min-edit { float: right; background: transparent; border: none; color: var(--w-meet);
   font-size: 12px; cursor: pointer; padding: 0 4px; opacity: .8; }
