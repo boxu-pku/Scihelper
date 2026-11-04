@@ -75,9 +75,10 @@ def _activate_running(host: str, port: int) -> bool:
         from ctypes import wintypes
         u32 = ctypes.windll.user32
         hit = ctypes.c_void_p()
-        # 主窗口标题（config [ui] title，默认「文献库」）。悬浮窗标题为「文献库待办」，
-        # 同样包含「文献库」——必须排除，否则开机自启的悬浮窗自起服务后，二次双击
-        # 图标会把悬浮窗误当主窗口置顶然后静默退场，主界面永远弹不出来（2026-11-04）。
+        # 主窗口标题（config [ui] title，默认「文献库」）。必须**完全相等**匹配：
+        # 子串匹配会误命中悬浮窗「文献库待办」，以及任何标题含「文献库」的窗口
+        # （实测用户开着的「研究文献库 - 文件资源管理器」被置顶，主界面反而弹不出，
+        # 2026-11-04 两连踩）。前端从不改 document.title，主窗标题恒等于 config 值。
         try:
             main_title = str(config.ui_cfg().get("title", "文献库"))
         except Exception:
@@ -89,7 +90,7 @@ def _activate_running(host: str, port: int) -> bool:
             if n > 0 and u32.IsWindowVisible(hwnd):
                 buf = ctypes.create_unicode_buffer(n + 1)
                 u32.GetWindowTextW(hwnd, buf, n + 1)
-                if main_title in buf.value and "待办" not in buf.value:
+                if buf.value == main_title:
                     hit.value = hwnd
                     return False
             return True
