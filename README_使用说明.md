@@ -72,6 +72,9 @@
 - 数据源为本地增量缓存 `data\citedoi.json`（按 pdftext 缓存 mtime 失效重抽，毫秒级核对，
   不联网）；论文自身 DOI（含同 DOI 双副本）自动排除自环
 - 顺带修复：工作台确认/建议行此前直接渲染边对象导致显示 `[object Object]` 的问题
+- **桌面版（8790，维护主线）**：同日下午移植——后端 domain/citedoi.py（store 软件私有
+  `data/desktop/citedoi.json`）；工作台新增「🔗 引用关系」页签（三区块，确认/忽略/撤销
+  走 /api/cite）；桌面 pdftext 缓存首建 233 篇，DOI 边 45 条。桌面版时间线视图暂未移植
 
 
 ## PDF 全文检索 + 题录完整度仪表（2026-10-24 新增 · P4）

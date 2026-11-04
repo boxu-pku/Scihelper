@@ -13,7 +13,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Request, Response
 
 from backend import watchdog
-from backend.domain import data, export as export_mod, journal, pdftext, refs, scanner, trash
+from backend.domain import citedoi, data, export as export_mod, journal, pdftext, refs, scanner, trash
 from backend.litjson import lit_json, qp
 from backend.safepath import safe_any_path
 
@@ -105,8 +105,13 @@ def api_ui():
 
 @router.get("/api/cites")
 def api_cites():
-    return lit_json({"citation_suggest":
-                     data.filter_cite_suggest(scanner.citation_suggestions_cached())})
+    """引用建议边 + DOI 精确引用边（2026-11-04 移植老版 citedoi）。
+    DOI 已实测的对子从建议边剔除（事实优先，不再需要用户确认）。"""
+    doi_edges = citedoi.edges()
+    doi_pairs = {(e["src"], e["dst"]) for e in doi_edges}
+    suggest = [e for e in data.filter_cite_suggest(scanner.citation_suggestions_cached())
+               if (e["src"], e["dst"]) not in doi_pairs]
+    return lit_json({"citation_suggest": suggest, "citation_doi": doi_edges})
 
 
 @router.get("/api/note")

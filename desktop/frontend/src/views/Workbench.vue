@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from "vue"
 import { apiGet, apiPost } from "../api"
-import { state, refreshData, nav } from "../store"
+import { state, refreshData, nav, fetchCites } from "../store"
 import { CITE_STYLES, renderStyleBib, bibHtmlToMd, ensureCiteproc } from "../cite"
 import { deletePaperFlow } from "../deletePaper"
 
@@ -148,6 +148,44 @@ async function saveNote() {
 }
 const tab = ref("intro")
 function windowOpen(url) { window.open(url, "_blank") }
+
+// 引用关系（2026-11-04 DOI 精确引用图移植）：确认边随 /api/data，
+// DOI 实测/建议边走 /api/cites 懒加载；行携带完整 src/dst 供操作（规避老版对象渲染 bug）
+const citeRows = computed(() => {
+  const f = file.value, rows = []
+  const push = (arr, kind) => {
+    for (const e of arr || []) {
+      if (e.src === f) rows.push({ other: e.dst, dir: "out", kind, src: e.src, dst: e.dst })
+      else if (e.dst === f) rows.push({ other: e.src, dir: "in", kind, src: e.src, dst: e.dst })
+    }
+  }
+  push(state.data?.citation_edges, "ok")
+  push(state.cites.doi, "doi")
+  push(state.cites.suggest, "sug")
+  return rows
+})
+const CITE_SECS = [
+  ["ok", "✔ 已确认"],
+  ["doi", "🔗 DOI 实测引用（全文参考文献节与库内 DOI 精确匹配，事实无需确认；噪声可忽略）"],
+  ["sug", "💡 建议（系统从详解文本检测，确认后转入已确认）"],
+]
+function shortName(f) {
+  if (!state.data) return f
+  for (const t of state.data.topics) {
+    const p = t.papers.find(x => x.file === f)
+    if (p) return `${p.author_year} ${p.keywords}`.slice(0, 60)
+  }
+  return f
+}
+async function citeAction(r, action) {
+  const body = action === "ignore" ? { src: r.src, dst: r.dst, ignore: true }
+             : { src: r.src, dst: r.dst, on: action === "on" }
+  try {
+    await apiPost("/api/cite", body)
+    await fetchCites(true)
+    await refreshData()
+  } catch (e) { alert("操作失败：" + (e.message || e)) }
+}
 </script>
 
 <template>
@@ -215,8 +253,8 @@ function windowOpen(url) { window.open(url, "_blank") }
     </div>
 
     <div class="tabs">
-      <button v-for="t in [['intro','内容简介'],['note','我的笔记'],['citation','引用行']]" :key="t[0]"
-              :class="{ small: true, primary: tab === t[0] }" @click="tab = t[0]; t[0]==='note' && noteText===null && loadNote()">{{ t[1] }}</button>
+      <button v-for="t in [['intro','内容简介'],['note','我的笔记'],['citation','引用行'],['cites','🔗 引用关系']]" :key="t[0]"
+              :class="{ small: true, primary: tab === t[0] }" @click="tab = t[0]; t[0]==='note' && noteText===null && loadNote(); t[0]==='cites' && fetchCites()">{{ t[1] }}</button>
     </div>
 
     <div v-if="tab === 'intro'" class="card pane">
@@ -228,8 +266,29 @@ function windowOpen(url) { window.open(url, "_blank") }
         <button class="primary small" :disabled="noteSaving" @click="saveNote">{{ noteSaving ? "保存中…" : "保存笔记" }}</button>
       </div>
     </div>
-    <div v-else class="card pane">
+    <div v-else-if="tab === 'citation'" class="card pane">
       <p class="intro-text mono">{{ paper.citation || "（无引用行）" }}</p>
+    </div>
+    <div v-else-if="tab === 'cites'" class="card pane">
+      <div v-if="!state.cites.loaded" class="muted small">引用边加载中…（首次含全库 DOI 抽取，约几秒）</div>
+      <template v-else-if="citeRows.length">
+        <section v-for="sec in CITE_SECS" :key="sec[0]">
+          <template v-if="citeRows.some(r => r.kind === sec[0])">
+            <div class="muted small" style="margin:10px 0 4px">{{ sec[1] }}</div>
+            <div v-for="r in citeRows.filter(x => x.kind === sec[0])" :key="sec[0] + r.src + r.dst" class="cite-rel-row">
+              <a href="javascript:void(0)" @click="nav('/workbench/' + encodeURIComponent(r.other))">{{ shortName(r.other) }}</a>
+              <span class="muted small">{{ r.dir === 'out' ? '（本文引用它）' : '（它引用本文）' }}</span>
+              <template v-if="r.kind === 'sug'">
+                <button class="primary small" @click="citeAction(r, 'on')">确认</button>
+                <button class="ghost small" @click="citeAction(r, 'ignore')">忽略</button>
+              </template>
+              <button v-else-if="r.kind === 'doi'" class="ghost small" @click="citeAction(r, 'ignore')">忽略</button>
+              <button v-else class="ghost small" @click="citeAction(r, 'off')">撤销</button>
+            </div>
+          </template>
+        </section>
+      </template>
+      <div v-else class="muted small">暂无引用关系：DOI 实测边由全文参考文献与库内题录 DOI 精确匹配生成（依赖 PDF 全文索引，见 文献 → PDF 全文索引）；建议边由详解文本检测，确认后转入已确认。</div>
     </div>
   </div>
   <div v-else class="empty-box">文献不存在（{{ file }}）</div>
@@ -251,4 +310,7 @@ function windowOpen(url) { window.open(url, "_blank") }
 .pane { padding: 16px 18px; }
 .intro-text { white-space: pre-wrap; font-size: 13.5px; line-height: 1.75; }
 .note-editor { width: 100%; min-height: 320px; font-family: var(--font-mono); font-size: 13px; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-s); background: var(--bg-inset); color: var(--text); resize: vertical; }
+.cite-rel-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; font-size: 13px; }
+.cite-rel-row a { color: var(--primary); text-decoration: none; }
+.cite-rel-row a:hover { text-decoration: underline; }
 </style>

@@ -31,6 +31,7 @@ export const state = reactive({
   dueAlert: 0,         // 未完成到期（今天+逾期）数：顶栏徽标 + 提醒横幅
   hideNav: false,      // 沉浸编辑信号（2026-10-27）：编辑器全宽时收起两侧栏
   fullpage: false,     // 整页沉浸（2026-11-02 探索笔记 RN 模式）：顶栏/侧栏/详情全部收起
+  cites: { doi: [], suggest: [], loaded: false },   // 2026-11-04：DOI 精确引用边 + 建议边（/api/cites 懒加载）
 })
 
 export function applyTheme() {
@@ -135,6 +136,18 @@ export async function refreshData() {
   } finally {
     state.loading = false
   }
+}
+
+// 2026-11-04：引用边懒加载（DOI 实测 + 建议；确认边随 /api/data 的 citation_edges 下发）
+// 工作台「引用关系」页签首次打开时调用；引用操作（确认/忽略/撤销）后 force 重拉。
+export async function fetchCites(force = false) {
+  if (state.cites.loaded && !force) return
+  try {
+    const d = await apiGet("/api/cites")
+    state.cites.doi = d.citation_doi || []
+    state.cites.suggest = d.citation_suggest || []
+    state.cites.loaded = true
+  } catch (e) { /* 引用边加载失败不阻断页面 */ }
 }
 
 // 手动待办 + 到期统计（提醒横幅/徽标）；失败静默（提醒体系不阻断主流程）

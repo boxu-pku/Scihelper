@@ -310,9 +310,19 @@ def remove_knowledge_dir(path):
 
 
 def _build_doi_map(scan):
-    """从库内论文引用串提取 DOI → 文件名 映射（供文献池已下载自动判定）。"""
+    """从库内论文引用串提取 DOI → 文件名 映射（供文献池已下载自动判定）。
+    2026-11-04：并入 refs.json 结构化 DOI（题录底座口径更全更准，
+    /api/data 中本函数先于 refs.merge_into_scan 执行，故直接读 refs）。"""
     import re
     m = {}
+    try:
+        from backend.domain import refs
+        for fn, rec in (refs.snapshot().get("files") or {}).items():
+            d = str(rec.get("doi") or "").strip().lower()
+            if d:
+                m.setdefault(d, fn)
+    except Exception:
+        pass   # refs 不可用时退回引用串正则（优雅降级）
     pat = re.compile(r'(10\.\d{4,9}/[^\s)"\]]+)')
     for t in scan["topics"]:
         for p in t["papers"]:
