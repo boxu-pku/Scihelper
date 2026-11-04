@@ -1,7 +1,8 @@
 <script setup>
-import { computed, ref } from "vue"
+import { computed, ref, watch, nextTick } from "vue"
 import { apiGet, apiPost } from "../api"
 import { state, refreshData, nav, fetchCites } from "../store"
+import { mdToHtml, loadMarked, typeset } from "../mdview"
 import { CITE_STYLES, renderStyleBib, bibHtmlToMd, ensureCiteproc } from "../cite"
 import { deletePaperFlow } from "../deletePaper"
 
@@ -125,14 +126,30 @@ async function doRename() {
   } catch (e) { alert("改名失败：" + e.message) }
 }
 
-// 详解/笔记
-const detailMd = ref(null)
+// 详解/相关资料/笔记（2026-11-04：详解渲染与相关资料卡移植补齐——此前 loadDetail 定义了但无 UI 调用）
+const topicDir = computed(() => (paper.value?.path || "").replace(/[^/]+$/, ""))
+const detailHtml = ref("")
+const detailEl = ref(null)
 async function loadDetail() {
   if (!paper.value?.detail) return
-  const d = await apiGet("/api/md?path=" + encodeURIComponent(
-    (paper.value.path || "").replace(/[^/]+$/, "") + paper.value.detail))
-  detailMd.value = d.text
+  const d = await apiGet("/api/md?path=" + encodeURIComponent(topicDir.value + paper.value.detail))
+  await loadMarked()
+  detailHtml.value = mdToHtml(d.text || "", topicDir.value)
 }
+watch(detailHtml, async () => { await nextTick(); typeset(detailEl.value) })
+
+// 相关资料（p.extra：translation/intro/doc/pdf）：md 查看走覆盖层渲染，pdf 直接 /file/ 打开
+const EXTRA_KIND = { translation: "📄 逐页中文翻译", intro: "📋 论文简介", pdf: "📕 LaTeX 中译对照版", doc: "📄 资料" }
+const extraDoc = ref(null)   // { name, html }
+const extraEl = ref(null)
+function extraRel(x) { return topicDir.value + x.file }
+async function openExtra(x) {
+  const d = await apiGet("/api/md?path=" + encodeURIComponent(extraRel(x)))
+  await loadMarked()
+  extraDoc.value = { name: x.file, html: mdToHtml(d.text || "（无法读取）", topicDir.value) }
+  await nextTick(); typeset(extraEl.value)
+}
+
 const noteText = ref(null)
 const noteSaving = ref(false)
 async function loadNote() {
@@ -147,6 +164,22 @@ async function saveNote() {
   } finally { noteSaving.value = false }
 }
 const tab = ref("intro")
+// 有配套详解的论文首次打开默认落在「📖 详解」（老版工作台主内容即详解）
+// immediate:true——整页刷新时 App 先等 /api/data 再挂视图，paper 注册时已非空；
+// 用标志位而非停止句柄（immediate 回调先于 const 赋值，句柄法会踩 TDZ）
+let tabInited = false
+watch(paper, p => {
+  if (tabInited || !p) return
+  tabInited = true
+  if (p.detail) { tab.value = "detail"; loadDetail() }
+}, { immediate: true })
+// 切换论文：详解/资料/笔记缓存失效（顺带修 noteText 不重置会显示上一篇笔记的潜伏问题）
+watch(file, () => {
+  detailHtml.value = ""
+  extraDoc.value = null
+  noteText.value = null
+  if (tab.value === "detail") loadDetail()
+})
 function windowOpen(url) { window.open(url, "_blank") }
 
 // 引用关系（2026-11-04 DOI 精确引用图移植）：确认边随 /api/data，
@@ -252,13 +285,27 @@ async function citeAction(r, action) {
       </div>
     </div>
 
+    <div v-if="paper.extra?.length" class="card extra-card">
+      <div class="muted small" style="margin-bottom:6px">📚 相关资料（本篇配套文档）</div>
+      <div v-for="x in paper.extra" :key="x.file" class="extra-row">
+        <span class="extra-name">{{ EXTRA_KIND[x.kind] || "📄 资料" }}　{{ x.file }}</span>
+        <button v-if="x.kind === 'pdf'" class="small" @click="windowOpen('/file/' + encodeURIComponent(extraRel(x)))">⬇ 打开 / 下载</button>
+        <button v-else class="small" @click="openExtra(x)">查看</button>
+      </div>
+    </div>
+
     <div class="tabs">
-      <button v-for="t in [['intro','内容简介'],['note','我的笔记'],['citation','引用行'],['cites','🔗 引用关系']]" :key="t[0]"
-              :class="{ small: true, primary: tab === t[0] }" @click="tab = t[0]; t[0]==='note' && noteText===null && loadNote(); t[0]==='cites' && fetchCites()">{{ t[1] }}</button>
+      <button v-for="t in [['intro','内容简介'],['detail','📖 详解'],['note','我的笔记'],['citation','引用行'],['cites','🔗 引用关系']]" :key="t[0]"
+              :class="{ small: true, primary: tab === t[0] }" @click="tab = t[0]; t[0]==='note' && noteText===null && loadNote(); t[0]==='cites' && fetchCites(); t[0]==='detail' && !detailHtml && loadDetail()">{{ t[1] }}</button>
     </div>
 
     <div v-if="tab === 'intro'" class="card pane">
       <p class="intro-text">{{ paper.intro || "（无内容简介）" }}</p>
+    </div>
+    <div v-else-if="tab === 'detail'" class="card pane">
+      <div v-if="!paper.detail" class="muted small">该文献暂无配套详解（补充材料/重复副本不生成；新入库正本由每日任务撰写）</div>
+      <div v-else-if="!detailHtml" class="muted small">详解加载中…</div>
+      <div v-else ref="detailEl" class="md-view" v-html="detailHtml"></div>
     </div>
     <div v-else-if="tab === 'note'" class="card pane">
       <textarea v-model="noteText" class="note-editor" placeholder="这篇文献的笔记…（自动保存到 我的笔记/）"></textarea>
@@ -292,6 +339,14 @@ async function citeAction(r, action) {
     </div>
   </div>
   <div v-else class="empty-box">文献不存在（{{ file }}）</div>
+
+  <div v-if="extraDoc" class="doc-viewer card">
+    <div class="dv-bar">
+      <b>{{ extraDoc.name }}</b>
+      <button class="ghost small" @click="extraDoc = null">✕ 关闭</button>
+    </div>
+    <div ref="extraEl" class="dv-md md-view" v-html="extraDoc.html"></div>
+  </div>
 </template>
 
 <style scoped>
@@ -313,4 +368,16 @@ async function citeAction(r, action) {
 .cite-rel-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; font-size: 13px; }
 .cite-rel-row a { color: var(--primary); text-decoration: none; }
 .cite-rel-row a:hover { text-decoration: underline; }
+.extra-card { padding: 12px 16px; margin-bottom: 10px; }
+.extra-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; flex-wrap: wrap; }
+.extra-name { font-size: 12.5px; color: var(--text-2); word-break: break-all; }
+.doc-viewer { position: fixed; left: 50%; top: 6vh; transform: translateX(-50%);
+  width: min(900px, 92vw); max-height: 86vh; z-index: 50; box-shadow: var(--shadow-2); background: var(--bg); }
+.dv-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.dv-md { padding: 14px 20px; overflow: auto; max-height: 74vh; }
+.md-view { font-size: 13.5px; line-height: 1.8; }
+.md-view :deep(img) { max-width: 100%; }
+.md-view :deep(pre) { white-space: pre-wrap; word-break: break-word; }
+.md-view :deep(table) { border-collapse: collapse; }
+.md-view :deep(td), .md-view :deep(th) { border: 1px solid var(--border); padding: 4px 8px; }
 </style>
