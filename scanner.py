@@ -315,7 +315,12 @@ def scan_study_materials():
             if not os.path.isdir(d):
                 return out
             for root, dirs, names in os.walk(d):
-                dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+                # 2026-11-04：学习资料新增报告工程文件夹后排除工具/源稿目录——
+                # node_modules/__pycache__（SOP_SSOP 生成脚本依赖，数千件）与
+                # _report_work（调研报告源稿/页图档案，含 87 页×2 渲染），避免清单爆炸；
+                # 这些目录经文件管理器直达即可。
+                dirs[:] = sorted(x for x in dirs if not x.startswith(".")
+                                 and x not in ("node_modules", "__pycache__", "_report_work"))
                 for n in sorted(names):
                     if n.startswith("._"):
                         continue
