@@ -32,6 +32,26 @@ def _alert(msg: str) -> None:
         pass
 
 
+def _attach_main_window(host: str, port: int) -> None:
+    """服务已在运行（宿主可能是悬浮窗进程）而主窗口不在：附加一个 pywebview 主窗口。
+
+    窗口形态与首次启动一致（标题/尺寸/图标/AppID）；关窗仅退出本进程，
+    不影响宿主服务（悬浮窗继续可用）。URL 不带 ?app=1——避免心跳看门狗在
+    关窗后把宿主悬浮窗进程一并退出。"""
+    import webview
+    import ctypes
+    ui = config.ui_cfg()
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReKang.LitLib")
+    window = webview.create_window(ui["title"], "http://%s:%d/" % (host, port),
+                                   width=ui["width"], height=ui["height"],
+                                   min_size=(ui["min_width"], ui["min_height"]),
+                                   maximized=True)
+    window.events.closed += lambda: os._exit(0)
+    ico = Path(__file__).resolve().parent / "_build" / "app.ico"
+    webview.start(icon=str(ico) if ico.is_file() else None)
+    os._exit(0)
+
+
 def _activate_running(host: str, port: int) -> bool:
     """端口上是本软件（/health app=desktop）时，把已有窗口置顶并返回 True。"""
     import http.client
@@ -55,6 +75,13 @@ def _activate_running(host: str, port: int) -> bool:
         from ctypes import wintypes
         u32 = ctypes.windll.user32
         hit = ctypes.c_void_p()
+        # 主窗口标题（config [ui] title，默认「文献库」）。悬浮窗标题为「文献库待办」，
+        # 同样包含「文献库」——必须排除，否则开机自启的悬浮窗自起服务后，二次双击
+        # 图标会把悬浮窗误当主窗口置顶然后静默退场，主界面永远弹不出来（2026-11-04）。
+        try:
+            main_title = str(config.ui_cfg().get("title", "文献库"))
+        except Exception:
+            main_title = "文献库"
 
         @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         def _cb(hwnd, _):
@@ -62,16 +89,20 @@ def _activate_running(host: str, port: int) -> bool:
             if n > 0 and u32.IsWindowVisible(hwnd):
                 buf = ctypes.create_unicode_buffer(n + 1)
                 u32.GetWindowTextW(hwnd, buf, n + 1)
-                if "文献库" in buf.value:
+                if main_title in buf.value and "待办" not in buf.value:
                     hit.value = hwnd
                     return False
             return True
 
         u32.EnumWindows(_cb, 0)
         if not hit.value:
-            # 服务在但窗口找不到（异常态）：打开一个新应用窗口指向现有服务
-            import webbrowser
-            webbrowser.open("http://%s:%d/?app=1" % (host, port))
+            # 服务在但主窗口不在（常态而非异常态：开机自启的悬浮窗会自起服务占住端口）：
+            # 附加一个 pywebview 主窗口指向现有服务，而非开浏览器标签。
+            try:
+                _attach_main_window(host, port)   # 阻塞至关窗，内部 os._exit
+            except Exception:
+                import webbrowser
+                webbrowser.open("http://%s:%d/" % (host, port))
             return True
         u32.ShowWindow(wintypes.HWND(hit.value), 9)      # SW_RESTORE（最小化则还原）
         try:
