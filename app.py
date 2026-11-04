@@ -23,6 +23,7 @@ import refs  # noqa: E402  2026-10-24 P1：结构化题录底座
 import export  # noqa: E402  2026-10-24 P2：引用导出
 import pdftext  # noqa: E402  2026-10-24 P4：PDF 全文缓存检索
 import intake  # noqa: E402  2026-10-24 P5a：拖拽入库
+import citedoi  # noqa: E402  2026-11-04：DOI 精确引用图
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -211,10 +212,15 @@ class Handler(BaseHTTPRequestHandler):
                                     "mtime": data.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
             return self._json({"files": out[:60]})
         if route == "/api/cites":
-            """引用建议边（2026-09-29 移出 /api/data：全量计算 ~1.5s 拖慢启动）。
-            带详解 mtime 签名缓存，详解/内容简介未变时复用；时间线/工作台按需后台加载。"""
-            return self._json({"citation_suggest":
-                               data.filter_cite_suggest(scanner.citation_suggestions_cached())})
+            """引用建议边 + DOI 精确引用边（2026-09-29 移出 /api/data：全量计算 ~1.5s 拖慢启动）。
+            建议边带详解 mtime 签名缓存；DOI 边增量抽取缓存（citedoi.py，首次 ~0.4s）。
+            DOI 已实测的对子从建议边剔除（事实优先，不再需要用户确认）。"""
+            doi_edges = citedoi.edges()
+            doi_pairs = {(e["src"], e["dst"]) for e in doi_edges}
+            suggest = [e for e in data.filter_cite_suggest(
+                scanner.citation_suggestions_cached())
+                if (e["src"], e["dst"]) not in doi_pairs]
+            return self._json({"citation_suggest": suggest, "citation_doi": doi_edges})
         if route == "/api/note":
             fn = os.path.basename((query.get("file") or [""])[0])
             if not fn:

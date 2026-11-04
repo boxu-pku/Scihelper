@@ -356,6 +356,7 @@ async function fetchCites() {
     const d = await r.json();
     if (!state.data) return;
     state.data.citation_suggest = d.citation_suggest || [];
+    state.data.citation_doi = d.citation_doi || [];   /* 2026-11-04：DOI 精确引用边（实测事实） */
     const h = location.hash || "";
     if (h.startsWith("#/timeline") || h.startsWith("#/paper")) router();
   } catch (e) { /* 建议边加载失败不阻断页面 */ }
@@ -364,8 +365,10 @@ async function fetchCites() {
 async function refreshData() {
   const r = await fetch("/api/data");
   const prevCites = state.data ? state.data.citation_suggest : null;
+  const prevDoiCites = state.data ? state.data.citation_doi : null;
   state.data = await r.json();
   if (!state.data.citation_suggest && prevCites) state.data.citation_suggest = prevCites;
+  if (!state.data.citation_doi && prevDoiCites) state.data.citation_doi = prevDoiCites;
   renderFooter(); refreshNav();
   fetchCites();   /* 后台刷新建议边（详解/忽略清单可能已变） */
   fetchRefs();    /* 2026-10-24 P1：后台拉题录统计（卡片/工作台用 p.ref，此为仪表盘统计） */
@@ -1486,29 +1489,37 @@ async function vPaperDetail(file) {
     }, 1200);
   };
 
-  /* 引用关系区（2026-08-27）：确认边/建议边管理 */
+  /* 引用关系区（2026-08-27）：确认边/DOI 实测边/建议边管理（2026-11-04 加 DOI 层） */
   const shortName = f => { const q = findPaper(f); return q ? `${q.author_year} ${q.keywords}`.slice(0, 60) : f; };
   const renderCites = () => {
     const d = state.data;
-    const out = (d.citation_edges || []).filter(e => e.src === file);
-    const inn = (d.citation_edges || []).filter(e => e.dst === file);
-    const sOut = (d.citation_suggest || []).filter(e => e.src === file);
-    const sIn = (d.citation_suggest || []).filter(e => e.dst === file);
-    const row = (f, dir, sugg) => {
+    /* filter 出边对象后 .map 取对端文件名——旧版直接把对象当文件名传给 row，
+       确认/建议行同样会渲染成 [object Object]（2026-11-04 随 DOI 边一并修复） */
+    const out = (d.citation_edges || []).filter(e => e.src === file).map(e => e.dst);
+    const inn = (d.citation_edges || []).filter(e => e.dst === file).map(e => e.src);
+    const dOut = (d.citation_doi || []).filter(e => e.src === file).map(e => e.dst);
+    const dIn = (d.citation_doi || []).filter(e => e.dst === file).map(e => e.src);
+    const sOut = (d.citation_suggest || []).filter(e => e.src === file).map(e => e.dst);
+    const sIn = (d.citation_suggest || []).filter(e => e.dst === file).map(e => e.src);
+    const row = (f, dir, kind) => {   /* kind：ok=确认 doi=实测 sug=建议 */
       const [src, dst] = dir === "out" ? [file, f] : [f, file];
-      return `<div class="cite-row">${sugg ? "💡建议：" : ""}<a href="#/paper/${encodeURIComponent(f)}">${esc(shortName(f))}</a>
-        ${dir === "out" ? "（本文引用它）" : "（它引用本文）"}
-        ${sugg
-          ? `<button class="btn small primary" data-cite='{"src":"${esc(src)}","dst":"${esc(dst)}","on":true}'>确认</button>
-             <button class="btn small ghost" data-cite='{"src":"${esc(src)}","dst":"${esc(dst)}","ignore":true}'>忽略</button>`
-          : `<button class="btn small ghost" data-cite='{"src":"${esc(src)}","dst":"${esc(dst)}","on":false}'>撤销</button>`}
+      const tag = kind === "sug" ? "💡建议：" : kind === "doi" ? "🔗DOI：" : "";
+      const btns = kind === "sug"
+        ? `<button class="btn small primary" data-cite='{"src":"${esc(src)}","dst":"${esc(dst)}","on":true}'>确认</button>
+           <button class="btn small ghost" data-cite='{"src":"${esc(src)}","dst":"${esc(dst)}","ignore":true}'>忽略</button>`
+        : kind === "doi"
+          ? `<button class="btn small ghost" data-cite='{"src":"${esc(src)}","dst":"${esc(dst)}","ignore":true}'>忽略</button>`
+          : `<button class="btn small ghost" data-cite='{"src":"${esc(src)}","dst":"${esc(dst)}","on":false}'>撤销</button>`;
+      return `<div class="cite-row">${tag}<a href="#/paper/${encodeURIComponent(f)}">${esc(shortName(f))}</a>
+        ${dir === "out" ? "（本文引用它）" : "（它引用本文）"} ${btns}
       </div>`;
     };
     $("#cite-body").innerHTML =
-      (out.length || inn.length || sOut.length || sIn.length) ? [
-        out.length ? `<div class="muted small">✔ 已确认</div>${out.map(f => row(f, "out", false)).join("")}${inn.map(f => row(f, "in", false)).join("")}` : "",
-        (sOut.length || sIn.length) ? `<div class="muted small" style="margin-top:8px">💡 系统从详解文本中检测到的建议（Litmaps 式引用网络的半自动构建）</div>${sOut.map(f => row(f, "out", true)).join("")}${sIn.map(f => row(f, "in", true)).join("")}` : "",
-      ].filter(Boolean).join("") : '<div class="muted small">暂无引用关系：建议边由系统从详解文本自动检测生成，确认后将在时间线视图中画箭头。</div>';
+      (out.length || inn.length || dOut.length || dIn.length || sOut.length || sIn.length) ? [
+        out.length ? `<div class="muted small">✔ 已确认</div>${out.map(f => row(f, "out", "ok")).join("")}${inn.map(f => row(f, "in", "ok")).join("")}` : "",
+        (dOut.length || dIn.length) ? `<div class="muted small" style="margin-top:8px">🔗 DOI 实测引用（全文参考文献节与库内 DOI 精确匹配，无需确认即为事实）</div>${dOut.map(f => row(f, "out", "doi")).join("")}${dIn.map(f => row(f, "in", "doi")).join("")}` : "",
+        (sOut.length || sIn.length) ? `<div class="muted small" style="margin-top:8px">💡 系统从详解文本中检测到的建议（Litmaps 式引用网络的半自动构建）</div>${sOut.map(f => row(f, "out", "sug")).join("")}${sIn.map(f => row(f, "in", "sug")).join("")}` : "",
+      ].filter(Boolean).join("") : '<div class="muted small">暂无引用关系：建议边由系统从详解文本自动检测生成，确认后将在时间线视图中画箭头；DOI 实测边由全文参考文献自动精确匹配。</div>';
   };
   renderCites();
   $("#cite-body").addEventListener("click", async e => {
@@ -2303,6 +2314,7 @@ const TL_COLORS = ["#3b82f6", "#f97316", "#10b981", "#8b5cf6", "#ef4444", "#0891
 function tlCitedBy() {
   const m = {};
   for (const e of (state.data.citation_edges || [])) m[e.dst] = (m[e.dst] || 0) + 1;
+  for (const e of (state.data.citation_doi || [])) m[e.dst] = (m[e.dst] || 0) + 1;      // 2026-11-04：DOI 实测边（事实，全额权重）
   for (const e of (state.data.citation_suggest || [])) m[e.dst] = (m[e.dst] || 0) + 0.5;  // 建议边作弱信号
   return m;
 }
@@ -2359,15 +2371,16 @@ function tlSvgHtml(topicId) {
     y: Math.max(T + 8, Math.min(H - B, yOf(n.year) + (n._dy || 0))),
   }]));
   const edgeSvg = ((state.data.citation_edges || []).concat(
+      (state.data.citation_doi || []).map(e => ({ ...e, doi: true })),   // 2026-11-04：DOI 实测边（蓝实线）
       (state.data.citation_suggest || []).map(e => ({ ...e, sug: true }))))
     .filter(e => pos.has(e.src) && pos.has(e.dst))
     .map(e => {
       const a = pos.get(e.src), b = pos.get(e.dst);
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 - Math.abs(a.y - b.y) * 0.22 - 22;
-      const tt = `${(findPaper(e.src) || {}).author_year || ""} → ${(findPaper(e.dst) || {}).author_year || ""}${e.sug ? "（建议，未确认）" : ""}`;
+      const tt = `${(findPaper(e.src) || {}).author_year || ""} → ${(findPaper(e.dst) || {}).author_year || ""}${e.sug ? "（建议，未确认）" : e.doi ? "（DOI 实测引用）" : ""}`;
       return `<path class="tl-edge" data-src="${esc(e.src)}" data-dst="${esc(e.dst)}" d="M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}" fill="none"
-        stroke="${e.sug ? "#cbd5e1" : "#64748b"}" stroke-width="${e.sug ? 1 : 1.6}"
-        ${e.sug ? 'stroke-dasharray="5 4"' : 'marker-end="url(#arrow)"'} opacity="${e.sug ? 0.7 : 0.85}"><title>${esc(tt)}</title></path>`;
+        stroke="${e.sug ? "#cbd5e1" : e.doi ? "#0891b2" : "#64748b"}" stroke-width="${e.sug ? 1 : 1.6}"
+        ${e.sug ? 'stroke-dasharray="5 4"' : `marker-end="url(#arrow${e.doi ? "-doi" : ""}")"`} opacity="${e.sug ? 0.7 : 0.85}"><title>${esc(tt)}</title></path>`;
     }).join("");
   const nodeSvg = nodes.map(n => {
     const pt = pos.get(n.file);
@@ -2392,6 +2405,7 @@ function tlSvgHtml(topicId) {
     `<rect x="${W - 330 + (i % 2) * 165}" y="${T + Math.floor(i / 2) * 16 - 8}" width="9" height="9" rx="2" fill="${color(t.id)}"></rect>
      <text x="${W - 330 + (i % 2) * 165 + 13}" y="${T + Math.floor(i / 2) * 16}" fill="#475569">${esc(t.name.slice(0, 11))}</text>`).join("")}</g>`;
   const nEdges = ((state.data.citation_edges || []).filter(e => nodeFiles.has(e.src) && nodeFiles.has(e.dst))).length;
+  const nDoiEdges = ((state.data.citation_doi || []).filter(e => nodeFiles.has(e.src) && nodeFiles.has(e.dst))).length;
   const yrCtl = `<span class="tl-yrctl">
       年份 <input id="tl-ymin" type="number" step="1" value="${state.tlRange ? state.tlRange.min : autoMin}" style="width:66px">
       – <input id="tl-ymax" type="number" step="1" value="${state.tlRange ? state.tlRange.max : autoMax}" style="width:66px">
@@ -2400,11 +2414,13 @@ function tlSvgHtml(topicId) {
       <button class="btn small ghost" data-tlyr="recent10">近10年</button>
       <button class="btn small ghost" data-tlyr="all">全部</button>
     </span>`;
-  return `<div class="muted small" style="margin:6px 0 10px">⏱ 时间线视图（竖排）：纵轴 = 发表年份（向下，左缘刻度），横轴 = 重要度（星级×2 + 库内被引数，含建议边半权重）；每个节点右侧标注“作者 年份”（高重要度加粗）；圆点 = 期刊论文、方块 = 🎓 博士论文，节点大小 ∝ 重要度；${topicId ? "" : "颜色 = 主题（图例见顶部）；"}实线箭头 = 已确认引用、灰虚线 = 建议边（悬停看说明，详情页确认）；**悬停节点 = 聚焦其引用邻域（2026-10-24 新增），其余淡出**；**画布随页面整体滚动（无内部滚动条），高度随年份跨度自动加长**。共 ${nodes.length}/${tlNodes(topicId).length} 篇 / ${nEdges} 条确认边。${yrCtl}</div>
+  return `<div class="muted small" style="margin:6px 0 10px">⏱ 时间线视图（竖排）：纵轴 = 发表年份（向下，左缘刻度），横轴 = 重要度（星级×2 + 库内被引数，含建议边半权重）；每个节点右侧标注“作者 年份”（高重要度加粗）；圆点 = 期刊论文、方块 = 🎓 博士论文，节点大小 ∝ 重要度；${topicId ? "" : "颜色 = 主题（图例见顶部）；"}实线箭头 = 已确认引用、<span style="color:#0891b2;font-weight:600">蓝实线 = DOI 实测引用（全文参考文献精确匹配）</span>、灰虚线 = 建议边（悬停看说明，详情页确认）；**悬停节点 = 聚焦其引用邻域（2026-10-24 新增），其余淡出**；**画布随页面整体滚动（无内部滚动条），高度随年份跨度自动加长**。共 ${nodes.length}/${tlNodes(topicId).length} 篇 / ${nEdges} 条确认边 + ${nDoiEdges} 条 DOI 实测边。${yrCtl}</div>
     <div class="card" style="padding:8px;overflow-x:auto"><svg width="${W}" height="${H.toFixed(0)}" viewBox="0 0 ${W} ${H.toFixed(0)}"
       xmlns="http://www.w3.org/2000/svg" style="min-width:900px">
       <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-        <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"></path></marker></defs>
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"></path></marker>
+      <marker id="arrow-doi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#0891b2"></path></marker></defs>
       ${axisSvg}${legend}${edgeSvg}${nodeSvg}
       <text x="${xOf(impMax * 0.5).toFixed(0)}" y="${T - 10}" font-size="10.5" fill="#94a3b8" text-anchor="middle">重要度 →</text>
     </svg></div>`;
@@ -2465,6 +2481,18 @@ async function vTimeline() {   /* 全局模式入口（#/timeline 旧链接兼�
     <h2 style="margin:14px 0 6px">时间线 · 引用网络（全库）</h2>
     <div class="muted" style="margin-bottom:6px">此视图已并入 <a href="#/library">文献库</a>（主题页内"卡片/时间线"切换）；当前为全库散点模式。</div>
     ${tlSvgHtml(null)}
+    <details class="card" style="margin-top:14px">
+      <summary style="cursor:pointer;font-weight:600">🔗 DOI 实测引用（${(state.data.citation_doi || []).length} 条，全文参考文献精确匹配，已画入图中）</summary>
+      <div style="max-height:340px;overflow:auto">
+      ${(state.data.citation_doi || []).map(e => {
+        const s = f => { const q = findPaper(f); return q ? `${q.author_year} ${q.keywords}`.slice(0, 46) : f; };
+        return `<div class="cite-row">
+          <a href="#/paper/${encodeURIComponent(e.src)}">${esc(s(e.src))}</a> →
+          <a href="#/paper/${encodeURIComponent(e.dst)}">${esc(s(e.dst))}</a>
+          <button class="btn small ghost" data-cite='{"src":"${esc(e.src)}","dst":"${esc(e.dst)}","ignore":true}'>忽略</button>
+        </div>`; }).join("") || '<span class="muted">无 DOI 实测边（题录 DOI 或全文缓存未覆盖）</span>'}
+      </div>
+    </details>
     <details class="card" style="margin-top:14px">
       <summary style="cursor:pointer;font-weight:600">💡 引用关系建议（点击确认后画入图中）</summary>
       <div style="max-height:340px;overflow:auto">
