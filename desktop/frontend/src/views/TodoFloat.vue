@@ -89,6 +89,13 @@ async function add() {
   await post({ action: "add", text: nw.text, cat: nw.cat, urgency: nw.urgency })
   nw.text = ""
 }
+// 2026-11-05：IME 合成态防护（同 Todos.vue onAddEnter）——候选窗未关的回车是选词，
+// v-model 尚未更新，此时 add() 会拿到空文本静默失败
+function onAddEnter(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  e.preventDefault()
+  add()
+}
 async function post(body) {
   const d = await apiPost("/api/tasks", body)
   state.tasks = d.tasks
@@ -255,7 +262,7 @@ function askRemove(t) {
       <button class="f-tab done" :class="{ on: tab === 'done' }" @click="tab = 'done'">✅ {{ doneTasks.length }}</button>
     </div>
     <div class="f-add">
-      <input v-model="nw.text" placeholder="记一条…（Enter）" @keydown.enter.prevent="add" />
+      <input v-model="nw.text" placeholder="记一条…（Enter）" @keydown.enter="onAddEnter" />
       <select v-model="nw.cat"><option v-for="(l, k) in CATS" :key="k" :value="k">{{ l }}</option></select>
       <select v-model="nw.urgency"><option v-for="[v, l] in URGENCY" :key="v" :value="v">{{ l }}</option></select>
     </div>

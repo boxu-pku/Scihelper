@@ -170,6 +170,15 @@ async function add() {
                urgency: nw.urgency, due: nw.due || p.due })
   Object.assign(nw, { text: "", due: "" })
 }
+// 2026-11-05：IME 合成态防护——中文输入候选窗未关时按回车是"选词"，
+// 此时 v-model 尚未更新（Vue 合成期不更新模型），直接 add() 会拿到合成前
+// 的空文本而静默返回（用户报"回车没法加入新条目"）。合成中的回车不触发添加，
+// 待 compositionend 后再按回车即可正常提交。
+function onAddEnter(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  e.preventDefault()
+  add()
+}
 async function post(body) {
   const d = await apiPost("/api/tasks", body)
   state.tasks = d.tasks
@@ -369,7 +378,7 @@ const sysTodos = computed(() => state.data?.todos || [])
 
     <div class="t-add">
       <input v-model="nw.text" class="t-input" placeholder="要做什么？回车即添加；可带日期词：明天 / 周五 / 3天后 / 12月1日"
-             @keydown.enter.prevent="add" />
+             @keydown.enter="onAddEnter" />
       <select v-model="nw.cat" class="t-sel">
         <option v-for="(c, k) in CATS" :key="k" :value="k">{{ c.label }}</option>
       </select>
