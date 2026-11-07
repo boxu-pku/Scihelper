@@ -8,6 +8,8 @@
 - 库根目录文档（总索引/内容梳理/综述）与更新日志时间线
 - PHD_thesis\\ 博士论文合集目录
 - 统计量与待办（从最新日报解析"建议下载/遗留事项"）
+- 全库检索底座（2026-11-07）：_walk_library 统一剪枝的文件遍历 +
+  文件名检索 filename_search + PDF 清单 iter_pdf_rels（供 pdftext 全库索引）
 """
 from backend import config
 import os
@@ -52,6 +54,30 @@ def _finfo(path):
         "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
         "mtime_ts": st.st_mtime,
     }
+
+
+# ---------------------------------------------------------------- 全库遍历
+# 2026-11-07 全局检索扩容：任意层级剪枝规则集中于此（md 全文 / 文件名 / PDF 全文共用）。
+# 排除：应用自身目录、隐藏目录、依赖与构建产物、临时工作区、各级回收站与重复副本；
+# 保留：_文献收件箱、文献PDF\_待分类、主题内 _项目资料 等真实内容目录。
+_WALK_SKIP_DIRS = {
+    "文献库浏览器", "node_modules", "__pycache__", "_report_work", "dist-info",
+    "_文献回收站", "_主题回收站", "_回收站", "_重复副本", "_系统垃圾（可删）",
+}
+_WALK_SKIP_FILES = {"thumbs.db", "desktop.ini", ".ds_store"}
+
+
+def _walk_library():
+    """全库文件遍历生成器（绝对路径，目录内排序，稳定次序）。"""
+    for root, dirs, names in os.walk(LIB_ROOT):
+        dirs[:] = sorted(d for d in dirs
+                         if not d.startswith(".") and d not in _WALK_SKIP_DIRS)
+        for n in sorted(names):
+            if n.startswith("._") or n.startswith(".") or n.lower() in _WALK_SKIP_FILES:
+                continue
+            fp = os.path.join(root, n)
+            if os.path.isfile(fp):
+                yield fp
 
 
 # ---------------------------------------------------------------- 主题文件夹
@@ -623,13 +649,55 @@ def scan_library():
 # ---------------------------------------------------------------- 全文搜索
 
 def iter_md_files():
-    """库内全部应搜的 md 文件（排除本应用目录、.workbuddy 与回收站）。"""
-    skip = ("文献库浏览器", ".workbuddy", "_文献回收站", "_主题回收站")
-    for root, dirs, names in os.walk(LIB_ROOT):
-        dirs[:] = [d for d in dirs if d not in skip]
-        for n in sorted(names):
-            if n.endswith(".md"):
-                yield os.path.join(root, n)
+    """库内全部应搜的 md 文件（_walk_library 统一剪枝：应用目录/回收站/node_modules 等）。"""
+    for fp in _walk_library():
+        if fp.endswith(".md"):
+            yield fp
+
+
+def iter_pdf_rels():
+    """库内全部应索引的 PDF 相对路径（2026-11-07：自 topics+phd 扩到全库，
+    学习资料/2026lecture/出版图表库等一并覆盖；重复副本不入索引，口径与旧版对称）。"""
+    for fp in _walk_library():
+        if fp.lower().endswith(".pdf") and "重复副本" not in os.path.basename(fp):
+            yield _rel(fp)
+
+
+def filename_search(query, limit=200):
+    """2026-11-07 全库文件名检索：空格分词 AND，文件名与库内相对路径皆可命中
+    （如「书籍 博士」命中 学习资料/书籍/…；扩展名 token 如 pdf 天然可命中）。
+    只返回非 md 文件——md 文件名已并入 search() 的文件名匹配口径。"""
+    import re as _re
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    toks = [t for t in q.split() if t]
+    if not toks:
+        return []
+    out = []
+    for fp in _walk_library():
+        if fp.endswith(".md"):
+            continue
+        name = os.path.basename(fp)
+        if "重复副本" in name:
+            continue
+        rel = _rel(fp)
+        name_l = name.lower()
+        keys = (name_l, name_l.replace(" ", "").replace("_", ""), rel.lower())
+        hit_name = all(any(t in k for k in keys[:2]) for t in toks)
+        if not hit_name and not all(any(t in k for k in keys) for t in toks):
+            continue
+        st = _finfo(fp)
+        out.append({
+            "path": rel, "name": name,
+            "ext": os.path.splitext(name)[1].lstrip(".").lower(),
+            "size": st["size"], "mtime": st["mtime"], "mtime_ts": st["mtime_ts"],
+            "name_hit": hit_name,
+        })
+    out.sort(key=lambda x: (not x["name_hit"], len(x["name"]), -x["mtime_ts"]))
+    for x in out:
+        x.pop("mtime_ts", None)
+    return out[:limit]
 
 
 def search(query, limit=120):
@@ -698,3 +766,7 @@ if __name__ == "__main__":
           "| phd:", d["stats"]["phd_count"])
     r = search("衰减冲击")
     print("search '衰减冲击':", len(r), "hits, first:", r[0] if r else None)
+    print("pdf rels:", len(list(iter_pdf_rels())))
+    fr = filename_search("有了博士学位还不够")
+    print("filename_search '有了博士学位还不够':", len(fr), "hits, first:",
+          fr[0] if fr else None)

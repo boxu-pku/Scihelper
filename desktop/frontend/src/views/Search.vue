@@ -1,13 +1,14 @@
 <script setup>
 import { computed, ref, watch } from "vue"
 import { state, allPapers, nav } from "../store"
-import { apiGet } from "../api"
+import { apiGet, apiPost } from "../api"
 import { openPaper } from "../openPaper"
 
 const q = ref(state.route.q)
 const withPdf = ref(localStorage.getItem("lit-search-pdf") !== "0")
 const loading = ref(false)
 const result = ref(null)
+const building = ref(false)
 
 const SRC_META = {
   detail: { tag: "📖 详解" },
@@ -15,6 +16,22 @@ const SRC_META = {
   note: { tag: "✎ 我的笔记" },
   trans: { tag: "⇔ 逐页翻译" },
   extra: { tag: "📋 相关资料" },
+}
+
+// 文件区图标（按扩展名；2026-11-07 全库文件名检索）
+const EXT_ICON = {
+  pdf: "📕", ppt: "📊", pptx: "📊", doc: "📄", docx: "📄", docm: "📄",
+  xls: "📈", xlsx: "📈", csv: "📈", png: "🖼", jpg: "🖼", jpeg: "🖼",
+  gif: "🖼", svg: "🖼", zip: "🗜", rar: "🗜", "7z": "🗜", txt: "📝",
+  tex: "🧮", py: "🐍", eps: "🖼", mp4: "🎬", html: "🌐",
+}
+const fileIcon = f => EXT_ICON[f.ext] || "📦"
+const PREVIEWABLE = new Set(["pdf", "png", "jpg", "jpeg", "gif", "svg", "html", "txt", "md"])
+function fmtSize(n) {
+  if (n == null) return ""
+  if (n > 1048576) return (n / 1048576).toFixed(1) + " MB"
+  if (n > 1024) return (n / 1024).toFixed(0) + " KB"
+  return n + " B"
 }
 
 // 篇目归属映射（自老版 paperLookups 移植）
@@ -64,12 +81,29 @@ const merged = computed(() => {
     const g = docs.find(x => x.path === h.path)
     if (g) g.hits.push(h); else docs.push({ path: h.path, hits: [h] })
   }
+  // 文件区（2026-11-07）：全库文件名命中 + 未归属文献正本的 PDF 全文命中，按 path 合并
+  const files = new Map()
+  for (const f of (result.value.file_results || [])) {
+    files.set(f.path, { ...f, pages: [] })
+  }
+  for (const h of pdfRes) {
+    if (lk.value.byFile[h.file]) continue   // 归属文献正本的已在文献卡合并
+    let e = files.get(h.path)
+    if (!e) {
+      const name = h.path.split("/").pop()
+      e = { path: h.path, name, ext: name.split(".").pop().toLowerCase(), pages: [] }
+      files.set(h.path, e)
+    }
+    e.pages.push(h)
+  }
+  const fileList = [...files.values()].sort((a, b) =>
+    (b.name_hit | 0) - (a.name_hit | 0) || b.pages.length - a.pages.length)
   const totalOf = e => Object.values(e.src).reduce((a, b) => a + b.length, 0)
   const paperList = [...papers.values()].sort((a, b) =>
     totalOf(b) - totalOf(a) || Object.keys(b.src).length - Object.keys(a.src).length
     || (b.p.rating || 0) - (a.p.rating || 0))
   docs.sort((a, b) => b.hits.length - a.hits.length)
-  return { papers: paperList, docs }
+  return { papers: paperList, docs, files: fileList }
 })
 
 function hl(s) {
@@ -121,6 +155,26 @@ function openPdf(p) {
 function previewPdf(p) {
   if (p.path) window.open("/file/" + encodeURIComponent(p.path), "_blank")
 }
+// 2026-11-07 文件区：系统默认程序打开（复用 openPaper 的 /open 封装）/ 浏览器预览
+function sysOpen(f) { openPaper(f.path) }
+function filePreview(f) {
+  window.open("/file/" + encodeURIComponent(f.path), "_blank")
+}
+const buildMsg = ref("")
+async function buildIndex() {
+  building.value = true
+  buildMsg.value = ""
+  try {
+    const r = await apiPost("/api/pdftext/build", {})
+    buildMsg.value = r.started === false
+      ? "索引任务已在进行中，请稍候"
+      : "✓ PDF 全文索引构建已启动（后台进行，稍后重新检索即可命中新 PDF）"
+  } catch (e) {
+    buildMsg.value = "索引启动失败：" + e.message
+  } finally {
+    building.value = false
+  }
+}
 </script>
 
 <template>
@@ -132,20 +186,26 @@ function previewPdf(p) {
       </label>
     </div>
     <div class="search-bar card">
-      <input v-model="q" class="big-input" placeholder="关键词（空格分词，中文/英文/DOI）…"
+      <input v-model="q" class="big-input" placeholder="关键词（空格分词，中文/英文/DOI/文件名，覆盖全库文档与文件）…"
              @keydown.enter="run" />
       <button class="primary" @click="run">检索</button>
     </div>
 
     <div v-if="loading" class="muted" style="padding:24px;text-align:center">检索中…</div>
-    <div v-else-if="result && !merged.papers.length && !merged.docs.length" class="empty-box">
+    <div v-else-if="result && !merged.papers.length && !merged.docs.length && !merged.files.length" class="empty-box">
       没有匹配「{{ q }}」的内容
     </div>
 
-    <template v-if="result && (merged.papers.length || merged.docs.length)">
+    <template v-if="result && (merged.papers.length || merged.docs.length || merged.files.length)">
       <div class="muted small" style="margin:10px 2px">
         命中 <b>{{ merged.papers.length }}</b> 篇文献（已按文献合并：详解/笔记/翻译/资料/PDF 正文归并）
-        ＋ <b>{{ merged.docs.length }}</b> 个文档，文献在前
+        ＋ <b>{{ merged.docs.length }}</b> 个文档 ＋ <b>{{ merged.files.length }}</b> 个文件（全库文件名/学习资料等），文献在前
+      </div>
+      <div v-if="result.pdf_uncached > 0" class="card uncached-hint">
+        另有 <b>{{ result.pdf_uncached }}</b> 个 PDF 尚未建全文索引（新增范围：学习资料/课程/图表库等）
+        <button class="ghost small" :disabled="building" @click="buildIndex">
+          {{ building ? "启动中…" : "立即构建" }}</button>
+        <span v-if="buildMsg" class="muted small">{{ buildMsg }}</span>
       </div>
 
       <div v-for="e in merged.papers" :key="e.p.file" class="card paper-hit" @click="state.selFile = e.p.file">
@@ -177,6 +237,29 @@ function previewPdf(p) {
       <div v-for="g in merged.docs" :key="g.path" class="card doc-hit">
         <a class="dh-title" target="_blank" :href="'/file/' + encodeURIComponent(g.path)">{{ g.path }}</a>
         <div class="s-hit muted">…<span v-html="hl(g.hits[0].context)"></span>…</div>
+      </div>
+
+      <div class="doc-sec-title muted" v-if="merged.files.length">文件（学习资料 · 课程 · 图表库等全库范围）</div>
+      <div v-for="f in merged.files" :key="f.path" class="card file-hit">
+        <div class="fh-head">
+          <span class="f-icon">{{ fileIcon(f) }}</span>
+          <a class="fh-title" target="_blank" :href="'/file/' + encodeURIComponent(f.path)"
+             :title="f.path"><span v-html="hl(f.name)"></span></a>
+          <span class="muted small">{{ fmtSize(f.size) }}<template v-if="f.mtime"> · {{ f.mtime }}</template></span>
+        </div>
+        <div class="fh-path muted small">{{ f.path }}</div>
+        <div v-if="f.pages && f.pages.length" class="s-hit muted">
+          <span class="src-mini sb-pdf">📕 PDF 正文</span>
+          <template v-for="(p, i) in f.pages.slice(0, 4)" :key="i">
+            <a class="pdf-page" target="_blank"
+               :href="'/file/' + encodeURIComponent(f.path) + '#page=' + p.page">第 {{ p.page }} 页</a>
+          </template>
+          <span class="ctx" v-html="hl(f.pages[0].context)"></span>
+        </div>
+        <div class="fh-foot">
+          <button class="primary small" @click="sysOpen(f)">打开（系统默认程序）</button>
+          <button class="small" @click="filePreview(f)">{{ PREVIEWABLE.has(f.ext) ? "预览" : "下载" }}</button>
+        </div>
       </div>
     </template>
     <div v-else-if="!loading && !result" class="empty-box" style="margin-top:14px">输入关键词开始检索</div>
@@ -210,4 +293,15 @@ function previewPdf(p) {
 .doc-sec-title { font-size: 12.5px; margin: 16px 2px 8px; text-transform: uppercase; letter-spacing: .06em; }
 .doc-hit { padding: 10px 14px; margin-bottom: 8px; }
 .dh-title { font-size: 13px; font-weight: 600; }
+.uncached-hint { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 9px 14px; margin-bottom: 10px; font-size: 12.5px; color: var(--text-2); }
+.file-hit { padding: 10px 14px; margin-bottom: 8px; }
+.fh-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.f-icon { font-size: 15px; }
+.fh-title { font-weight: 600; font-size: 13.5px; color: var(--text); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fh-title:hover { color: var(--primary); }
+.fh-path { margin: 2px 0 0 23px; font-size: 12px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.fh-foot { display: flex; gap: 6px; margin-top: 7px; }
 </style>

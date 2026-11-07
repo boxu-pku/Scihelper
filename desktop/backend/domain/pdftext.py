@@ -4,7 +4,8 @@
 
 - 缓存：data\\pdftext\\<sha256(库内相对路径)>.json，内容 {"mtime": ts, "pages": [页文本…]}；
   PDF mtime 变化即失效重抽（fitz 可选依赖，缺失时优雅降级为空）。
-- 构建：build() 后台线程全库抽取（260 个 PDF 约 1–3 分钟一次性），进度经 status() 查询。
+- 构建：build() 后台线程全库抽取（2026-11-07 起范围为全库 PDF：文献PDF/PHD_thesis/
+  学习资料/2026lecture/出版图表库等，约 1–3 分钟一次性），进度经 status() 查询。
 - 检索：search() 空格分词 AND（与 scanner.search 同语义），返回 {path, page, context, pdf:true}。
   性能口径：当前 246 缓存/26MB 零命中全扫约 0.7s（约 3ms/MB 线性），千篇规模约 3s——
   届时如需更快再引入内存索引。
@@ -113,19 +114,9 @@ def build(background=True):
 
 def _build_worker():
     from backend.domain import scanner
-    scan = scanner.scan_library()
-    rels = []
-    seen = set()
-    for t in scan["topics"]:
-        for p in t["papers"]:
-            if p["file"] in seen or p.get("is_dup"):
-                continue   # 重复副本不入索引（search 亦不查，口径对称）
-            seen.add(p["file"])
-            rels.append(p["path"])
-    for f in scan.get("phd", {}).get("files", []):
-        if f.get("file") not in seen and not f.get("is_dup"):
-            seen.add(f["file"])
-            rels.append(f["path"])
+    # 2026-11-07：索引范围自 topics+phd 扩到全库 PDF（学习资料/2026lecture/出版图表库等）；
+    # 路径级天然去重（旧 basename 去重防的是同一文件被多主题交叉引用）
+    rels = sorted(set(scanner.iter_pdf_rels()))
     with _lock:
         _build_state.update(running=True, total=len(rels), done=0, errors=0,
                             started_at=_now(), finished_at="")
@@ -204,7 +195,8 @@ def _norm(s):
 
 def search(query, limit=40):
     """缓存内 PDF 全文检索：空格分词 AND，逐页匹配，返回页级命中。
-    只搜已缓存 PDF（未缓存在结果里以 uncached 计数提示前端）。"""
+    2026-11-07：范围与 build 对称扩到全库 PDF；非文献正本（学习资料书籍等）
+    的命中由前端落入「文件」区。只搜已缓存 PDF（未缓存以 uncached 计数提示）。"""
     q = _norm(query).strip()
     if not q:
         return [], 0
@@ -212,17 +204,9 @@ def search(query, limit=40):
     if not toks:
         return [], 0
     from backend.domain import scanner
-    scan = scanner.scan_library()
-    rel_of = {}
-    seen = set()
-    for t in scan["topics"]:
-        for p in t["papers"]:
-            if p.get("is_dup") or p["file"] in seen:
-                continue
-            seen.add(p["file"])
-            rel_of[p["path"]] = p
+    rels = sorted(set(scanner.iter_pdf_rels()))
     results, uncached = [], 0
-    for rel, p in rel_of.items():
+    for rel in rels:
         cp = _confine(_cache_path(rel), CACHE_DIR)
         if not os.path.isfile(cp):
             uncached += 1
@@ -245,7 +229,7 @@ def search(query, limit=40):
                     ctx_parts.append(re.sub(r"\s+", " ", seg)[:160])
                     if len(ctx_parts) >= 3:
                         break
-            results.append({"path": rel, "file": p["file"], "page": pno,
+            results.append({"path": rel, "file": os.path.basename(rel), "page": pno,
                             "context": " … ".join(ctx_parts)[:300] or q, "pdf": True})
             if len(results) >= limit:
                 return results, uncached

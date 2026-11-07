@@ -9,13 +9,27 @@
 ## 使用
 
 - 开发机：双击 `启动软件.bat`（或 `python launcher.py`）；无窗口模式 `python launcher.py --headless`
-- 便携版：`desktop/dist/文献库软件_便携版_P4.zip`（35MB，自包含 Python 运行时），
-  解压到「研究文献库」内/旁，双击 `start_litlib.bat`
+- **安装版（推荐分发）**：`desktop/dist/文献库_Setup.exe`（约 30MB，自包含 Python 3.12 运行时）。
+  双击后按中文向导安装，无需另装 Python；首次启动选择已有文献库或新建空库。
+- 旧 `文献库软件_便携版_P4.zip` 为历史产物，不再用于新分发。
+
+## 安装与数据位置
+
+- 默认安装到 `%LOCALAPPDATA%\Programs\ReKang\LitLib`，仅当前用户，免管理员权限。
+- 每用户库根配置：`%LOCALAPPDATA%\ReKang\LitLib\config.toml`。
+- 文献、笔记、题录和待办始终保存在用户选择的库中；共享元数据位于
+  `<库根>\文献库浏览器\data\`，不写安装目录。
+- 升级安装不覆盖文献库；卸载只移除程序，默认保留文献库和上述配置。
+- 主界面使用 WebView2；安装向导检测不到时会给出微软官方下载提示。
+- 安装包未做商业代码签名，首次运行可能出现 SmartScreen 提示；分发时请同时提供
+  `文献库_Setup.exe.sha256.txt` 中的校验值。
 
 ## 功能（对齐老版全部）
 
 仪表盘 / 主题浏览（卡片·紧凑·表格三视图）/ 全部文献 / 全局检索（按文献合并条目，
-详解·笔记·翻译·资料·PDF 正文归并一卡）/ 文献池（五页签+主题筛选+相关度+标记）/
+详解·笔记·翻译·资料·PDF 正文归并一卡；2026-11-07 扩为全库范围：任意类型文件名
+检索＋全库 PDF 全文——学习资料/2026lecture/出版图表库等均可搜，结果分文献·文档·
+文件三区，未建索引 PDF 一键构建）/ 文献池（五页签+主题筛选+相关度+标记）/
 工作台（题录编辑·六样式引用复制·改名迁移·笔记·删除）/ 引用导出（bib/ris/csl-json/
 参考文献表）/ 探索笔记（查看·编辑·乐观锁）/ 手动待办（分类·紧急度·截止提醒·
 结果链接·置顶悬浮小窗）/ 速记·想读 / 问题反馈（独立页）/ 学习资料 /
@@ -31,6 +45,10 @@ python launcher.py --headless                 # http://127.0.0.1:8790
 cd frontend && npm install && npm run dev     # 前端 dev（代理 /api→8790）
 cd frontend && npm run build                  # 产物 → ../frontend_dist（提交入库）
 python -m backend.audit                       # 新老后端对齐审计（须老版 8765 在跑）
+
+# Windows 安装包一键构建（需 uv、Node.js、Inno Setup 6）
+powershell -NoProfile -ExecutionPolicy Bypass -File _build\build_installer.ps1
+# 仅构建 onedir、不编译安装器：在命令末尾加 -SkipInstaller
 ```
 
 ## 结构
@@ -48,14 +66,14 @@ backend/
   routers/       api_get（20 GET）/ api_post（19 POST）/ files（/open /file/ /jimg/）
 frontend/       Vue 3 + Vite（views 11 页 + components + cite.js + store）
 frontend_dist/  构建产物（提交入库，无 Node 环境可跑）
-launcher.py     pywebview(WebView2) 窗口 + uvicorn 线程；--headless；失败弹窗
-_build/         图标 + PyInstaller spec（单 exe 为后续项，见方案注记）
-dist/           便携发行 zip（.gitignore 排除）
+launcher.py     pywebview(WebView2) 窗口 + uvicorn 线程；首启选库；--headless；失败弹窗
+_build/         图标 + PyInstaller spec + Inno Setup 脚本 + 一键构建/隔离测试
+dist/           onedir、文献库_Setup.exe 与 SHA-256 文件（.gitignore 排除）
 ```
 
 ## 已知边界（详见《软件化升级方案_2026-10-26.md》注记）
 
-- 单文件 exe：PyInstaller 在 Python 3.14 挂死（modulegraph 初始化），待其适配后
-  用 `_build/litlib.spec` 出包；
+- 安装包采用 PyInstaller **onedir + Inno Setup**，构建环境固定 Python 3.12；
+  不再依赖 Python 3.14 下不稳定的打包路径，也无须追求单文件 exe。
 - SQLite FTS 全文索引：pdftext 页缓存已等价可用，FTS 为性能增强，列为后续项；
 - 探索笔记编辑为 textarea+预览（老版 Vditor 富编辑等价功能，富文本增强为后续项）。
