@@ -4,11 +4,13 @@ import { ref, onMounted, onUnmounted } from "vue"
 import { state, nav, toggleTheme, setCardView } from "../store"
 import { apiPost } from "../api"
 import ThemePicker from "./ThemePicker.vue"
+import AISettings from "./AISettings.vue"
 
 const emit = defineEmits(["action"])
 
 const open = ref("")          // 当前展开的菜单 key
 const themeOpen = ref(false)  // 🎨 外观（明暗 × 色调）弹层
+const aiOpen = ref(false)     // 🤖 AI 设置弹层（2026-11-09）
 
 function toggle(k) { open.value = open.value === k ? "" : k }
 function close() { open.value = "" }
@@ -72,6 +74,8 @@ const MENUS = [
     { label: "待办", go: "#/todos" },
     { label: "🪟 待办悬浮小窗", act: () => apiPost("/api/float", {}).catch(e => emit("action", "✗ " + e.message)) },
     { label: "速记 · 想读", go: "#/notes" },
+    { sep: true },
+    { label: "🤖 AI 设置…", act: () => { aiOpen.value = true } },
     { label: "问题反馈", go: "#/feedback" },
     { label: "学习资料", go: "#/docs" },
   ]},
@@ -102,6 +106,7 @@ onUnmounted(() => document.removeEventListener("mousedown", onDoc))
     </div>
   </nav>
   <ThemePicker :show="themeOpen" @close="themeOpen = false" />
+  <AISettings :show="aiOpen" @close="aiOpen = false" @saved="emit('action', 'AI 配置已保存 ✓')" />
 </template>
 
 <style scoped>

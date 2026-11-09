@@ -1,0 +1,71 @@
+"""backend/routers/ai.py — AI 梳理与 API 配置（2026-11-09）。
+
+GET  /api/ai/config   → {ok, cfg(api_key 脱敏), configured}
+POST /api/ai/config {base_url, api_key, model, allow_local, timeout_s, default_depth}
+                        保存配置（api_key 空串/缺省 = 保留原值）
+POST /api/ai/test     → 连通性测试（1 次极小调用 + 模型列表）
+POST /api/ai/sort {id?, depth} → 启动梳理批次（单篇/全部；full|light）
+GET  /api/ai/sort     → 批次状态（前端 1.5s 轮询）
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Request
+
+from backend import config
+from backend.domain import ai
+from backend.litjson import lit_json
+
+router = APIRouter()
+
+
+async def _body(request: Request) -> dict:
+    import json
+    raw = await request.body()
+    try:
+        return json.loads(raw.decode("utf-8") or "{}")
+    except UnicodeDecodeError:
+        return json.loads(raw.decode("gbk", errors="replace") or "{}")
+
+
+@router.get("/api/ai/config")
+def api_ai_config_get():
+    return lit_json({"ok": True, "cfg": ai.masked_cfg()})
+
+
+@router.post("/api/ai/config")
+async def api_ai_config_post(request: Request):
+    try:
+        b = await _body(request)
+        if not isinstance(b, dict):
+            raise ValueError("请求体必须是对象")
+        config.save_ai_cfg(b)
+        return lit_json({"ok": True, "cfg": ai.masked_cfg()})
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/test")
+async def api_ai_test():
+    from starlette.concurrency import run_in_threadpool   # LLM 调用是同步长活
+    try:
+        r = await run_in_threadpool(ai.test_connection)
+        return lit_json({"ok": True, **r})
+    except (ValueError, RuntimeError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/sort")
+async def api_ai_sort_start(request: Request):
+    try:
+        b = await _body(request)
+        eids = None
+        if b.get("id"):
+            eids = [str(b["id"])]
+        return lit_json({"ok": True, "status": ai.start_sort(eids, str(b.get("depth") or "full"))})
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.get("/api/ai/sort")
+def api_ai_sort_status():
+    return lit_json({"ok": True, "status": ai.sort_status()})

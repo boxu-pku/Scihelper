@@ -34,7 +34,17 @@
 参考文献表）/ 探索笔记（查看·编辑·乐观锁）/ 手动待办（分类·紧急度·截止提醒·
 结果链接·置顶悬浮小窗）/ 速记·想读 / 问题反馈（独立页）/ 学习资料 /
 拖拽 PDF 入库 / 文献删除＋回收站（还原/彻底删除，三视图与重复条目页均可删）/
-亮暗双主题（Ctrl+K 检索）。
+亮暗双主题（Ctrl+K 检索）/
+
+**✨ AI 梳理（2026-11-09，软件内闭环，不依赖任何外部 AI 会话）**：
+工具→AI 设置配置 OpenAI 兼容 API（智谱/OpenAI/DeepSeek/本地 Ollama 预设；
+Key 只存本机用户目录，界面脱敏）后，收件箱页「AI 梳理」一键逐篇：提取 PDF 全文
+→ LLM 按各主题内容简介的收录判据归类 → 按库内惯例重命名（作者姓 年份 - 中文
+关键词.pdf）挪入主题文件夹 →（完整模式）撰写 2500 字级详解 md + 内容简介节 →
+登记总索引表格与更新日志 → 播种 refs 题录（DOI 走 Crossref 权威题录）→ 核销
+收件箱条目。轻量模式跳过详解。逐篇进度/归类理由/失败原因实时展示；扫描版无
+文本层、主题幻觉等自动兜底（不命中现有主题一律进 _待分类，不自动建新主题）。
+原「外部 AI 提示词」按钮保留为回退通路。
 
 ## 开发
 
@@ -63,7 +73,9 @@ backend/
   audit.py       新老后端对齐审计（GET 逐字节 + POST 无损 + 完整性）
   domain/        老版八个领域模块移植（逻辑零改动：路径常量改 config、包内导入、
                  pathlib 写法、Crossref 走 urlguard、缓存隔离 data/desktop/）
+                 ＋ inbox（收件箱）/ ai（OpenAI 兼容客户端＋AI 梳理引擎，2026-11）
   routers/       api_get（20 GET）/ api_post（19 POST）/ files（/open /file/ /jimg/）
+                 ＋ tasks / topics / inbox / rn / ai（/api/ai/*）
 frontend/       Vue 3 + Vite（views 11 页 + components + cite.js + store）
 frontend_dist/  构建产物（提交入库，无 Node 环境可跑）
 launcher.py     pywebview(WebView2) 窗口 + uvicorn 线程；首启选库；--headless；失败弹窗

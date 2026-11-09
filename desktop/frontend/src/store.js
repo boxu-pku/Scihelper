@@ -32,6 +32,7 @@ export const state = reactive({
   hideNav: false,      // 沉浸编辑信号（2026-10-27）：编辑器全宽时收起两侧栏
   fullpage: false,     // 整页沉浸（2026-11-02 探索笔记 RN 模式）：顶栏/侧栏/详情全部收起
   cites: { doi: [], suggest: [], loaded: false },   // 2026-11-04：DOI 精确引用边 + 建议边（/api/cites 懒加载）
+  aiCfg: null,        // 2026-11-09：AI 设置（api_key 脱敏 + configured 标志；fetchAiCfg 懒加载）
 })
 
 export function applyTheme() {
@@ -136,6 +137,14 @@ export async function refreshData() {
   } finally {
     state.loading = false
   }
+}
+
+// 2026-11-09：AI 设置懒加载（收件箱 AI 梳理入口判断 configured 用）
+export async function fetchAiCfg() {
+  try {
+    const d = await apiGet("/api/ai/config")
+    state.aiCfg = d.cfg || {}
+  } catch (e) { state.aiCfg = { configured: false } }
 }
 
 // 2026-11-04：引用边懒加载（DOI 实测 + 建议；确认边随 /api/data 的 citation_edges 下发）

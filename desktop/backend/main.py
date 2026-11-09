@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import config
-from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn
+from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn, ai
 
 app = FastAPI(title="文献库桌面版", version="0.2.0-P1")
 
@@ -21,10 +21,12 @@ app.include_router(tasks.router)
 app.include_router(topics.router)
 app.include_router(inbox.router)   # 文献收件箱（2026-11-01）
 app.include_router(rn.router)      # ResearchNotebook 嵌入服务（2026-11-02）
+app.include_router(ai.router)      # AI 梳理与 API 配置（2026-11-09）
 
 
 @app.get("/health")
 def health() -> JSONResponse:
+    import os
     try:
         config.library_root()          # 真实探测（绕过 launcher 直跑 uvicorn 也不失真）
         root_ok = True
@@ -34,6 +36,7 @@ def health() -> JSONResponse:
         "status": "ok" if root_ok else "degraded",
         "app": "desktop",
         "version": app.version,
+        "pid": os.getpid(),
         "library_root_ok": root_ok,
     })
 

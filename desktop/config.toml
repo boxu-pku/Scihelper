@@ -19,3 +19,13 @@ window_height = 680
 window_min_width = 860
 window_min_height = 560
 title = "文献库"
+
+[ai]
+# AI 梳理（OpenAI 兼容 API）：base_url 填到版本根（如 https://open.bigmodel.cn/api/paas/v4），
+# 实际由软件拼接 /chat/completions 与 /models。api_key 只存本机用户目录，不进文献库。
+# base_url = "https://open.bigmodel.cn/api/paas/v4"
+# api_key = ""
+# model = ""
+# allow_local = false   # 允许连接本地模型（127.0.0.1，如 Ollama）；仅放行环回，其余内网仍拒
+# timeout_s = 300
+# default_depth = "full"   # full=完整梳理（详解+登记） | light=轻量（归类挪文件+登记索引）
