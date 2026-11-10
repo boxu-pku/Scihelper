@@ -3,7 +3,7 @@
 // 复制/拖入 PDF → 首页 DOI→Crossref 快速题录（Zotero 式）→ 题录可改 →
 // 写主题提示/备注 → ✨ AI 梳理（2026-11-09 软件内闭环：配置 OpenAI 兼容 API 后
 // 一键归类/重命名/挪库/详解/登记）或复制提示词交给外部 AI 会话（回退通路）。
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue"
 import { apiGet, apiPost } from "../api"
 import { state, fetchAiCfg } from "../store"
 import AISettings from "../components/AISettings.vue"
@@ -22,6 +22,18 @@ async function refresh() {
   loaded.value = true
 }
 onMounted(refresh)
+
+// 顶栏「✨ AI 梳理」快捷按钮（2026-11-10）：令牌消费——切页进来看 onMounted、
+// 已在收件箱页靠 watch；consumed 防旧令牌重复弹面板。
+let aiReqConsumed = 0
+function consumeAiReq() {
+  if (state.aiPanelReq > aiReqConsumed) {
+    aiReqConsumed = state.aiPanelReq
+    openSort("")
+  }
+}
+onMounted(consumeAiReq)
+watch(() => state.aiPanelReq, consumeAiReq)
 
 // ---- 添加：系统选择器（多选）----
 const picking = ref(false)

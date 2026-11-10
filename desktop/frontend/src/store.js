@@ -33,6 +33,7 @@ export const state = reactive({
   fullpage: false,     // 整页沉浸（2026-11-02 探索笔记 RN 模式）：顶栏/侧栏/详情全部收起
   cites: { doi: [], suggest: [], loaded: false },   // 2026-11-04：DOI 精确引用边 + 建议边（/api/cites 懒加载）
   aiCfg: null,        // 2026-11-09：AI 设置（api_key 脱敏 + configured 标志；fetchAiCfg 懒加载）
+  aiPanelReq: 0,      // 2026-11-10：顶栏「✨ AI 梳理」快捷按钮的打开面板令牌（Inbox 消费）
 })
 
 export function applyTheme() {
@@ -145,6 +146,12 @@ export async function fetchAiCfg() {
     const d = await apiGet("/api/ai/config")
     state.aiCfg = d.cfg || {}
   } catch (e) { state.aiCfg = { configured: false } }
+}
+
+// 2026-11-10：顶栏快捷入口——跳收件箱并请求打开 AI 梳理面板（Inbox 侧令牌消费）
+export function openAiPanel() {
+  state.aiPanelReq++
+  nav("#/inbox")
 }
 
 // 2026-11-04：引用边懒加载（DOI 实测 + 建议；确认边随 /api/data 的 citation_edges 下发）
