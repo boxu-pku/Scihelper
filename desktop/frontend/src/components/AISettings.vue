@@ -9,7 +9,8 @@ const props = defineProps({ show: Boolean })
 const emit = defineEmits(["close", "saved"])
 
 const PRESETS = [
-  { label: "智谱 GLM", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6" },
+  { label: "智谱 GLM·Coding 订阅", url: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.3" },
+  { label: "智谱 GLM·按量付费", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6" },
   { label: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
   { label: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
   { label: "本地 Ollama", url: "http://127.0.0.1:11434/v1", model: "" },
@@ -97,7 +98,7 @@ async function saveAndTest() {
 
       <div class="ai-sec">接口配置</div>
       <label class="ai-row">Base URL
-        <input v-model="form.baseUrl" class="inp grow" placeholder="https://open.bigmodel.cn/api/paas/v4（填到版本根，不含 /chat/completions）" />
+        <input v-model="form.baseUrl" class="inp grow" placeholder="https://open.bigmodel.cn/api/coding/paas/v4（填到版本根，不含 /chat/completions）" />
       </label>
       <label class="ai-row">API Key
         <span class="ai-key">
@@ -107,7 +108,7 @@ async function saveAndTest() {
         </span>
       </label>
       <label class="ai-row">模型
-        <input v-model="form.model" class="inp grow" list="ai-models" placeholder="glm-4.6（点「保存并测试」可拉取可选列表）" />
+        <input v-model="form.model" class="inp grow" list="ai-models" placeholder="glm-5.3（点「保存并测试」可拉取可选列表）" />
         <datalist id="ai-models"><option v-for="m in models" :key="m" :value="m" /></datalist>
       </label>
       <label class="ai-check">

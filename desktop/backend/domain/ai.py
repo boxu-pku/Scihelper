@@ -70,10 +70,16 @@ def _api_err(ex: urllib.error.HTTPError) -> str:
     try:
         doc = json.loads(ex.read().decode("utf-8", errors="replace"))
         msg = doc.get("error") or {}
+        text = ""
         if isinstance(msg, dict) and msg.get("message"):
-            return str(msg["message"])[:300]
-        if isinstance(msg, str) and msg:
-            return msg[:300]
+            text = str(msg["message"])[:300]
+        elif isinstance(msg, str) and msg:
+            text = msg[:300]
+        if "余额不足" in text:
+            return text + "。若您用的是智谱 GLM Coding Plan 等订阅制 Key，" \
+                "请在「AI 设置」把 Base URL 改为 https://open.bigmodel.cn/api/coding/paas/v4" \
+                "（订阅 Key 不走按量付费端点 /api/paas/v4，会报余额不足）"
+        return text or "HTTP %s" % getattr(ex, "code", "?")
     except Exception:
         pass
     return "HTTP %s" % getattr(ex, "code", "?")
@@ -105,7 +111,9 @@ def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None) -> str:
     except (KeyError, IndexError, TypeError) as ex:
         raise RuntimeError("API 响应格式异常（缺少 choices[0].message.content）") from ex
     if not str(content or "").strip():
-        raise RuntimeError("API 返回了空内容")
+        # 思考型模型（glm-5.3 等）思考也计入 max_tokens：预算太小会被思考占满、content 为空
+        raise RuntimeError("API 返回了空内容（若模型为思考型，请把该调用点 max_tokens 调大；"
+                           "测试连接已按 512 token 预留）")
     return str(content)
 
 
@@ -131,10 +139,13 @@ def list_models() -> list:
 
 
 def test_connection() -> dict:
-    """1 次极小调用验证配置；顺带取模型列表（供前端下拉）。"""
+    """1 次极小调用验证配置；顺带取模型列表（供前端下拉）。
+
+    max_tokens=512：思考型模型（glm-5.3 等）思考计入预算，20 会被占满导致空回复。
+    """
     t0 = time.time()
     reply = chat([{"role": "user", "content": "请只回复四个字：连接正常"}],
-                 max_tokens=20, temperature=0, timeout=60)
+                 max_tokens=512, temperature=0, timeout=60)
     return {"ok": True, "reply": reply.strip()[:80],
             "elapsed_ms": int((time.time() - t0) * 1000), "models": list_models()}
 
@@ -158,7 +169,7 @@ def _extract_json(text: str) -> dict:
         return json.loads(fixed)
 
 
-def _ask_json(messages, *, max_tokens=2000, temperature=0.2) -> dict:
+def _ask_json(messages, *, max_tokens=6000, temperature=0.2) -> dict:
     """chat + JSON 解析；解析失败自动重试一次（新输出仍失败才抛错）。"""
     last_err = None
     for attempt in range(2):
@@ -469,7 +480,7 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
     # ② 归类判断
     job["stage"] = STAGES[1]
     decision = _ask_json(_classify_prompt(e, criteria, full_text[:20000]),
-                         max_tokens=2500, temperature=0.2)
+                         max_tokens=6000, temperature=0.2)
     topics = inbox.topic_dirs() + ["_待分类"]
     topic = _match_topic(str(decision.get("topic") or ""), topics, e.get("hint") or "")
     pdf_name = inbox._safe_name(decision.get("pdf_name") or "")
@@ -483,7 +494,7 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
     if depth == "full":
         job["stage"] = STAGES[2]
         out = chat(_digest_prompt(e, full_text[:120000], pdf_name, digest_name),
-                   max_tokens=8000, temperature=0.4)
+                   max_tokens=16000, temperature=0.4)
         parts = out.split("===CONTENT_BRIEF===")
         digest_md = _strip_md_fence(parts[0])
         brief_md = _strip_md_fence(parts[1]) if len(parts) > 1 and parts[1].strip() else ""
