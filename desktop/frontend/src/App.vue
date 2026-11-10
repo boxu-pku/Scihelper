@@ -25,8 +25,9 @@ import Trash from "./views/Trash.vue"
 import Inbox from "./views/Inbox.vue"
 import MenuBar from "./components/MenuBar.vue"
 import Placeholder from "./components/Placeholder.vue"
+import AIChat from "./components/AIChat.vue"
 import { apiPost } from "./api"
-import { state, initRouter, refreshData, refreshTasks, syncUi, applyTheme, toggleTheme, nav, openAiPanel } from "./store"
+import { state, initRouter, refreshData, refreshTasks, syncUi, applyTheme, toggleTheme, nav } from "./store"
 
 const searchQ = ref("")
 const view = computed(() => state.route.view)
@@ -39,7 +40,7 @@ const QUICK = [
   { key: "journal", label: "探索笔记", hash: "#/journal" },
   { key: "todos", label: "待办", hash: "#/todos" },
   { key: "docs", label: "学习资料", hash: "#/docs" },
-  { key: "ai", label: "✨ AI 梳理", act: "ai" },   // 2026-11-10：学习资料右侧快捷入口（打开收件箱 AI 面板）
+  { key: "ai", label: "✨ AI 助手", act: "ai" },   // 2026-11-10：全局 AI 对话抽屉（简化版 zcode）
 ]
 
 // 拖拽入库（P5a 移植）：仅拦截文件拖拽（Files types 守卫，不影响输入框文字拖动）
@@ -148,9 +149,9 @@ onMounted(() => {
       <div class="tb-row">
         <nav class="menubar">
           <template v-for="m in QUICK" :key="m.key">
-            <button v-if="m.act === 'ai'" class="mb-ai" :class="{ on: active === 'inbox' }"
-                    title="打开收件箱 AI 梳理面板（未配置时先引导 AI 设置）"
-                    @click="openAiPanel()">{{ m.label }}<span v-if="state.inboxCnt" class="menu-badge">{{ state.inboxCnt }}</span></button>
+            <button v-if="m.act === 'ai'" class="mb-ai" :class="{ on: state.aiChat.open }"
+                    title="打开 AI 对话抽屉（对话式管理文献库；未配置时先引导 AI 设置）"
+                    @click="state.aiChat.open = !state.aiChat.open">{{ m.label }}<span v-if="state.inboxCnt" class="menu-badge">{{ state.inboxCnt }}</span></button>
             <a v-else :href="m.hash"
                :class="{ on: active === m.key }">{{ m.label }}<template v-if="m.key === 'pool' && state.data?.pool_pending">
 <span class="menu-badge">{{ state.data.pool_pending }}</span></template><template v-if="m.key === 'todos' && state.dueAlert">
@@ -199,6 +200,8 @@ onMounted(() => {
       <!-- 探索笔记右侧无文献详情可言（2026-10-27 用户反馈白占地方），仅论文相关页显示 -->
       <DetailPanel v-show="!state.hideNav && !['journal', 'todos', 'notes', 'feedback', 'help', 'inbox'].includes(view)" />
     </div>
+    <!-- 2026-11-10：全局 AI 对话抽屉（fixed 右侧，不占布局流） -->
+    <AIChat />
   </div>
 </template>
 

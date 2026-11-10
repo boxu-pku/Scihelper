@@ -3,9 +3,9 @@
 // 复制/拖入 PDF → 首页 DOI→Crossref 快速题录（Zotero 式）→ 题录可改 →
 // 写主题提示/备注 → ✨ AI 梳理（2026-11-09 软件内闭环：配置 OpenAI 兼容 API 后
 // 一键归类/重命名/挪库/详解/登记）或复制提示词交给外部 AI 会话（回退通路）。
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue"
+import { computed, onMounted, ref } from "vue"
 import { apiGet, apiPost } from "../api"
-import { state, fetchAiCfg } from "../store"
+import { state, fetchAiCfg, openAiChat } from "../store"
 import AISettings from "../components/AISettings.vue"
 
 const entries = ref([])
@@ -22,18 +22,6 @@ async function refresh() {
   loaded.value = true
 }
 onMounted(refresh)
-
-// 顶栏「✨ AI 梳理」快捷按钮（2026-11-10）：令牌消费——切页进来看 onMounted、
-// 已在收件箱页靠 watch；consumed 防旧令牌重复弹面板。
-let aiReqConsumed = 0
-function consumeAiReq() {
-  if (state.aiPanelReq > aiReqConsumed) {
-    aiReqConsumed = state.aiPanelReq
-    openSort("")
-  }
-}
-onMounted(consumeAiReq)
-watch(() => state.aiPanelReq, consumeAiReq)
 
 // ---- 添加：系统选择器（多选）----
 const picking = ref(false)
@@ -157,13 +145,8 @@ async function copyPrompt() {
   flash("提示词已复制——去 AI 会话粘贴即可开始详细梳理 ✓")
 }
 
-// ---- ✨ AI 梳理（软件内闭环，2026-11-09）----
+// ---- ✨ AI 梳理（2026-11-10 起走全局 AI 对话抽屉）----
 const aiOpen = ref(false)   // AI 设置弹层（未配置时从梳理入口拉起）
-const sortOpen = ref(false) // 梳理面板
-const sortOne = ref("")     // 单篇梳理的条目 id（空=全部）
-const sortDepth = ref("full")
-const st = reactive({ running: false, jobs: [], total: 0, done: 0, started: "", finished: "", depth: "full" })
-let pollT = null
 
 async function openSort(id) {
   if (!state.aiCfg) await fetchAiCfg()
@@ -172,36 +155,9 @@ async function openSort(id) {
     flash("请先配置 AI 的 Base URL 与模型（Key 只存本机）")
     return
   }
-  sortOne.value = id || ""
-  sortDepth.value = state.aiCfg.default_depth === "light" ? "light" : "full"
-  sortOpen.value = true
-  await pollSort()
-  startPoll()
+  const e = entries.value.find(x => x.id === id)
+  openAiChat(e ? `梳理《${e.title || e.file}》（id=${e.id}）` : "梳理收件箱全部")
 }
-function startPoll() { stopPoll(); pollT = setInterval(pollSort, 1500) }
-function stopPoll() { if (pollT) { clearInterval(pollT); pollT = null } }
-onUnmounted(stopPoll)
-
-async function pollSort() {
-  try {
-    const d = await apiGet("/api/ai/sort")
-    Object.assign(st, d.status || {})
-    if (!st.running && st.finished && st.total) {
-      stopPoll()
-      refresh()   // 核销后列表即时变化
-      flash(`AI 梳理结束：成功 ${st.jobs.filter(j => j.ok).length}/${st.total}`)
-    }
-  } catch (e) { /* 短暂失败容忍，下轮再试 */ }
-}
-
-async function beginSort() {
-  try {
-    await apiPost("/api/ai/sort", { ...(sortOne.value ? { id: sortOne.value } : {}), depth: sortDepth.value })
-    await pollSort()
-    startPoll()
-  } catch (e) { alert("启动失败：" + e.message) }
-}
-function closeSort() { sortOpen.value = false; if (!st.running) stopPoll() }
 
 const SRC = { crossref: { t: "Crossref ✓", c: "ok" }, pdf: { t: "PDF 提取", c: "warn" }, manual: { t: "手动", c: "" } }
 const msg = ref("")
@@ -215,7 +171,7 @@ function flash(t) { msg.value = t; setTimeout(() => { if (msg.value === t) msg.v
       <span class="chip">{{ entries.length }} 篇待梳理</span>
       <span class="muted small">先快速梳理存档；写好分类提示后，复制提示词交给 AI 做详细梳理与归位</span>
       <span style="flex:1"></span>
-      <button class="btn" :disabled="!entries.length" @click="openSort('')">✨ AI 梳理（全部）</button>
+      <button class="btn" :disabled="!entries.length" @click="openSort('')">✨ AI 对话梳理（全部）</button>
       <button class="btn ghost" :disabled="!entries.length" @click="aiPrompt('')">📋 外部 AI 提示词（全部）</button>
       <button class="btn ghost" :disabled="picking" @click="pickFiles">{{ picking ? "选择中…" : "📄 选择 PDF 导入（可多选）" }}</button>
     </div>
@@ -292,42 +248,7 @@ function flash(t) { msg.value = t; setTimeout(() => { if (msg.value === t) msg.v
       </div>
     </div>
 
-    <!-- ✨ AI 梳理面板（软件内闭环） -->
-    <div v-if="sortOpen" class="i-modal" @click.self="closeSort">
-      <div class="i-modal-card sort-card">
-        <div class="i-modal-head">
-          <b>✨ AI 梳理{{ sortOne ? "（单篇）" : `（全部 ${entries.length} 篇）` }}</b>
-          <span class="chip">{{ st.running ? `${st.done}/${st.total} 进行中` : (st.total ? "已结束" : "待开始") }}</span>
-          <span style="flex:1"></span>
-          <button class="btn ghost" @click="closeSort">✕</button>
-        </div>
-        <div class="sort-body">
-          <div v-if="!st.running && !st.total" class="sort-depth">
-            <span class="hint-lab">梳理深度：</span>
-            <label><input type="radio" value="full" v-model="sortDepth" /> 完整（归类重命名挪库＋写详解＋全套登记）</label>
-            <label><input type="radio" value="light" v-model="sortDepth" /> 轻量（不写详解）</label>
-          </div>
-          <div v-for="j in st.jobs" :key="j.id" class="sort-job" :class="{ done: j.ok === true, bad: j.ok === false }">
-            <div class="sj-line">
-              <span class="sj-dot">{{ j.ok === true ? "✓" : j.ok === false ? "✗" : "⋯" }}</span>
-              <b class="sj-title">{{ j.title || j.file || j.id }}</b>
-              <span v-if="j.ok === null && st.running" class="muted small">{{ j.stage }}</span>
-              <span v-if="j.ok" class="chip ok" :title="j.pdf_name">{{ j.topic }} / {{ j.pdf_name }}</span>
-            </div>
-            <div v-if="j.error" class="sj-err">{{ j.error }}</div>
-            <div v-if="j.ok && j.reason" class="sj-sub">归类理由：{{ j.reason }}</div>
-            <div v-if="j.suggest_new_topic" class="sj-sub">💡 建议新开主题「{{ j.suggest_new_topic }}」（未自动创建，可在 hint 指定后手动建）</div>
-            <div v-if="j.notes && j.notes.length" class="sj-sub">{{ j.notes.join("；") }}</div>
-          </div>
-        </div>
-        <div class="i-modal-foot">
-          <span class="muted small">{{ st.running ? "逐篇处理中，可关掉面板稍后回来看" : "PDF 将被重命名挪入主题文件夹，详解/索引/题录同步登记" }}</span>
-          <span style="flex:1"></span>
-          <button v-if="st.total && !st.running" class="btn" @click="refresh(); sortOpen = false">完成，关闭</button>
-          <button v-else-if="!st.running" class="btn" @click="beginSort">开始梳理</button>
-        </div>
-      </div>
-    </div>
+    <!-- ✨ AI 梳理已升级为全局 AI 对话抽屉（2026-11-10）：入口按钮 openSort 直接开抽屉预填 -->
 
     <AISettings :show="aiOpen" @close="aiOpen = false" @saved="fetchAiCfg()" />
   </div>
@@ -385,21 +306,4 @@ function flash(t) { msg.value = t; setTimeout(() => { if (msg.value === t) msg.v
   line-height: 1.65; white-space: pre-wrap; word-break: break-word; color: var(--text); }
 .i-modal-foot { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
   border-top: 1px solid var(--border); }
-/* ✨ AI 梳理面板 */
-.sort-card { width: min(760px, 94vw); }
-.sort-body { flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-.sort-depth { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--text-2);
-  padding: 6px 10px; background: var(--bg); border-radius: 10px; flex-wrap: wrap; }
-.sort-depth label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
-.sort-job { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
-  display: flex; flex-direction: column; gap: 4px; }
-.sort-job.done { border-color: color-mix(in srgb, #4a8 45%, var(--border)); }
-.sort-job.bad { border-color: color-mix(in srgb, #d04 50%, var(--border)); }
-.sj-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.sj-dot { font-weight: 700; color: var(--primary); }
-.sort-job.done .sj-dot { color: var(--ok, #4a8); }
-.sort-job.bad .sj-dot { color: #d04; }
-.sj-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
-.sj-err { font-size: 12.5px; color: #d04; word-break: break-all; }
-.sj-sub { font-size: 12px; color: var(--text-2); word-break: break-all; }
 </style>

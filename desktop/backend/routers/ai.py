@@ -69,3 +69,38 @@ async def api_ai_sort_start(request: Request):
 @router.get("/api/ai/sort")
 def api_ai_sort_status():
     return lit_json({"ok": True, "status": ai.sort_status()})
+
+
+# ---- AI 对话助手（简化版 zcode，2026-11-10）----
+from backend.domain import aichat   # noqa: E402（放底部避免与顶部 ai 别名混淆）
+
+
+@router.get("/api/ai/chat")
+def api_ai_chat_get():
+    return lit_json({"ok": True, **aichat.snapshot_state(), "sort": ai.sort_status()})
+
+
+@router.post("/api/ai/chat")
+async def api_ai_chat_post(request: Request):
+    try:
+        b = await _body(request)
+        return lit_json({"ok": True, **aichat.send(str(b.get("text") or ""))})
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/chat/approve")
+async def api_ai_chat_approve(request: Request):
+    try:
+        b = await _body(request)
+        return lit_json({"ok": True, **aichat.approve(bool(b.get("allow")))})
+    except ValueError as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/chat/clear")
+def api_ai_chat_clear():
+    try:
+        return lit_json({"ok": True, **aichat.clear()})
+    except ValueError as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)

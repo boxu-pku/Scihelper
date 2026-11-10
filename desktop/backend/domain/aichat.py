@@ -1,0 +1,444 @@
+"""backend/domain/aichat.py — AI 对话式文献库助手（简化版 zcode，2026-11-10）。
+
+把「按钮触发批次梳理」升级为对话式 agent：用户自然语言指挥，LLM 通过
+JSON 协议决定调用哪个工具（读类直接执行；写类挂起等用户在前端点
+「允许/拒绝」），结果回填继续循环，直到 LLM 给出最终回复。
+
+- 回合在 daemon 线程执行（仿 refs.start_enrich 先例）；前端 1.2s 轮询
+  GET /api/ai/chat 渲染消息流/工具卡/确认卡/梳理进度卡。
+- 工具全部复用现有域函数（scanner/pdftext/refs/inbox/ai），路径安全走
+  safepath.safe_realpath；不提供删除/移动类工具。
+- 会话消息持久化 data/desktop/ai_chat.json（原子写，上限 200 条）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+from backend import config, safepath
+from backend.domain import ai, inbox, pdftext, refs, scanner
+
+_lock = threading.RLock()          # 可重入：_append 持锁内可能再读状态
+_pending_ev = threading.Event()    # 审批信号
+_pending_decision = False          # 审批结果（approve() 写，_turn 读）
+_MAX_TOOLS = 8                     # 单回合工具调用上限（防死循环烧 token）
+_SEND_HISTORY = 40                 # 送入 LLM 的最近消息条数
+_RESULT_CAP = 6000                 # 单个工具结果送入上下文的字符上限
+_PERSIST_CAP = 200                 # 落盘消息上限
+
+# 会话状态（messages 供前端渲染；running/pending/turn_error 为回合瞬时态）
+_state: dict = {"messages": [], "running": False, "pending": None, "turn_error": ""}
+
+
+def _now():
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def _persist_file() -> Path:
+    return config.desktop_data_dir() / "ai_chat.json"
+
+
+# ================================================================ 持久化
+
+def _persist() -> None:
+    try:
+        fp = _persist_file()
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = fp.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"messages": _state["messages"][-_PERSIST_CAP:]},
+                                  ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, fp)
+    except OSError:
+        pass
+
+
+def _restore() -> None:
+    fp = _persist_file()
+    if not fp.is_file():
+        return
+    try:
+        doc = json.loads(fp.read_text(encoding="utf-8"))
+        msgs = doc.get("messages")
+        if isinstance(msgs, list):
+            _state["messages"] = [m for m in msgs if isinstance(m, dict)][-_PERSIST_CAP:]
+    except (OSError, ValueError):
+        pass
+
+
+_restore()
+
+
+def snapshot_state() -> dict:
+    """给路由的会话快照（深拷贝 messages，防前端拿到可变引用）。"""
+    with _lock:
+        return {"messages": [dict(m) for m in _state["messages"]],
+                "running": _state["running"], "pending": dict(_state["pending"] or {}),
+                "turn_error": _state["turn_error"]}
+
+
+def _append(msg: dict) -> None:
+    with _lock:
+        _state["messages"].append({**msg, "ts": _now()})
+
+
+# ================================================================ 工具实现
+
+def _cap(s: str, n: int = _RESULT_CAP) -> str:
+    s = str(s or "")
+    return s if len(s) <= n else s[:n] + "…（截断，共 %d 字符）" % len(s)
+
+
+def _t_search_library(query: str = "", **_) -> str:
+    q = str(query or "").strip()
+    if not q:
+        raise ValueError("缺少检索词 query")
+    md = scanner.search(q, limit=8)
+    fn = scanner.filename_search(q, limit=8)
+    try:
+        pdf, uncached = pdftext.search(q, limit=8)
+    except Exception:
+        pdf, uncached = [], 0
+    lines = []
+    if md:
+        lines.append("〔md 全文命中 %d 条〕" % len(md))
+        lines += ["· %s：%s" % (r.get("path"), str(r.get("context"))[:120]) for r in md]
+    if fn:
+        lines.append("〔文件名命中 %d 条〕" % len(fn))
+        lines += ["· %s" % r.get("path") for r in fn]
+    if pdf:
+        lines.append("〔PDF 正文命中 %d 条〕" % len(pdf))
+        lines += ["· %s p%s：%s" % (r.get("file") or r.get("path"), r.get("page"),
+                                    str(r.get("context"))[:100]) for r in pdf]
+    if uncached:
+        lines.append("（另有 %d 个 PDF 尚未建全文缓存，未纳入检索）" % uncached)
+    if not lines:
+        return "无命中。可换关键词，或用 list_topics 看主题列表。"
+    return _cap("\n".join(lines))
+
+
+def _t_list_topics(**_) -> str:
+    topics = inbox.topic_dirs()
+    if not topics:
+        return "文献PDF/ 下暂无主题文件夹"
+    pdf_dir = Path(str(config.library_root())) / "文献PDF"
+    lines = []
+    for t in topics:
+        try:
+            n = sum(1 for p in (pdf_dir / t).iterdir() if p.suffix.lower() == ".pdf")
+        except OSError:
+            n = 0
+        lines.append("· %s（%d 篇 PDF）" % (t, n))
+    crit = ai._topic_criteria()
+    return _cap("主题列表：\n" + "\n".join(lines) + "\n\n各主题收录判据：\n" + crit)
+
+
+def _t_list_inbox(**_) -> str:
+    entries = inbox.list_entries()
+    if not entries:
+        return "收件箱是空的"
+    lines = []
+    for e in entries:
+        bits = ["id=%s" % e.get("id")]
+        if e.get("title"):
+            bits.append('"%s"' % str(e["title"])[:80])
+        pub = " ".join(str(x) for x in (e.get("journal"), e.get("year")) if str(x or "").strip())
+        if pub:
+            bits.append(pub)
+        if e.get("doi"):
+            bits.append("DOI:" + str(e["doi"]))
+        bits.append("PDF:" + ("有" if e.get("file") else "无"))
+        if str(e.get("hint") or "").strip():
+            bits.append("hint:" + str(e["hint"])[:60])
+        lines.append("· " + " | ".join(bits))
+    return _cap("收件箱 %d 条：\n" % len(lines) + "\n".join(lines))
+
+
+def _t_read_pdf_head(rel: str = "", pages: int = 3, **_) -> str:
+    path = str(rel or "").strip().replace("\\", "/")
+    full = safepath.safe_realpath(path)
+    if not full or not os.path.isfile(full) or not full.lower().endswith(".pdf"):
+        raise ValueError("PDF 路径非法或不存在（须为库内相对路径，如 文献PDF/01_主题/xxx.pdf）")
+    try:
+        n = max(1, min(10, int(pages)))
+    except (TypeError, ValueError):
+        n = 3
+    pages_list = pdftext.load_cached(scanner._rel(full), full) or []
+    if not pages_list:
+        raise ValueError("PDF 无文本层（扫描版）或读取失败")
+    text = "\n\n".join("〔第 %d 页〕\n%s" % (i + 1, p) for i, p in enumerate(pages_list[:n]) if p)
+    if not text.strip():
+        raise ValueError("前 %d 页无文本" % n)
+    return _cap(text, 12000)
+
+
+def _t_read_md(path: str = "", **_) -> str:
+    path = str(path or "").strip()
+    full = safepath.safe_realpath(path)
+    if not full or not os.path.isfile(full) or not full.lower().endswith(".md"):
+        raise ValueError("md 路径非法或不存在（须为库内相对路径，如 文献PDF/01_主题/内容简介.md）")
+    return _cap(Path(full).read_text(encoding="utf-8", errors="replace"), 16000)
+
+
+def _t_refs_lookup(key: str = "", **_) -> str:
+    k = str(key or "").strip()
+    if not k:
+        raise ValueError("缺少检索键 key（PDF 文件名或 DOI）")
+    files = refs.snapshot().get("files", {})
+    rec = files.get(k)
+    if rec is None:
+        kl = k.lower()
+        for fn, r in files.items():
+            if kl in fn.lower() or kl in str(r.get("doi") or "").lower():
+                rec, k = r, fn
+                break
+    if rec is None:
+        return "题录中无匹配：%s" % k
+    return _cap("%s →\n%s" % (k, json.dumps(rec, ensure_ascii=False)[:4000]))
+
+
+def _t_sort_status(**_) -> str:
+    st = ai.sort_status()
+    if not st.get("total"):
+        return "当前没有梳理批次（上次已结束或从未启动）"
+    lines = ["批次：%d 篇，已完成 %d，深度 %s，%s" % (
+        st["total"], st.get("done", 0), st.get("depth"), "进行中" if st.get("running") else "已结束")]
+    for j in st.get("jobs", []):
+        mark = "✓" if j.get("ok") is True else ("✗" if j.get("ok") is False else "⋯")
+        line = "%s %s" % (mark, j.get("title") or j.get("file") or j.get("id"))
+        if j.get("stage") and j.get("ok") is None and st.get("running"):
+            line += "（%s）" % j["stage"]
+        if j.get("topic"):
+            line += " → %s/%s" % (j["topic"], j.get("pdf_name") or "")
+        if j.get("error"):
+            line += " ✗%s" % j["error"][:120]
+        lines.append("· " + line)
+    return _cap("\n".join(lines))
+
+
+def _t_sort_inbox(ids=None, depth: str = "full", **_) -> str:
+    eids = None
+    if isinstance(ids, list) and ids:
+        eids = [str(x) for x in ids if str(x or "").strip()]
+        if not eids:
+            raise ValueError("ids 为空列表")
+    if depth not in ("full", "light"):
+        depth = "full"
+    st = ai.start_sort(eids, depth)   # 未配置/收件箱空/批次进行中 → 抛 ValueError
+    return "梳理批次已启动（%d 篇，%s模式）。逐篇处理需时间，可用 sort_status 查询进度，" \
+           "结束后告知用户结果即可。" % (st.get("total", 0), "完整" if depth == "full" else "轻量")
+
+
+def _t_set_hint(id: str = "", hint: str = "", **_) -> str:
+    if not str(id or "").strip():
+        raise ValueError("缺少条目 id（先 list_inbox 查）")
+    e = inbox.update(str(id).strip(), {"hint": str(hint or "").strip()})
+    return "已更新主题提示：id=%s hint=%r" % (e.get("id"), e.get("hint"))
+
+
+def _t_add_doi(doi: str = "", **_) -> str:
+    d = str(doi or "").strip()
+    if not d.startswith("10."):
+        raise ValueError("DOI 须以 10. 开头")
+    e = inbox.add_doi(d)   # Crossref 查无 → 抛错
+    return "已按 DOI 建档：id=%s 《%s》（PDF 可稍后补附）" % (
+        e.get("id"), str(e.get("title") or "")[:80])
+
+
+# 工具注册表：write=True 需前端确认后才执行
+TOOLS: dict = {
+    "search_library": {"desc": "全库检索（md 全文＋文件名＋PDF 正文），参数 query",
+                       "params": "query", "write": False, "fn": _t_search_library},
+    "list_topics": {"desc": "列出全部主题文件夹＋各主题收录判据＋PDF 计数",
+                    "params": "无", "write": False, "fn": _t_list_topics},
+    "list_inbox": {"desc": "列出收件箱待梳理条目（id/题名/题录/有无PDF/hint）",
+                   "params": "无", "write": False, "fn": _t_list_inbox},
+    "read_pdf_head": {"desc": "读库内 PDF 前几页文本（路径来自检索结果）",
+                      "params": "rel（库内相对路径）, pages=3", "write": False, "fn": _t_read_pdf_head},
+    "read_md": {"desc": "读库内 md 文件（总索引/内容简介/详解等）",
+                "params": "path（库内相对路径）", "write": False, "fn": _t_read_md},
+    "refs_lookup": {"desc": "按 PDF 文件名或 DOI 查结构化题录",
+                    "params": "key", "write": False, "fn": _t_refs_lookup},
+    "sort_status": {"desc": "查询梳理批次进度（sort_inbox 启动后轮询用）",
+                    "params": "无", "write": False, "fn": _t_sort_status},
+    "sort_inbox": {"desc": "启动 AI 梳理批次：归类/重命名/挪库/（完整模式）写详解/登记索引",
+                   "params": "ids=[]（空=全部收件箱条目）, depth=full|light", "write": True, "fn": _t_sort_inbox},
+    "set_hint": {"desc": "设置收件箱条目的主题提示（梳理时优先遵循）",
+                 "params": "id, hint", "write": True, "fn": _t_set_hint},
+    "add_doi": {"desc": "按 DOI 从 Crossref 拉权威题录在收件箱建档（无 PDF）",
+                "params": "doi", "write": True, "fn": _t_add_doi},
+}
+
+
+# ================================================================ 系统提示词
+
+def _system_prompt() -> str:
+    cfg = config.ai_cfg()
+    tool_lines = "\n".join("- %s(%s)：%s%s" % (name, t["params"], t["desc"],
+                                               "【写操作，需用户确认】" if t["write"] else "")
+                           for name, t in TOOLS.items())
+    try:
+        topics = "、".join(inbox.topic_dirs()) or "（暂无）"
+        inbox_n = inbox.count()
+    except Exception:
+        topics, inbox_n = "（未知）", 0
+    return "\n".join([
+        "你是科研文献库「%s」的管理助手（今天是 %s）。库内有主题文件夹（文献PDF/ 下）与"
+        "收件箱（新文献中转站，当前 %d 条）。用户会用自然语言让你查文献、管理收件箱、梳理归档。" % (
+            Path(str(config.library_root())).name, datetime.now().strftime("%Y-%m-%d"), inbox_n),
+        "主题列表：" + topics,
+        "",
+        "## 工具协议（严格 JSON，不要输出其他任何文字）",
+        "想调用工具时输出：{\"tool\": \"工具名\", \"args\": {…}, \"say\": \"一句话说明你要做什么\"}",
+        "拿到工具结果后继续下一步；能回答用户时输出：{\"reply\": \"给用户看的最终回复（markdown）\"}",
+        "每次只调用一个工具。",
+        "",
+        "## 可用工具",
+        tool_lines,
+        "",
+        "## 准则",
+        "1. 先用工具核实再回答：文献数量、收件箱内容、题录信息一律查了再说，不凭记忆编造。",
+        "2. 梳理挪库（sort_inbox）是写操作，执行前先用 say 说明理由；用户拒绝就停，改为给出建议。",
+        "3. 用户让你\"梳理/归档/清理收件箱\"时：先 list_inbox 了解条目，再调 sort_inbox；"
+        "不确定归入哪个主题时先 list_topics 看判据或问用户。",
+        "4. 回复用中文、简洁务实；引用文献时给出文件名/主题等可定位信息。",
+        "5. 与任务无关的闲聊直接 reply，不调工具。",
+    ])
+
+
+# ================================================================ agent 回合
+
+def _llm_json(msgs: list) -> dict:
+    """LLM → dict（工具调用或最终回复）；两次 JSON 解析失败则把末次原文当回复。"""
+    raw = ""
+    for _ in range(2):
+        raw = ai.chat(msgs, max_tokens=6000, temperature=0.3)
+        try:
+            out = ai._extract_json(raw)
+            if isinstance(out, dict):
+                return out
+        except (ValueError, json.JSONDecodeError):
+            pass
+    return {"reply": ai._strip_md_fence(raw) or "（AI 返回了无法解析的空内容）"}
+
+
+def _history_msgs() -> list:
+    """会话消息 → OpenAI 消息数组（工具结果映射为 user 角色，最近 _SEND_HISTORY 条）。"""
+    out = []
+    for m in _state["messages"][-_SEND_HISTORY:]:
+        if m.get("role") == "user":
+            out.append({"role": "user", "content": str(m.get("content") or "")})
+        elif m.get("role") == "assistant":
+            out.append({"role": "assistant", "content": str(m.get("content") or "")})
+        elif m.get("role") == "tool":
+            tag = "成功" if m.get("ok") else "失败"
+            if m.get("approved") is False:
+                tag = "用户拒绝执行"
+            out.append({"role": "user",
+                        "content": "〔工具结果 %s（%s）〕\n%s" % (m.get("name"), tag, m.get("result") or "")})
+    return out
+
+
+def _turn() -> None:
+    global _pending_decision
+    tools_used = 0
+    try:
+        while True:
+            out = _llm_json([{"role": "system", "content": _system_prompt()}] + _history_msgs())
+            reply = str(out.get("reply") or "").strip()
+            name = str(out.get("tool") or "").strip()
+            if not name:
+                _append({"role": "assistant", "content": reply or "（空回复）"})
+                return
+            spec = TOOLS.get(name)
+            args = out.get("args") if isinstance(out.get("args"), dict) else {}
+            say = str(out.get("say") or "").strip()[:300]
+            if spec is None:
+                _append({"role": "tool", "name": name, "args": args, "ok": False,
+                         "approved": None, "say": say, "result": "未知工具：%s" % name[:60]})
+                continue
+            tools_used += 1
+            if tools_used > _MAX_TOOLS:
+                _append({"role": "assistant",
+                         "content": "（已达到单回合 %d 次工具调用上限，基于现有信息作答）" % _MAX_TOOLS})
+                return
+            approved = True
+            if spec["write"]:
+                with _lock:
+                    _state["pending"] = {"call_id": "c%d" % int(time.time() * 1000),
+                                         "name": name, "args": args, "say": say}
+                _pending_ev.clear()
+                _pending_decision = False
+                ok_wait = _pending_ev.wait(600)   # 10 分钟无响应视为拒绝
+                with _lock:
+                    _state["pending"] = None
+                approved = bool(ok_wait and _pending_decision)
+                if not approved:
+                    why = "" if ok_wait else "（确认超时）"
+                    _append({"role": "tool", "name": name, "args": args, "ok": False,
+                             "approved": False, "say": say,
+                             "result": "用户拒绝了这次操作" + why})
+                    continue
+            try:
+                result = str(spec["fn"](**args))
+                _append({"role": "tool", "name": name, "args": args, "ok": True,
+                         "approved": approved if spec["write"] else None, "say": say,
+                         "result": _cap(result)})
+            except Exception as ex:   # 工具失败回填，由 LLM 决定重试还是解释
+                _append({"role": "tool", "name": name, "args": args, "ok": False,
+                         "approved": approved if spec["write"] else None, "say": say,
+                         "result": _cap("执行失败：%s" % ex)})
+    except Exception as ex:   # LLM/网络异常：回合以错误收尾，不得卡死 running
+        _state["turn_error"] = str(ex)[:500]
+        _append({"role": "assistant", "content": "⚠ 这一轮出错了：%s\n（可重试，或检查「AI 设置」）" % str(ex)[:300]})
+    finally:
+        with _lock:
+            _state["running"] = False
+        _persist()
+
+
+# ================================================================ 对外入口（路由调用）
+
+def send(text: str) -> dict:
+    """用户发一条消息并启动回合；running 中抛 ValueError。"""
+    text = str(text or "").strip()
+    if not text:
+        raise ValueError("消息不能为空")
+    if not (config.ai_cfg()["base_url"] and config.ai_cfg()["model"]):
+        raise ValueError("请先在「AI 设置」中配置 Base URL 与模型")
+    with _lock:
+        if _state["running"]:
+            raise ValueError("AI 正在处理上一条消息，请稍候")
+        _state["running"] = True
+        _state["turn_error"] = ""
+        _state["messages"].append({"role": "user", "content": text[:4000], "ts": _now()})
+    threading.Thread(target=_turn, daemon=True, name="ai-chat").start()
+    return snapshot_state()
+
+
+def approve(allow: bool) -> dict:
+    """响应写操作确认；无待确认项抛 ValueError。"""
+    with _lock:
+        if not _state["running"] or not _state["pending"]:
+            raise ValueError("当前没有待确认的操作")
+    global _pending_decision
+    _pending_decision = bool(allow)
+    _pending_ev.set()
+    return snapshot_state()
+
+
+def clear() -> dict:
+    """清空会话（删除持久化文件）；running 中抛 ValueError。"""
+    with _lock:
+        if _state["running"]:
+            raise ValueError("AI 正在处理消息，暂不能清空")
+        _state["messages"] = []
+        _state["turn_error"] = ""
+    try:
+        _persist_file().unlink(missing_ok=True)
+    except OSError:
+        pass
+    return snapshot_state()

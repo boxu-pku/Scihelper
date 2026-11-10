@@ -1,0 +1,278 @@
+<script setup>
+// AIChat.vue — ✨ AI 文献库助手·全局右侧抽屉（2026-11-10，简化版 zcode）
+// 对话式管理文献库：AI 通过后端工具（搜索/读文献/梳理挪库…）完成任务；
+// 写操作先弹「允许/拒绝」确认卡。轮询 GET /api/ai/chat（1.2s）渲染消息流。
+// 复用：mdview（marked+KaTeX）渲染回复、AISettings 设置弹层；IME 回车防护。
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue"
+import { apiGet, apiPost } from "../api"
+import { state, fetchAiCfg } from "../store"
+import { loadMarked, mdToHtml } from "../mdview"
+import AISettings from "./AISettings.vue"
+
+const msgs = ref([])          // {role: user|assistant|tool, content/tool 字段, ts}
+const openMap = reactive({})  // 工具卡展开状态（键=消息下标）
+const running = ref(false)
+const pending = ref(null)     // 写工具待确认 {name, args, say}
+const turnError = ref("")
+const sort = ref(null)        // 梳理批次状态（进度卡）
+const input = ref("")
+const sendErr = ref("")
+const bodyEl = ref(null)
+const inputEl = ref(null)
+const aiOpen = ref(false)     // AI 设置弹层
+
+const configured = ref(false)
+const model = ref("")
+async function checkCfg() {
+  if (!state.aiCfg) await fetchAiCfg()
+  configured.value = !!state.aiCfg?.configured
+  model.value = state.aiCfg?.model || ""
+}
+
+// ---- 拉取与轮询：抽屉开着或回合进行中才轮询 ----
+let timer = null
+function apply(d) {
+  msgs.value = d.messages || []
+  running.value = !!d.running
+  pending.value = d.pending || null
+  turnError.value = d.turn_error || ""
+  sort.value = d.sort || null
+}
+async function refresh() {
+  try { apply(await apiGet("/api/ai/chat")) } catch (e) { /* 后端短暂不在容忍 */ }
+}
+async function poll() {
+  await refresh()
+  if (!running.value && !pending.value && !state.aiChat.open) stopPoll()
+}
+function startPoll() { if (!timer) timer = setInterval(poll, 1200) }
+function stopPoll() { if (timer) { clearInterval(timer); timer = null } }
+
+watch(() => state.aiChat.open, v => {
+  if (v) { checkCfg(); refresh(); startPoll() }
+  else if (!running.value) stopPoll()
+}, { immediate: true })
+
+// 预填（收件箱「✨ 梳理」等入口带话进来）
+watch(() => state.aiChat.prefill, consumePre)
+function consumePre() {
+  const p = state.aiChat.prefill
+  if (p && state.aiChat.open) {
+    input.value = p
+    state.aiChat.prefill = ""
+    nextTick(() => { inputEl.value?.focus(); autoGrow() })
+  }
+}
+
+onMounted(async () => { loadMarked().catch(() => {}); consumePre() })
+onUnmounted(stopPoll)
+
+// ---- 发送（IME 合成态防护：65c9743 教训） ----
+function onEnter(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  if (!e.shiftKey) { e.preventDefault(); send() }
+}
+async function send(text) {
+  const t = String(text ?? input.value).trim()
+  if (!t || running.value) return
+  if (!configured.value) { aiOpen.value = true; sendErr.value = "请先配置 AI（Base URL / Key / 模型）"; return }
+  input.value = ""
+  sendErr.value = ""
+  autoGrow()
+  try { apply(await apiPost("/api/ai/chat", { text: t })) } catch (e) {
+    sendErr.value = e.message
+    refresh()
+  }
+  startPoll()
+}
+async function approve(allow) {
+  try { apply(await apiPost("/api/ai/chat/approve", { allow })) } catch (e) { sendErr.value = e.message }
+}
+async function clearChat() {
+  if (running.value) return
+  if (msgs.value.length && !confirm("清空当前会话？（不影响文献库）")) return
+  try { apply(await apiPost("/api/ai/chat/clear", {})) } catch (e) { sendErr.value = e.message }
+}
+
+// ---- 渲染辅助 ----
+function argsStr(m) {
+  const a = m.args || {}
+  const s = Object.entries(a).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ")
+  return s.length > 80 ? s.slice(0, 80) + "…" : s
+}
+// 预计算渲染视图（不在模板 patch 期间调函数；html 只在内容变化时重算）
+const rendered = computed(() => msgs.value.map(m => m.role === "assistant"
+  ? { ...m, html: mdToHtml(m.content || "") } : m))
+const CHIPS = ["收件箱有什么？", "梳理收件箱全部", "库里讲 HMX 的文献有哪些？", "列出全部主题和收录判据"]
+
+function autoGrow() {
+  const el = inputEl.value
+  if (!el) return
+  el.style.height = "auto"
+  el.style.height = Math.min(el.scrollHeight, 140) + "px"
+}
+
+// 新消息/回合进行 → 贴底滚动（公式排版暂关：排查 v-html+KaTeX 与 patch 的冲突）
+watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0), async () => {
+  const el = bodyEl.value
+  if (!el) return
+  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160
+  await nextTick()
+  if (nearBottom) el.scrollTop = el.scrollHeight
+})
+</script>
+
+<template>
+  <div v-if="state.aiChat.open" class="aic">
+    <div class="aic-head">
+      <b>✨ AI 文献库助手</b>
+      <span v-if="model" class="chip">{{ model }}</span>
+      <span style="flex:1"></span>
+      <button class="ghost" title="AI 设置" @click="aiOpen = true">🤖</button>
+      <button class="ghost" title="清空会话" :disabled="running" @click="clearChat">🧹</button>
+      <button class="ghost" title="关闭" @click="state.aiChat.open = false">✕</button>
+    </div>
+
+    <div ref="bodyEl" class="aic-body">
+      <!-- 未配置引导 -->
+      <div v-if="!configured" class="aic-guide">
+        还没有配置 AI。点右上 🤖 填入 OpenAI 兼容 API（智谱 Coding 订阅 / OpenAI / DeepSeek / 本地 Ollama），
+        Key 只存本机。<button class="ghost" @click="aiOpen = true">打开设置</button>
+      </div>
+
+      <!-- 消息流 -->
+      <div v-for="(m, i) in rendered" :key="i">
+        <div v-if="m.role === 'user'" class="aic-user">{{ m.content }}</div>
+        <div v-else-if="m.role === 'assistant'" class="aic-ai md" v-html="m.html"></div>
+        <div v-else class="aic-tool" :class="{ bad: m.ok === false }" @click="openMap[i] = !openMap[i]">
+          <div class="t-head">
+            <span class="t-ic">{{ m.approved === false ? "🚫" : "🔧" }}</span>
+            <b>{{ m.name }}</b><span class="t-args">{{ argsStr(m) }}</span>
+            <span class="t-st">{{ m.approved === false ? "已拒绝" : m.ok === false ? "✗" : "✓" }}</span>
+            <span v-if="m.say" class="t-say">{{ m.say }}</span>
+          </div>
+          <pre v-show="openMap[i]">{{ m.result }}</pre>
+        </div>
+      </div>
+
+      <!-- 写操作确认卡 -->
+      <div v-if="pending" class="aic-pend">
+        <div class="p-title">🔐 AI 请求执行写操作，请确认</div>
+        <div class="p-line"><b>{{ pending.name }}</b>（{{ argsStr(pending) }}）</div>
+        <div v-if="pending.say" class="p-say">{{ pending.say }}</div>
+        <div class="p-btns">
+          <button class="ok-btn" @click="approve(true)">✓ 允许执行</button>
+          <button class="no-btn" @click="approve(false)">✗ 拒绝</button>
+        </div>
+      </div>
+
+      <!-- 梳理批次进度卡 -->
+      <div v-if="sort && sort.total" class="aic-sort">
+        <div class="p-title">📦 梳理批次：{{ sort.done }}/{{ sort.total }}{{ sort.running ? " 进行中" : " 已结束" }}</div>
+        <div v-for="j in sort.jobs" :key="j.id" class="s-job" :class="{ ok: j.ok === true, bad: j.ok === false }">
+          <span>{{ j.ok === true ? "✓" : j.ok === false ? "✗" : "⋯" }}</span>
+          <span class="s-title">{{ j.title || j.file || j.id }}</span>
+          <span v-if="j.ok === null && sort.running" class="muted">{{ j.stage }}</span>
+          <span v-if="j.ok" class="s-topic">{{ j.topic }} / {{ j.pdf_name }}</span>
+          <span v-if="j.error" class="s-err">{{ j.error }}</span>
+        </div>
+      </div>
+
+      <div v-if="running" class="aic-busy">AI 正在处理…（思考与工具调用需要一点时间）</div>
+      <div v-if="turnError" class="aic-err">⚠ {{ turnError }}</div>
+      <div v-if="sendErr" class="aic-err">⚠ {{ sendErr }}</div>
+
+      <!-- 空会话快捷提问 -->
+      <div v-if="!msgs.length && configured" class="aic-chips">
+        <button v-for="c in CHIPS" :key="c" class="aic-chip" @click="send(c)">{{ c }}</button>
+      </div>
+    </div>
+
+    <div class="aic-input">
+      <textarea ref="inputEl" v-model="input" rows="1" :disabled="running"
+                placeholder="对 AI 说点什么…（Enter 发送，Shift+Enter 换行）"
+                @keydown.enter="onEnter" @input="autoGrow"></textarea>
+      <button class="send-btn" :disabled="running || !input.trim()" @click="send()">发送</button>
+    </div>
+
+    <AISettings :show="aiOpen" @close="aiOpen = false" @saved="checkCfg()" />
+  </div>
+</template>
+
+<style scoped>
+.aic { position: fixed; top: var(--topbar-h, 48px); right: 0; bottom: 0; width: 460px; max-width: 94vw;
+  z-index: 150; display: flex; flex-direction: column;
+  background: var(--bg-card); border-left: 1px solid var(--border); box-shadow: var(--shadow-2, -8px 0 24px rgba(0,0,0,.12)); }
+.aic-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+  border-bottom: 1px solid var(--border); font-size: 15px; }
+.aic-head .chip { font-size: 11px; }
+.aic-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+
+.aic-guide { padding: 10px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.7;
+  background: var(--warn-soft, #ffb02015); color: var(--text-2); display: flex; flex-direction: column; gap: 8px; }
+
+.aic-user { align-self: flex-end; max-width: 86%; padding: 8px 12px; border-radius: 12px 12px 3px 12px;
+  background: var(--primary); color: var(--primary-contrast, #fff); font-size: 13px; white-space: pre-wrap; }
+.aic-ai { max-width: 100%; padding: 2px 0; font-size: 13.5px; line-height: 1.75; }
+.aic-ai :deep(h1), .aic-ai :deep(h2), .aic-ai :deep(h3) { font-size: 14.5px; margin: 10px 0 6px; }
+.aic-ai :deep(p) { margin: 6px 0; }
+.aic-ai :deep(ul), .aic-ai :deep(ol) { padding-left: 20px; margin: 6px 0; }
+.aic-ai :deep(code) { background: var(--bg-inset, #00000008); border-radius: 4px; padding: 1px 5px; font-size: 12px; }
+.aic-ai :deep(table) { border-collapse: collapse; font-size: 12px; margin: 6px 0; }
+.aic-ai :deep(th), .aic-ai :deep(td) { border: 1px solid var(--border); padding: 3px 8px; }
+
+.aic-tool { border: 1px solid var(--border); border-radius: 10px; background: var(--bg); overflow: hidden; cursor: pointer; }
+.aic-tool.bad { border-color: color-mix(in srgb, #d04 40%, var(--border)); }
+.t-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+  font-size: 12px; color: var(--text-2); flex-wrap: wrap; }
+.aic-tool:hover .t-head { color: var(--text); }
+.t-args { color: var(--text-3); font-family: inherit; }
+.t-st { font-weight: 700; }
+.t-say { color: var(--primary); }
+.aic-tool pre { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; font-size: 11.5px;
+  border-top: 1px solid var(--border); white-space: pre-wrap; word-break: break-all; color: var(--text-2); }
+
+.aic-pend { border: 1px solid color-mix(in srgb, var(--warn, #e6a700) 55%, var(--border));
+  border-radius: 12px; padding: 10px 12px; background: var(--warn-soft, #ffb02010); font-size: 13px;
+  display: flex; flex-direction: column; gap: 6px; }
+.p-title { font-weight: 700; font-size: 13px; }
+.p-say { color: var(--text-2); font-size: 12.5px; }
+.p-btns { display: flex; gap: 8px; margin-top: 4px; }
+.ok-btn, .no-btn, .send-btn { border: none; border-radius: 9px; padding: 7px 16px; font-size: 13px; cursor: pointer; }
+.ok-btn { background: var(--ok, #4a8); color: #fff; }
+.no-btn { background: transparent; color: var(--danger, #d04); border: 1px solid var(--danger, #d04); }
+.ok-btn:hover { filter: brightness(1.07); }
+.no-btn:hover { background: color-mix(in srgb, #d04 10%, transparent); }
+
+.aic-sort { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
+  background: var(--bg); font-size: 12.5px; display: flex; flex-direction: column; gap: 5px; }
+.s-job { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.s-title { font-weight: 600; }
+.s-topic { color: var(--ok, #4a8); font-size: 12px; }
+.s-err { color: var(--danger, #d04); font-size: 12px; width: 100%; }
+
+.aic-busy { font-size: 12.5px; color: var(--text-3); font-style: italic; }
+.aic-err { font-size: 12.5px; color: var(--danger, #d04); padding: 8px 12px; border-radius: 8px;
+  background: color-mix(in srgb, #d04 8%, transparent); word-break: break-all; }
+
+.aic-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.aic-chip { padding: 7px 12px; font-size: 12.5px; cursor: pointer; color: var(--text-2);
+  border: 1px solid var(--border); border-radius: 999px; background: var(--bg); }
+.aic-chip:hover { color: var(--primary); border-color: var(--primary); }
+
+.aic-input { display: flex; gap: 8px; align-items: flex-end; padding: 10px 14px;
+  border-top: 1px solid var(--border); }
+.aic-input textarea { flex: 1; resize: none; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg); color: var(--text); padding: 8px 11px; font-size: 13px; font-family: inherit;
+  line-height: 1.6; max-height: 140px; }
+.aic-input textarea:focus { border-color: var(--primary); outline: none; }
+.send-btn { background: var(--primary); color: #fff; }
+.send-btn:disabled, .aic-input textarea:disabled { opacity: .5; cursor: default; }
+
+.ghost { background: transparent; color: var(--text-2); border: 1px solid var(--border);
+  border-radius: 9px; padding: 5px 10px; font-size: 13px; cursor: pointer; }
+.ghost:hover { color: var(--primary); border-color: var(--primary); }
+.chip { font-size: 11.5px; border-radius: 999px; padding: 2px 9px; white-space: nowrap;
+  background: var(--bg); color: var(--text-2); border: 1px solid var(--border); }
+.muted { color: var(--text-3); }
+</style>
