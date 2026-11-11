@@ -25,9 +25,9 @@ from backend.domain import ai, inbox, pdftext, refs, scanner
 _lock = threading.RLock()          # 可重入：_append 持锁内可能再读状态
 _pending_ev = threading.Event()    # 审批信号
 _pending_decision = False          # 审批结果（approve() 写，_turn 读）
-_MAX_TOOLS = 8                     # 单回合工具调用上限（防死循环烧 token）
-_SEND_HISTORY = 40                 # 送入 LLM 的最近消息条数
-_RESULT_CAP = 6000                 # 单个工具结果送入上下文的字符上限
+_MAX_TOOLS = 6                     # 单回合工具调用上限（防死循环烧 token；检索类 2-3 次足够）
+_SEND_HISTORY = 24                 # 送入 LLM 的最近消息条数
+_RESULT_CAP = 4000                 # 单个工具结果送入上下文的字符上限（瘦身：上下文越长推理越慢）
 _PERSIST_CAP = 200                 # 落盘消息上限
 
 # 会话状态（messages 供前端渲染；running/pending/turn_error 为回合瞬时态）
@@ -73,10 +73,13 @@ _restore()
 
 
 def snapshot_state() -> dict:
-    """给路由的会话快照（深拷贝 messages，防前端拿到可变引用）。"""
+    """给路由的会话快照（深拷贝 messages，防前端拿到可变引用）。
+    pending 为 None 时返回 None（勿转空 dict——前端 truthy 判断会把空对象
+    当成有待确认项，确认卡常驻）。"""
     with _lock:
         return {"messages": [dict(m) for m in _state["messages"]],
-                "running": _state["running"], "pending": dict(_state["pending"] or {}),
+                "running": _state["running"],
+                "pending": dict(_state["pending"]) if _state["pending"] else None,
                 "turn_error": _state["turn_error"]}
 
 
@@ -289,7 +292,7 @@ def _system_prompt() -> str:
         "你是科研文献库「%s」的管理助手（今天是 %s）。库内有主题文件夹（文献PDF/ 下）与"
         "收件箱（新文献中转站，当前 %d 条）。用户会用自然语言让你查文献、管理收件箱、梳理归档。" % (
             Path(str(config.library_root())).name, datetime.now().strftime("%Y-%m-%d"), inbox_n),
-        "主题列表：" + topics,
+        "主题列表：" + topics + "（各主题的收录判据可用 list_topics 查询，不必记）",
         "",
         "## 工具协议（严格 JSON，不要输出其他任何文字）",
         "想调用工具时输出：{\"tool\": \"工具名\", \"args\": {…}, \"say\": \"一句话说明你要做什么\"}",
@@ -304,18 +307,23 @@ def _system_prompt() -> str:
         "2. 梳理挪库（sort_inbox）是写操作，执行前先用 say 说明理由；用户拒绝就停，改为给出建议。",
         "3. 用户让你\"梳理/归档/清理收件箱\"时：先 list_inbox 了解条目，再调 sort_inbox；"
         "不确定归入哪个主题时先 list_topics 看判据或问用户。",
-        "4. 回复用中文、简洁务实；引用文献时给出文件名/主题等可定位信息。",
-        "5. 与任务无关的闲聊直接 reply，不调工具。",
+        "4. 回复用中文、简洁务实（检索结果本身已含细节，回复给结论和可定位的文件名即可）；"
+        "引用文献时给出文件名/主题等可定位信息。",
+        "5. 与任务无关的闲聊或简单问题直接 reply，不调工具。",
     ])
 
 
 # ================================================================ agent 回合
 
 def _llm_json(msgs: list) -> dict:
-    """LLM → dict（工具调用或最终回复）；两次 JSON 解析失败则把末次原文当回复。"""
+    """LLM → dict（工具调用或最终回复）；两次 JSON 解析失败则把末次原文当回复。
+
+    thinking=False：协议/决策类调用关闭思考——glm-5.3-flash 思考输出可达千字，
+    每步 20-40s；关思考实测约减半且 JSON 协议决策质量不受影响。
+    """
     raw = ""
     for _ in range(2):
-        raw = ai.chat(msgs, max_tokens=6000, temperature=0.3)
+        raw = ai.chat(msgs, max_tokens=6000, temperature=0.3, thinking=False)
         try:
             out = ai._extract_json(raw)
             if isinstance(out, dict):
@@ -345,8 +353,13 @@ def _history_msgs() -> list:
 def _turn() -> None:
     global _pending_decision
     tools_used = 0
+    t0 = time.time()
     try:
         while True:
+            if time.time() - t0 > 300:   # 回合总限 5 分钟（不含审批等待）
+                _append({"role": "assistant",
+                         "content": "（这一轮用时过长已中止——可把任务拆小些再试，或检查网络/API 速度）"})
+                return
             out = _llm_json([{"role": "system", "content": _system_prompt()}] + _history_msgs())
             reply = str(out.get("reply") or "").strip()
             name = str(out.get("tool") or "").strip()
@@ -372,7 +385,7 @@ def _turn() -> None:
                                          "name": name, "args": args, "say": say}
                 _pending_ev.clear()
                 _pending_decision = False
-                ok_wait = _pending_ev.wait(600)   # 10 分钟无响应视为拒绝
+                ok_wait = _pending_ev.wait(180)   # 3 分钟无响应视为拒绝
                 with _lock:
                     _state["pending"] = None
                 approved = bool(ok_wait and _pending_decision)

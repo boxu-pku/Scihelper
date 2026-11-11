@@ -85,16 +85,22 @@ def _api_err(ex: urllib.error.HTTPError) -> str:
     return "HTTP %s" % getattr(ex, "code", "?")
 
 
-def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None) -> str:
-    """OpenAI 兼容 chat/completions → 助助回复文本。失败抛 RuntimeError/ValueError。"""
+def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None, thinking=None) -> str:
+    """OpenAI 兼容 chat/completions → 助手回复文本。失败抛 RuntimeError/ValueError。
+
+    thinking：None=默认；False=关闭思考（智谱域网关加 thinking.type=disabled，
+    协议/决策类调用提速约一半；其他供应商不识别该字段，仅智谱域下发）。
+    """
     cfg = config.ai_cfg()
     if not cfg["base_url"] or not cfg["model"]:
         raise ValueError("请先在「AI 设置」中配置 Base URL 与模型")
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     _check_url(url)
-    payload = json.dumps({"model": cfg["model"], "messages": messages,
-                          "max_tokens": int(max_tokens), "temperature": temperature}).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, method="POST", headers={
+    payload = {"model": cfg["model"], "messages": messages,
+               "max_tokens": int(max_tokens), "temperature": temperature}
+    if thinking is not None and "open.bigmodel.cn" in cfg["base_url"]:
+        payload["thinking"] = {"type": "enabled" if thinking else "disabled"}
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers={
         "Authorization": "Bearer " + (cfg["api_key"] or ""),
         "Content-Type": "application/json",
     })

@@ -11,6 +11,8 @@ import AISettings from "./AISettings.vue"
 
 const msgs = ref([])          // {role: user|assistant|tool, content/tool 字段, ts}
 const openMap = reactive({})  // 工具卡展开状态（键=消息下标）
+const turnStart = ref(0)      // 本回合开始时刻（进展指示用）
+const nowTick = ref(0)        // 轮询驱动的时间刻（busyLabel 秒数跳动）
 const running = ref(false)
 const pending = ref(null)     // 写工具待确认 {name, args, say}
 const turnError = ref("")
@@ -33,15 +35,29 @@ async function checkCfg() {
 let timer = null
 function apply(d) {
   msgs.value = d.messages || []
+  const wasRunning = running.value
   running.value = !!d.running
-  pending.value = d.pending || null
+  if (running.value && !wasRunning) turnStart.value = Date.now()
+  pending.value = (d.pending && d.pending.name) ? d.pending : null   // 空对象不当 pending（确认卡常驻教训）
   turnError.value = d.turn_error || ""
   sort.value = d.sort || null
 }
+
+// 进展指示：正在干什么 + 已耗时（缓解"看起来卡死"的等待感）
+const busyLabel = computed(() => {
+  if (!running.value) return ""
+  const last = msgs.value[msgs.value.length - 1]
+  const doing = last && last.role === "tool"
+    ? `刚完成 ${last.name}，正在思考…`
+    : (last && last.role === "assistant" ? "正在调用工具…" : "正在思考…")
+  const s = turnStart.value ? Math.round((nowTick.value - turnStart.value) / 1000) : 0
+  return `AI 处理中：${doing}（已用 ${s}s）`
+})
 async function refresh() {
   try { apply(await apiGet("/api/ai/chat")) } catch (e) { /* 后端短暂不在容忍 */ }
 }
 async function poll() {
+  nowTick.value = Date.now()   // 驱动 busyLabel 秒数跳动
   await refresh()
   if (!running.value && !pending.value && !state.aiChat.open) stopPoll()
 }
@@ -157,7 +173,7 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
 
       <!-- 写操作确认卡 -->
       <div v-if="pending" class="aic-pend">
-        <div class="p-title">🔐 AI 请求执行写操作，请确认</div>
+        <div class="p-title">🔐 AI 请求执行写操作，请确认<span class="muted" style="font-weight:400">（3 分钟不响应自动拒绝）</span></div>
         <div class="p-line"><b>{{ pending.name }}</b>（{{ argsStr(pending) }}）</div>
         <div v-if="pending.say" class="p-say">{{ pending.say }}</div>
         <div class="p-btns">
@@ -178,7 +194,7 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
         </div>
       </div>
 
-      <div v-if="running" class="aic-busy">AI 正在处理…（思考与工具调用需要一点时间）</div>
+      <div v-if="running" class="aic-busy">{{ busyLabel }}</div>
       <div v-if="turnError" class="aic-err">⚠ {{ turnError }}</div>
       <div v-if="sendErr" class="aic-err">⚠ {{ sendErr }}</div>
 
