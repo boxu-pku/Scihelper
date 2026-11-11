@@ -71,7 +71,9 @@ def api_ai_sort_status():
     return lit_json({"ok": True, "status": ai.sort_status()})
 
 
-# ---- AI 对话助手（简化版 zcode，2026-11-10）----
+# ---- AI 对话助手（简化版 zcode，2026-11-10；2026-11-11 会话管理 harness 化）----
+from starlette.concurrency import run_in_threadpool   # noqa: E402（compact 是同步 LLM 长活）
+
 from backend.domain import aichat   # noqa: E402（放底部避免与顶部 ai 别名混淆）
 
 
@@ -98,9 +100,35 @@ async def api_ai_chat_approve(request: Request):
         return lit_json({"ok": False, "error": str(e)}, 400)
 
 
-@router.post("/api/ai/chat/clear")
-def api_ai_chat_clear():
+@router.post("/api/ai/chat/new")
+def api_ai_chat_new():
     try:
-        return lit_json({"ok": True, **aichat.clear()})
+        return lit_json({"ok": True, **aichat.new_session()})
+    except ValueError as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/chat/switch")
+async def api_ai_chat_switch(request: Request):
+    try:
+        b = await _body(request)
+        return lit_json({"ok": True, **aichat.switch_session(str(b.get("id") or ""))})
+    except ValueError as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/chat/delete")
+async def api_ai_chat_delete(request: Request):
+    try:
+        b = await _body(request)
+        return lit_json({"ok": True, **aichat.delete_session(str(b.get("id") or ""))})
+    except ValueError as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/chat/compact")
+async def api_ai_chat_compact():
+    try:
+        return lit_json({"ok": True, **await run_in_threadpool(aichat.compact)})
     except ValueError as e:
         return lit_json({"ok": False, "error": str(e)}, 400)

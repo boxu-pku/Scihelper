@@ -8,7 +8,10 @@ JSON 协议决定调用哪个工具（读类直接执行；写类挂起等用户
   GET /api/ai/chat 渲染消息流/工具卡/确认卡/梳理进度卡。
 - 工具全部复用现有域函数（scanner/pdftext/refs/inbox/ai），路径安全走
   safepath.safe_realpath；不提供删除/移动类工具。
-- 会话消息持久化 data/desktop/ai_chat.json（原子写，上限 200 条）。
+- 会话管理（2026-11-11，harness 化）：多会话持久化 data/desktop/ai_chat.json
+  （{sessions:[{id,title,created,updated,messages}], active}，旧 {messages}
+  格式自动迁移）；compact() 把当前会话压成 LLM 摘要＋最近几条（zcode 的
+  /compact 模式），摘要作为 role=summary 消息常驻上下文头部。
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -26,31 +30,43 @@ _lock = threading.RLock()          # 可重入：_append 持锁内可能再读�
 _pending_ev = threading.Event()    # 审批信号
 _pending_decision = False          # 审批结果（approve() 写，_turn 读）
 _MAX_TOOLS = 6                     # 单回合工具调用上限（防死循环烧 token；检索类 2-3 次足够）
-_SEND_HISTORY = 24                 # 送入 LLM 的最近消息条数
+_SEND_HISTORY = 24                 # 送入 LLM 的最近消息条数（summary 之外）
 _RESULT_CAP = 4000                 # 单个工具结果送入上下文的字符上限（瘦身：上下文越长推理越慢）
-_PERSIST_CAP = 200                 # 落盘消息上限
+_PERSIST_CAP = 200                 # 单会话落盘消息上限
+_SESSIONS_CAP = 40                 # 会话数上限（超出丢弃最旧）
 
-# 会话状态（messages 供前端渲染；running/pending/turn_error 为回合瞬时态）
-_state: dict = {"messages": [], "running": False, "pending": None, "turn_error": ""}
+# 全局状态：sessions=多会话（新→旧）；running/pending/turn_error 回合瞬时态；
+# compacting=压缩中（与 running 互斥）。
+_state: dict = {"sessions": [], "active": "", "running": False,
+                "pending": None, "turn_error": "", "compacting": False}
 
 
 def _now():
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
+def _new_sid() -> str:
+    return "s" + datetime.now().strftime("%Y%m%d%H%M%S") + uuid.uuid4().hex[:6]
+
+
 def _persist_file() -> Path:
     return config.desktop_data_dir() / "ai_chat.json"
 
 
-# ================================================================ 持久化
+def _blank_session() -> dict:
+    return {"id": _new_sid(), "title": "", "created": _now(),
+            "updated": _now(), "messages": []}
+
+
+# ================================================================ 持久化（多会话）
 
 def _persist() -> None:
     try:
         fp = _persist_file()
         fp.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"sessions": _state["sessions"][:_SESSIONS_CAP], "active": _state["active"]}
         tmp = fp.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({"messages": _state["messages"][-_PERSIST_CAP:]},
-                                  ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, fp)
     except OSError:
         pass
@@ -62,30 +78,77 @@ def _restore() -> None:
         return
     try:
         doc = json.loads(fp.read_text(encoding="utf-8"))
-        msgs = doc.get("messages")
-        if isinstance(msgs, list):
-            _state["messages"] = [m for m in msgs if isinstance(m, dict)][-_PERSIST_CAP:]
     except (OSError, ValueError):
-        pass
+        return
+    if isinstance(doc.get("sessions"), list):   # 新格式
+        sess = []
+        for s in doc["sessions"]:
+            if not isinstance(s, dict) or not s.get("id"):
+                continue
+            msgs = [m for m in (s.get("messages") or []) if isinstance(m, dict)][-_PERSIST_CAP:]
+            sess.append({"id": str(s["id"]), "title": str(s.get("title") or ""),
+                         "created": str(s.get("created") or ""), "updated": str(s.get("updated") or ""),
+                         "messages": msgs})
+        _state["sessions"] = sess[:_SESSIONS_CAP]
+        _state["active"] = str(doc.get("active") or "")
+        if _state["active"] not in {s["id"] for s in _state["sessions"]}:
+            _state["active"] = _state["sessions"][0]["id"] if _state["sessions"] else ""
+    elif isinstance(doc.get("messages"), list):   # 旧单会话格式 → 迁移
+        msgs = [m for m in doc["messages"] if isinstance(m, dict)][-_PERSIST_CAP:]
+        if msgs:
+            s = _blank_session()
+            s["messages"] = msgs
+            s["title"] = next((str(m.get("content") or "")[:24] for m in msgs
+                               if m.get("role") == "user"), "") or "历史会话"
+            _state["sessions"] = [s]
+            _state["active"] = s["id"]
+            _persist()
 
 
 _restore()
 
 
+def _active_session() -> dict | None:
+    """当前会话（锁内调用）；无会话时惰性建一个空会话。"""
+    for s in _state["sessions"]:
+        if s["id"] == _state["active"]:
+            return s
+    if _state["sessions"]:
+        _state["active"] = _state["sessions"][0]["id"]
+        return _state["sessions"][0]
+    s = _blank_session()
+    _state["sessions"].insert(0, s)
+    _state["active"] = s["id"]
+    return s
+
+
+def _touch(sess: dict) -> None:
+    sess["updated"] = _now()
+    # 活跃会话提到列表头（新→旧序）
+    _state["sessions"].sort(key=lambda s: s["id"] == _state["active"], reverse=True)
+
+
 def snapshot_state() -> dict:
-    """给路由的会话快照（深拷贝 messages，防前端拿到可变引用）。
+    """给路由的会话快照：sessions 元数据（不含消息正文）＋当前会话全文＋瞬时态。
     pending 为 None 时返回 None（勿转空 dict——前端 truthy 判断会把空对象
     当成有待确认项，确认卡常驻）。"""
     with _lock:
-        return {"messages": [dict(m) for m in _state["messages"]],
-                "running": _state["running"],
+        sess = _active_session()
+        return {"sessions": [{"id": s["id"], "title": s["title"] or "（未命名）",
+                              "updated": s["updated"], "count": len(s["messages"])}
+                             for s in _state["sessions"]],
+                "active": _state["active"],
+                "messages": [dict(m) for m in sess["messages"]],
+                "running": _state["running"], "compacting": _state["compacting"],
                 "pending": dict(_state["pending"]) if _state["pending"] else None,
                 "turn_error": _state["turn_error"]}
 
 
 def _append(msg: dict) -> None:
     with _lock:
-        _state["messages"].append({**msg, "ts": _now()})
+        sess = _active_session()
+        sess["messages"].append({**msg, "ts": _now()})
+        _touch(sess)
 
 
 # ================================================================ 工具实现
@@ -334,9 +397,23 @@ def _llm_json(msgs: list) -> dict:
 
 
 def _history_msgs() -> list:
-    """会话消息 → OpenAI 消息数组（工具结果映射为 user 角色，最近 _SEND_HISTORY 条）。"""
+    """会话消息 → OpenAI 消息数组。summary（压缩摘要）常驻最前；其余取最近
+    _SEND_HISTORY 条；工具结果映射为 user 角色。"""
+    with _lock:
+        sess = _active_session()
+        msgs = sess["messages"]
+    summary = None
+    for m in msgs:
+        if m.get("role") == "summary":
+            summary = m   # 取最后一条摘要
     out = []
-    for m in _state["messages"][-_SEND_HISTORY:]:
+    if summary:
+        out.append({"role": "user",
+                    "content": "〔以下是本会话此前的内容摘要（更早日志已压缩），接续工作时以此为背景〕\n"
+                               + str(summary.get("content") or "")})
+    for m in msgs[-_SEND_HISTORY:]:
+        if m.get("role") == "summary":
+            continue
         if m.get("role") == "user":
             out.append({"role": "user", "content": str(m.get("content") or "")})
         elif m.get("role") == "assistant":
@@ -415,19 +492,30 @@ def _turn() -> None:
 
 # ================================================================ 对外入口（路由调用）
 
+def _check_busy(action: str) -> None:
+    """回合/压缩进行中禁止会话管理操作（锁内调用）。"""
+    if _state["running"]:
+        raise ValueError("AI 正在处理消息，完成后才能" + action)
+    if _state["compacting"]:
+        raise ValueError("正在压缩会话，稍候再" + action)
+
+
 def send(text: str) -> dict:
-    """用户发一条消息并启动回合；running 中抛 ValueError。"""
+    """用户发一条消息并启动回合；running/compacting 中抛 ValueError。"""
     text = str(text or "").strip()
     if not text:
         raise ValueError("消息不能为空")
     if not (config.ai_cfg()["base_url"] and config.ai_cfg()["model"]):
         raise ValueError("请先在「AI 设置」中配置 Base URL 与模型")
     with _lock:
-        if _state["running"]:
-            raise ValueError("AI 正在处理上一条消息，请稍候")
+        _check_busy("发送消息")
+        sess = _active_session()
         _state["running"] = True
         _state["turn_error"] = ""
-        _state["messages"].append({"role": "user", "content": text[:4000], "ts": _now()})
+        sess["messages"].append({"role": "user", "content": text[:4000], "ts": _now()})
+        if not sess["title"]:
+            sess["title"] = text[:24]
+        _touch(sess)
     threading.Thread(target=_turn, daemon=True, name="ai-chat").start()
     return snapshot_state()
 
@@ -443,15 +531,94 @@ def approve(allow: bool) -> dict:
     return snapshot_state()
 
 
-def clear() -> dict:
-    """清空会话（删除持久化文件）；running 中抛 ValueError。"""
+def new_session() -> dict:
+    """新建空会话并切换为当前。"""
     with _lock:
-        if _state["running"]:
-            raise ValueError("AI 正在处理消息，暂不能清空")
-        _state["messages"] = []
-        _state["turn_error"] = ""
+        _check_busy("新建会话")
+        s = _blank_session()
+        _state["sessions"].insert(0, s)
+        _state["sessions"] = _state["sessions"][:_SESSIONS_CAP]
+        _state["active"] = s["id"]
+        _persist()
+    return snapshot_state()
+
+
+def switch_session(sid: str) -> dict:
+    """切换当前会话。"""
+    sid = str(sid or "").strip()
+    with _lock:
+        _check_busy("切换会话")
+        if sid not in {s["id"] for s in _state["sessions"]}:
+            raise ValueError("会话不存在: " + sid[:40])
+        _state["active"] = sid
+        _persist()
+    return snapshot_state()
+
+
+def delete_session(sid: str) -> dict:
+    """删除会话；删的是当前会话则切到最近一个（没有则空态，下次发送自动新建）。"""
+    sid = str(sid or "").strip()
+    with _lock:
+        _check_busy("删除会话")
+        _state["sessions"] = [s for s in _state["sessions"] if s["id"] != sid]
+        if _state["active"] == sid:
+            _state["active"] = _state["sessions"][0]["id"] if _state["sessions"] else ""
+        _persist()
+    return snapshot_state()
+
+
+# ---------------------------------------------------------------- 压缩（zcode /compact 模式）
+
+_COMPACT_MIN = 6        # 消息少于此数不值得压
+_COMPACT_KEEP = 4       # 压缩后保留的最近消息条数
+_COMPACT_TRANSCRIPT = 20000   # 送入摘要的对话文本上限（取尾部）
+
+
+def compact() -> dict:
+    """把当前会话历史压成 LLM 摘要＋最近几条；摘要常驻上下文头部。
+
+    同步 LLM 调用（thinking 关闭，数秒级），路由层须放线程池；与回合互斥。
+    """
+    with _lock:
+        _check_busy("压缩会话")
+        sess = _active_session()
+        msgs = [m for m in sess["messages"] if m.get("role") != "summary"]
+        if len(msgs) < _COMPACT_MIN:
+            raise ValueError("会话只有 %d 条消息，还不用压缩（≥%d 条才有意义）" % (len(msgs), _COMPACT_MIN))
+        _state["compacting"] = True
     try:
-        _persist_file().unlink(missing_ok=True)
-    except OSError:
-        pass
+        lines = []
+        for m in msgs:
+            tag = {"user": "用户", "assistant": "助手"}.get(m.get("role"))
+            if m.get("role") == "tool":
+                tag = "工具%s(%s)" % (m.get("name") or "", "成功" if m.get("ok") else "失败/拒绝")
+            body = str(m.get("content") or m.get("result") or "")[:1500]
+            lines.append("【%s】%s" % (tag or m.get("role"), body))
+        transcript = "\n".join(lines)[-_COMPACT_TRANSCRIPT:]
+        prompt = [
+            {"role": "system",
+             "content": "你是会话压缩器。把科研文献库助手与用户的对话压缩成一份结构化摘要，"
+                        "供助手之后接续工作使用。只输出摘要本身（markdown 小节），不要解释。"},
+            {"role": "user", "content": "\n".join([
+                "压缩以下对话，结构固定为：",
+                "## 任务背景（用户目标）",
+                "## 已完成操作（写操作与结果，含被拒绝的）",
+                "## 关键发现（文献/路径/数值结论，保留可定位的文件名与主题名）",
+                "## 未决事项（用户还没做完或待确认的）",
+                "控制在 600 字内，宁实勿虚。",
+                "",
+                transcript,
+            ])},
+        ]
+        raw = ai.chat(prompt, max_tokens=2000, temperature=0.2, thinking=False)
+        summary = ai._strip_md_fence(raw)[:3000]
+        with _lock:
+            sess = _active_session()
+            sess["messages"] = ([{"role": "summary", "content": summary, "ts": _now()}]
+                                + sess["messages"][-_COMPACT_KEEP:])
+            _touch(sess)
+            _persist()
+    finally:
+        with _lock:
+            _state["compacting"] = False
     return snapshot_state()

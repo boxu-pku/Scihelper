@@ -9,10 +9,14 @@ import { state, fetchAiCfg } from "../store"
 import { loadMarked, mdToHtml } from "../mdview"
 import AISettings from "./AISettings.vue"
 
-const msgs = ref([])          // {role: user|assistant|tool, content/tool 字段, ts}
+const msgs = ref([])          // 当前会话消息 {role: user|assistant|tool|summary, ...}
 const openMap = reactive({})  // 工具卡展开状态（键=消息下标）
 const turnStart = ref(0)      // 本回合开始时刻（进展指示用）
 const nowTick = ref(0)        // 轮询驱动的时间刻（busyLabel 秒数跳动）
+const sessions = ref([])      // 会话列表元数据 [{id,title,updated,count}]
+const activeId = ref("")      // 当前会话 id
+const sessOpen = ref(false)   // 会话列表浮层
+const compacting = ref(false)
 const running = ref(false)
 const pending = ref(null)     // 写工具待确认 {name, args, say}
 const turnError = ref("")
@@ -35,8 +39,11 @@ async function checkCfg() {
 let timer = null
 function apply(d) {
   msgs.value = d.messages || []
+  sessions.value = d.sessions || []
+  activeId.value = d.active || ""
   const wasRunning = running.value
   running.value = !!d.running
+  compacting.value = !!d.compacting
   if (running.value && !wasRunning) turnStart.value = Date.now()
   pending.value = (d.pending && d.pending.name) ? d.pending : null   // 空对象不当 pending（确认卡常驻教训）
   turnError.value = d.turn_error || ""
@@ -104,11 +111,36 @@ async function send(text) {
 async function approve(allow) {
   try { apply(await apiPost("/api/ai/chat/approve", { allow })) } catch (e) { sendErr.value = e.message }
 }
-async function clearChat() {
-  if (running.value) return
-  if (msgs.value.length && !confirm("清空当前会话？（不影响文献库）")) return
-  try { apply(await apiPost("/api/ai/chat/clear", {})) } catch (e) { sendErr.value = e.message }
+
+// ---- 会话管理（harness 化，2026-11-11）----
+async function newSession() {
+  if (running.value || compacting.value) return
+  try {
+    apply(await apiPost("/api/ai/chat/new", {}))
+    sessOpen.value = false
+    openMapRebuild()
+  } catch (e) { sendErr.value = e.message }
 }
+async function switchSession(s) {
+  if (running.value || compacting.value) return
+  try {
+    apply(await apiPost("/api/ai/chat/switch", { id: s.id }))
+    sessOpen.value = false
+    openMapRebuild()
+  } catch (e) { sendErr.value = e.message }
+}
+async function deleteSession(s) {
+  if (running.value || compacting.value) return
+  if (!confirm(`删除会话「${s.title}」？（共 ${s.count} 条消息，不可恢复）`)) return
+  try { apply(await apiPost("/api/ai/chat/delete", { id: s.id })) }
+  catch (e) { sendErr.value = e.message }
+}
+async function doCompact() {
+  if (running.value || compacting.value) return
+  try { apply(await apiPost("/api/ai/chat/compact", {})) }
+  catch (e) { sendErr.value = e.message }
+}
+function openMapRebuild() { Object.keys(openMap).forEach(k => delete openMap[k]) }
 
 // ---- 渲染辅助 ----
 function argsStr(m) {
@@ -119,6 +151,11 @@ function argsStr(m) {
 // 预计算渲染视图（不在模板 patch 期间调函数；html 只在内容变化时重算）
 const rendered = computed(() => msgs.value.map(m => m.role === "assistant"
   ? { ...m, html: mdToHtml(m.content || "") } : m))
+// 上下文长度估算（建议压缩提示；摘要后骤降）
+const ctxChars = computed(() => msgs.value.reduce(
+  (n, m) => n + (m.content || m.result || "").length, 0))
+const canCompact = computed(() => !running.value && !compacting.value
+  && msgs.value.filter(m => m.role !== "summary").length >= 6)
 const CHIPS = ["收件箱有什么？", "梳理收件箱全部", "库里讲 HMX 的文献有哪些？", "列出全部主题和收录判据"]
 
 function autoGrow() {
@@ -144,9 +181,34 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
       <b>✨ AI 文献库助手</b>
       <span v-if="model" class="chip">{{ model }}</span>
       <span style="flex:1"></span>
+      <button class="ghost" title="会话列表" :class="{ on: sessOpen }" @click="sessOpen = !sessOpen">🗂</button>
+      <button class="ghost" title="新建会话" :disabled="running || compacting" @click="newSession">＋</button>
+      <button class="ghost" :title="canCompact ? '压缩会话：LLM 摘要替换旧消息，保持记忆轻量' : '消息 ≥6 条后可压缩'"
+              :disabled="!canCompact" @click="doCompact">{{ compacting ? "…" : "⚡" }}</button>
       <button class="ghost" title="AI 设置" @click="aiOpen = true">🤖</button>
-      <button class="ghost" title="清空会话" :disabled="running" @click="clearChat">🧹</button>
       <button class="ghost" title="关闭" @click="state.aiChat.open = false">✕</button>
+    </div>
+
+    <!-- 会话列表浮层（zcode 式多会话） -->
+    <div v-if="sessOpen" class="aic-sess">
+      <div class="sess-head">
+        <b>会话</b><span class="muted small">{{ sessions.length }} 个</span>
+        <span style="flex:1"></span>
+        <button class="ghost small-btn" :disabled="running || compacting" @click="newSession">＋ 新建</button>
+        <button class="ghost small-btn" @click="sessOpen = false">✕</button>
+      </div>
+      <div class="sess-list">
+        <div v-for="s in sessions" :key="s.id" class="sess-item" :class="{ on: s.id === activeId }"
+             @click="switchSession(s)">
+          <div class="si-line">
+            <b class="si-title">{{ s.title }}</b>
+            <span class="muted small">{{ s.count }} 条 · {{ s.updated }}</span>
+          </div>
+          <button class="si-del" title="删除会话" :disabled="running || compacting"
+                  @click.stop="deleteSession(s)">🗑</button>
+        </div>
+        <div v-if="!sessions.length" class="muted small" style="padding:8px">暂无会话</div>
+      </div>
     </div>
 
     <div ref="bodyEl" class="aic-body">
@@ -160,6 +222,13 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
       <div v-for="(m, i) in rendered" :key="i">
         <div v-if="m.role === 'user'" class="aic-user">{{ m.content }}</div>
         <div v-else-if="m.role === 'assistant'" class="aic-ai md" v-html="m.html"></div>
+        <div v-else-if="m.role === 'summary'" class="aic-sum" @click="openMap['s' + i] = !openMap['s' + i]">
+          <div class="t-head">
+            <span class="t-ic">📋</span><b>前会话摘要</b>
+            <span class="muted small">{{ m.ts }} 压缩 · 点击{{ openMap['s' + i] ? "收起" : "展开" }}</span>
+          </div>
+          <pre v-show="openMap['s' + i]">{{ m.content }}</pre>
+        </div>
         <div v-else class="aic-tool" :class="{ bad: m.ok === false }" @click="openMap[i] = !openMap[i]">
           <div class="t-head">
             <span class="t-ic">{{ m.approved === false ? "🚫" : "🔧" }}</span>
@@ -204,11 +273,15 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
       </div>
     </div>
 
+    <div v-if="ctxChars > 40000 && canCompact" class="aic-ctxhint">
+      会话较长（约 {{ Math.round(ctxChars / 1000) }}k 字符）——建议点 ⚡ 压缩，AI 记忆保留要点、响应更快
+    </div>
+
     <div class="aic-input">
-      <textarea ref="inputEl" v-model="input" rows="1" :disabled="running"
+      <textarea ref="inputEl" v-model="input" rows="1" :disabled="running || compacting"
                 placeholder="对 AI 说点什么…（Enter 发送，Shift+Enter 换行）"
                 @keydown.enter="onEnter" @input="autoGrow"></textarea>
-      <button class="send-btn" :disabled="running || !input.trim()" @click="send()">发送</button>
+      <button class="send-btn" :disabled="running || compacting || !input.trim()" @click="send()">发送</button>
     </div>
 
     <AISettings :show="aiOpen" @close="aiOpen = false" @saved="checkCfg()" />
@@ -247,6 +320,35 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
 .t-say { color: var(--primary); }
 .aic-tool pre { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; font-size: 11.5px;
   border-top: 1px solid var(--border); white-space: pre-wrap; word-break: break-all; color: var(--text-2); }
+
+/* 会话摘要卡 */
+.aic-sum { border: 1px dashed var(--border-strong, var(--border)); border-radius: 10px;
+  background: var(--bg-inset, transparent); cursor: pointer; overflow: hidden; }
+.aic-sum pre { margin: 0; padding: 8px 10px; max-height: 260px; overflow: auto; font-size: 11.5px;
+  border-top: 1px dashed var(--border); white-space: pre-wrap; word-break: break-all; color: var(--text-2); }
+
+/* 会话列表浮层 */
+.aic-sess { position: absolute; top: 46px; right: 10px; left: 10px; max-height: 55%; z-index: 5;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: var(--shadow-2, 0 8px 24px rgba(0,0,0,.15)); display: flex; flex-direction: column; overflow: hidden; }
+.sess-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  border-bottom: 1px solid var(--border); font-size: 13px; }
+.sess-list { overflow-y: auto; padding: 6px; }
+.sess-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px;
+  cursor: pointer; font-size: 13px; }
+.sess-item:hover { background: var(--bg-hover, var(--bg)); }
+.sess-item.on { background: var(--primary-soft); }
+.si-line { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.si-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.si-del { border: none; background: transparent; cursor: pointer; font-size: 13px;
+  color: var(--text-3); padding: 4px 6px; border-radius: 7px; }
+.si-del:hover { color: var(--danger, #d04); background: color-mix(in srgb, #d04 10%, transparent); }
+.small-btn { padding: 3px 9px; font-size: 12px; }
+.ghost.on { color: var(--primary); border-color: var(--primary); }
+
+/* 上下文长度提示 */
+.aic-ctxhint { margin: 0 14px 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px;
+  background: var(--warn-soft, #ffb02012); color: var(--text-2); }
 
 .aic-pend { border: 1px solid color-mix(in srgb, var(--warn, #e6a700) 55%, var(--border));
   border-radius: 12px; padding: 10px 12px; background: var(--warn-soft, #ffb02010); font-size: 13px;
