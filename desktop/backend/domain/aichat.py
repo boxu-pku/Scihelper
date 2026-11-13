@@ -37,9 +37,10 @@ _PERSIST_CAP = 200                 # 单会话落盘消息上限
 _SESSIONS_CAP = 40                 # 会话数上限（超出丢弃最旧）
 
 # 全局状态：sessions=多会话（新→旧）；running/pending/turn_error 回合瞬时态；
-# compacting=压缩中（与 running 互斥）。
+# compacting=压缩中（与 running 互斥）；full_access=完全访问（写工具免逐条确认）。
 _state: dict = {"sessions": [], "active": "", "running": False,
-                "pending": None, "turn_error": "", "compacting": False}
+                "pending": None, "turn_error": "", "compacting": False,
+                "full_access": False}
 
 
 def _now():
@@ -65,7 +66,8 @@ def _persist() -> None:
     try:
         fp = _persist_file()
         fp.parent.mkdir(parents=True, exist_ok=True)
-        doc = {"sessions": _state["sessions"][:_SESSIONS_CAP], "active": _state["active"]}
+        doc = {"sessions": _state["sessions"][:_SESSIONS_CAP], "active": _state["active"],
+               "full_access": bool(_state["full_access"])}
         tmp = fp.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, fp)
@@ -92,6 +94,7 @@ def _restore() -> None:
                          "messages": msgs})
         _state["sessions"] = sess[:_SESSIONS_CAP]
         _state["active"] = str(doc.get("active") or "")
+        _state["full_access"] = bool(doc.get("full_access"))
         if _state["active"] not in {s["id"] for s in _state["sessions"]}:
             _state["active"] = _state["sessions"][0]["id"] if _state["sessions"] else ""
     elif isinstance(doc.get("messages"), list):   # 旧单会话格式 → 迁移
@@ -143,6 +146,7 @@ def snapshot_state() -> dict:
                 "running": _state["running"], "compacting": _state["compacting"],
                 "pending": dict(_state["pending"]) if _state["pending"] else None,
                 "turn_error": _state["turn_error"], "commands": commands_meta(),
+                "full_access": bool(_state["full_access"]),
                 "macros": [{"id": m.get("id"), "name": m.get("name"),
                             "prompt": m.get("prompt"), "builtin": bool(m.get("builtin"))}
                            for m in _load_macros()]}
@@ -680,7 +684,7 @@ def _turn() -> None:
                          "content": "（已达到单回合 %d 次工具调用上限，基于现有信息作答）" % _MAX_TOOLS})
                 return
             approved = True
-            if spec["write"]:
+            if spec["write"] and not _state["full_access"]:   # 完全访问模式：写工具直接执行
                 with _lock:
                     _state["pending"] = {"call_id": "c%d" % int(time.time() * 1000),
                                          "name": name, "args": args, "say": say}
@@ -756,6 +760,15 @@ def approve(allow: bool) -> dict:
     global _pending_decision
     _pending_decision = bool(allow)
     _pending_ev.set()
+    return snapshot_state()
+
+
+def set_full_access(on: bool) -> dict:
+    """完全访问模式开关：开启后写工具免逐条确认直接执行（护栏仍在——
+    工具白名单、库内路径、无删除/移动类工具）。可随时关；运行中也可切。"""
+    with _lock:
+        _state["full_access"] = bool(on)
+        _persist()
     return snapshot_state()
 
 

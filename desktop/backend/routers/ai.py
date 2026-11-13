@@ -149,3 +149,12 @@ async def api_ai_chat_macro(request: Request):
         raise ValueError("未知操作: " + str(act))
     except ValueError as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/chat/mode")   # 完全访问模式开关（2026-11-13）
+async def api_ai_chat_mode(request: Request):
+    try:
+        b = await _body(request)
+        return lit_json({"ok": True, **aichat.set_full_access(bool(b.get("full_access")))})
+    except ValueError as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
