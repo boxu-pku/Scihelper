@@ -159,7 +159,56 @@ async function openSort(id) {
   openAiChat(e ? `梳理《${e.title || e.file}》（id=${e.id}）` : "梳理收件箱全部")
 }
 
-const SRC = { crossref: { t: "Crossref ✓", c: "ok" }, pdf: { t: "PDF 提取", c: "warn" }, folder: { t: "手动放入", c: "warn" }, manual: { t: "手动", c: "" } }
+const SRC = { crossref: { t: "Crossref ✓", c: "ok" }, zotero: { t: "Zotero", c: "ok" }, pdf: { t: "PDF 提取", c: "warn" }, folder: { t: "手动放入", c: "warn" }, manual: { t: "手动", c: "" } }
+
+// ---- 🦓 Zotero 一键迁移（2026-11-13）----
+const zot = ref({ open: false, path: "", attachDir: "", preview: null, busy: false, result: null })
+async function zotPickFile() {
+  try {
+    const d = await apiGet("/api/pickfile?filter=all")
+    if (!d.path) return
+    zot.value.path = d.path
+    zotPreview()
+  } catch (e) { alert("选择文件失败：" + e.message) }
+}
+async function zotPickDir() {
+  try {
+    const d = await apiGet("/api/pickfile?type=dir")
+    if (!d.path) return
+    zot.value.attachDir = d.path
+    if (zot.value.path) zotPreview()
+  } catch (e) { alert("选择文件夹失败：" + e.message) }
+}
+async function zotPreview() {
+  const z = zot.value
+  if (!z.path || z.busy) return
+  z.busy = true; z.preview = null; z.result = null
+  try {
+    z.preview = await apiPost("/api/inbox", { action: "zotero_preview", path: z.path, attach_dir: z.attachDir })
+  } catch (e) {
+    z.preview = { error: e.message }
+  } finally { z.busy = false }
+}
+async function zotImport() {
+  const z = zot.value
+  z.busy = true
+  try {
+    const r = await apiPost("/api/inbox", { action: "zotero_import", path: z.path, attach_dir: z.attachDir })
+    z.result = r
+    entries.value = r.entries || []
+    state.inboxCnt = r.count || 0
+  } catch (e) { alert("导入失败：" + e.message) }
+  finally { z.busy = false }
+}
+function zotDone() {
+  zot.value = { open: false, path: "", attachDir: "", preview: null, busy: false, result: null }
+  refresh()
+}
+const zotTypeLine = computed(() => {
+  const bt = zot.value.preview?.by_type || {}
+  return Object.entries(bt).slice(0, 4).map(([k, v]) => `${k} ${v}`).join(" · ")
+})
+
 const msg = ref("")
 function flash(t) { msg.value = t; setTimeout(() => { if (msg.value === t) msg.value = "" }, 3600) }
 </script>
@@ -174,6 +223,7 @@ function flash(t) { msg.value = t; setTimeout(() => { if (msg.value === t) msg.v
       <button class="btn" :disabled="!entries.length" @click="openSort('')">✨ AI 对话梳理（全部）</button>
       <button class="btn ghost" :disabled="!entries.length" @click="aiPrompt('')">📋 外部 AI 提示词（全部）</button>
       <button class="btn ghost" :disabled="picking" @click="pickFiles">{{ picking ? "选择中…" : "📄 选择 PDF 导入（可多选）" }}</button>
+      <button class="btn ghost" @click="zot.open = true; zotPreview()">🦓 Zotero 迁移</button>
     </div>
 
     <div class="i-add-doi">
@@ -230,6 +280,58 @@ function flash(t) { msg.value = t; setTimeout(() => { if (msg.value === t) msg.v
     <div v-else-if="loaded" class="i-empty">
       收件箱是空的 🍃<br />
       <span class="muted small">点上方按钮选 PDF、直接拖进本页、或手输 DOI 建档——像 Zotero 一样先把题录立起来</span>
+    </div>
+
+    <!-- 🦓 Zotero 迁移弹层（2026-11-13）-->
+    <div v-if="zot.open" class="i-modal" @click.self="zotDone()">
+      <div class="i-modal-card zot-card">
+        <div class="i-modal-head">
+          <b>🦓 从 Zotero 迁移文献</b>
+          <span style="flex:1"></span>
+          <button class="btn ghost" :disabled="zot.busy" @click="zotDone()">✕</button>
+        </div>
+
+        <div class="zot-step">
+          <div class="zot-lab">① 选择 Zotero 导出文件<span class="muted small">（.bib / .ris / .json 任一）</span></div>
+          <button class="btn ghost" :disabled="zot.busy" @click="zotPickFile">{{ zot.path ? "重新选择" : "选择导出文件…" }}</button>
+          <div v-if="zot.path" class="zot-path">📄 {{ zot.path }}</div>
+          <div class="zot-help">Zotero 里选中文献库或分类 → 右键「导出分类/库…」→ 格式选 BibTeX / RIS / CSL JSON 均可</div>
+        </div>
+
+        <div class="zot-step">
+          <div class="zot-lab">② PDF 附件文件夹<span class="muted small">（可选，导出时勾了 "Export File Attachments" 才有）</span></div>
+          <button class="btn ghost" :disabled="zot.busy" @click="zotPickDir">{{ zot.attachDir ? "重新选择" : "选择附件文件夹…" }}</button>
+          <div v-if="zot.attachDir" class="zot-path">📂 {{ zot.attachDir }}</div>
+          <div class="zot-help">按 DOI / arXiv / 标题自动匹配 PDF 并复制进收件箱；不选则只导题录，PDF 之后可单独补</div>
+        </div>
+
+        <div v-if="zot.busy" class="zot-preview muted">解析中…</div>
+        <div v-else-if="zot.preview?.error" class="zot-preview zot-err">⚠ {{ zot.preview.error }}</div>
+        <div v-else-if="zot.preview" class="zot-preview">
+          解析 {{ zot.preview.total }} 条 → <b>待导入 {{ zot.preview.to_import }} 条</b>
+          <span v-if="zotTypeLine">（{{ zotTypeLine }}）</span>；
+          重复跳过 {{ (zot.preview.skipped || []).length }} 条
+          <template v-if="zot.preview.pdf_total">
+            ；PDF 匹配 {{ zot.preview.pdf_matched }}/{{ zot.preview.pdf_total }}
+          </template>
+          <div v-for="s in zot.preview.samples || []" :key="s" class="zot-sample">· {{ s }}</div>
+        </div>
+
+        <div v-if="zot.result" class="zot-preview zot-result">
+          ✅ 导入 <b>{{ zot.result.imported }}</b> 条（PDF 附上 {{ zot.result.pdf_attached }}，
+          未匹配 {{ zot.result.pdf_unmatched }}）；
+          跳过 {{ (zot.result.skipped || []).length }} 条 —— 收件箱现有 {{ zot.result.inbox_count }} 篇。
+          导入完成，可写主题提示后让 AI 梳理归位。
+        </div>
+
+        <div class="i-modal-foot">
+          <span class="muted small">题录直接来自 Zotero（不再联网查证）；条目落入收件箱，后续走 AI 梳理归类挪库</span>
+          <button v-if="zot.result" class="btn" @click="zotDone">完成</button>
+          <button v-else class="btn" :disabled="zot.busy || !zot.preview?.to_import" @click="zotImport">
+            导入 {{ zot.preview?.to_import || 0 }} 条到收件箱
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- AI 提示词弹层 -->
@@ -296,6 +398,19 @@ function flash(t) { msg.value = t; setTimeout(() => { if (msg.value === t) msg.v
 .btn.ghost.danger:hover { color: #d04; border-color: #d04; }
 .i-empty { text-align: center; padding: 60px 0 40px; font-size: 16px; color: var(--text-2);
   background: var(--bg-card); border: 1px dashed var(--border); border-radius: 14px; }
+
+/* 🦓 Zotero 迁移弹层 */
+.zot-card { max-width: 620px; }
+.zot-step { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.zot-lab { font-size: 13.5px; font-weight: 600; }
+.zot-step .btn { align-self: flex-start; }
+.zot-path { font-size: 12.5px; color: var(--text-2); word-break: break-all; }
+.zot-help { font-size: 12px; color: var(--text-3); line-height: 1.6; }
+.zot-preview { border: 1px solid var(--border); border-radius: 10px; background: var(--bg);
+  padding: 9px 12px; font-size: 13px; line-height: 1.7; margin-bottom: 12px; }
+.zot-preview.zot-err { color: var(--danger, #d04); border-color: color-mix(in srgb, #d04 40%, var(--border)); }
+.zot-preview.zot-result { color: var(--ok, #4a8); border-color: color-mix(in srgb, #4a8 35%, var(--border)); }
+.zot-sample { font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .i-modal { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.4);
   display: flex; align-items: center; justify-content: center; padding: 24px; }
 .i-modal-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px;

@@ -250,8 +250,16 @@ def add_doi(doi):
     return _add(rec)
 
 
-def attach_pdf(eid, abs_path):
-    """给手输 DOI 建的条目补 PDF（复制进收件箱，空字段用 PDF 题录补齐）。
+def add_entry(rec, source="manual"):
+    """外部题录导入通路（Zotero 等）：只建档不带文件，PDF 用 attach_pdf 补附。"""
+    rec = dict(rec or {})
+    rec.setdefault("source", source)
+    return _add(rec, "")
+
+
+def attach_pdf(eid, abs_path, enrich=True):
+    """给条目补 PDF（复制进收件箱，空字段用 PDF 题录补齐）。
+    enrich=False 跳过题录提取（Zotero 等外部导入题录已权威，批量场景不打网络）。
     先锁内校验条目与空位再复制——失败不留孤儿文件（校验报告 P3）。"""
     import shutil
     src = _resolve_src(abs_path)
@@ -263,7 +271,7 @@ def attach_pdf(eid, abs_path):
             raise ValueError("该条目已有 PDF: " + str(next(e["file"] for e in doc["entries"] if e.get("id") == eid)))
     fp, fn = _dedupe(_safe_name(os.path.basename(src)))
     shutil.copy2(src, fp)
-    rec = _quick_rec(fp)
+    rec = _quick_rec(fp) if enrich else {}
     if isinstance(rec.get("authors"), list):   # 同 _add：先归一再回填
         rec["authors"] = _authors_str(rec)
     with _lock:   # ② 回填（期间条目可能被删/被占——file 被占则回滚已拷文件）

@@ -9,13 +9,15 @@ POST /api/inbox {action:
   update     {id, patch{...}}      题录/主题提示/备注编辑（白名单）
   remove     {id}                  删条目＋收件箱内 PDF
   ai_prompt  {id?}                 生成 AI 详细梳理提示词（单篇/全部）
+  zotero_preview {path, attach_dir?}   Zotero 导出文件预检（解析/去重/PDF匹配，只读）
+  zotero_import  {path, attach_dir?}   执行导入 → 收件箱建档（source=zotero）
 }
 """
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
-from backend.domain import inbox
+from backend.domain import inbox, zotero
 from backend.litjson import lit_json
 
 router = APIRouter()
@@ -88,6 +90,19 @@ async def api_inbox_post(request: Request):
                              "entries": inbox.list_entries(), "count": inbox.count()})
         if act == "ai_prompt":
             return lit_json({"ok": True, "prompt": inbox.ai_prompt(b.get("id") or None)})
+        if act == "zotero_preview":
+            if not b.get("path"):
+                raise ValueError("缺少导出文件路径 path")
+            r = await run_in_threadpool(zotero.preview, b.get("path"),
+                                        str(b.get("attach_dir") or ""))
+            return lit_json({"ok": True, **r})
+        if act == "zotero_import":
+            if not b.get("path"):
+                raise ValueError("缺少导出文件路径 path")
+            r = await run_in_threadpool(zotero.run_import, b.get("path"),
+                                        str(b.get("attach_dir") or ""))
+            return lit_json({"ok": True, **r, "entries": inbox.list_entries(),
+                             "count": inbox.count()})
         raise ValueError("未知操作: " + str(act))
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
