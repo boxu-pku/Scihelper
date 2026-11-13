@@ -179,18 +179,23 @@ def _add(rec, fn=""):
         rec = dict(rec)
         rec["authors"] = _authors_str(rec)
     with _lock:
-        doc = _load()
-        e = _blank_entry()
-        e["file"] = fn
-        for k in EDIT_FIELDS:
-            v = rec.get(k)
-            if v:
-                e[k] = str(v)[:2000 if k == "note" else 400]
-        if rec.get("source"):
-            e["source"] = str(rec["source"])[:20]
-        doc["entries"].insert(0, e)
-        _save(doc)
-        return dict(e)
+        return _add_locked(rec, fn)
+
+
+def _add_locked(rec, fn=""):
+    """锁内登记（_add / sync_from_folder 共用；rec 的 authors 须已归一）。"""
+    doc = _load()
+    e = _blank_entry()
+    e["file"] = fn
+    for k in EDIT_FIELDS:
+        v = rec.get(k)
+        if v:
+            e[k] = str(v)[:2000 if k == "note" else 400]
+    if rec.get("source"):
+        e["source"] = str(rec["source"])[:20]
+    doc["entries"].insert(0, e)
+    _save(doc)
+    return dict(e)
 
 
 # ------------------------------------------------ 添加（三条通路）
@@ -287,6 +292,76 @@ def attach_pdf(eid, abs_path):
 
 # ------------------------------------------------ 查/改/删
 
+def sync_from_folder() -> int:
+    """目录→索引对账（2026-11-13 用户需求：手动拷进 _文献收件箱/ 的 PDF 也要可见）。
+
+    收件箱以 _索引.json 为唯一事实源，此前经资源管理器手动放入的 PDF 因无
+    条目而前端与 AI 均不可见。此函数把「盘上有、索引无」的 PDF 立即登记为
+    条目（source=folder，标题暂用文件名——纯本地操作，GET 也不做网络），
+    随后单开后台线程逐篇补快速题录（DOI/标题提取＋Crossref，断网静默降级），
+    只回填空字段、不覆盖用户已填。返回本次新登记条数；无新文件时近零开销。
+    """
+    d = _inbox_dir()
+    with _lock:
+        known = {str(e.get("file") or "") for e in _load()["entries"]}
+        new = []
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            names = []
+        for fn in names:
+            if not fn.lower().endswith(".pdf") or fn.startswith("."):
+                continue
+            if fn in known:
+                continue
+            stem = os.path.splitext(fn)[0].replace("_", " ").strip()
+            new.append(_add_locked({"source": "folder", "title": stem[:200] or fn}, fn))
+    if new:
+        threading.Thread(target=_enrich_entries, args=([e["id"] for e in new],),
+                         daemon=True, name="inbox-sync-enrich").start()
+    return len(new)
+
+
+def _enrich_entries(eids):
+    """后台补题录（_quick_rec 含网络与 fitz，不得阻塞 GET）：只回填空字段。"""
+    for eid in eids:
+        fp = ""
+        with _lock:
+            for e in _load()["entries"]:
+                if e.get("id") == eid and e.get("file"):
+                    fp = os.path.join(_inbox_dir(), e["file"])
+                    break
+        if not fp or not os.path.isfile(fp):
+            continue
+        try:
+            rec = _quick_rec(fp)
+        except Exception:
+            continue   # 单篇失败不拖垮整批；保持文件名标题，梳理阶段再补
+        if isinstance(rec.get("authors"), list):
+            rec["authors"] = _authors_str(rec)
+        with _lock:
+            doc = _load()
+            for e in doc["entries"]:
+                if e.get("id") != eid:
+                    continue
+                dirty = False
+                placeholder = e.get("source") == "folder"   # 占位态：文件名标题可被权威题录覆盖
+                for k in ("title", "authors", "year", "journal", "doi", "arxiv"):
+                    v = str(rec.get(k) or "").strip()
+                    if not v:
+                        continue
+                    if (placeholder or not str(e.get(k) or "").strip()) and e.get(k) != v:
+                        e[k] = v[:400]
+                        dirty = True
+                if rec.get("source") in ("pdf", "crossref") and e.get("source") == "folder":
+                    e["source"] = rec["source"]   # 题录来源升级，前端徽标更准确
+                    dirty = True
+                if dirty:
+                    e["updated"] = _now()
+                    _save(doc)
+                break
+
+
 def list_entries():
     with _lock:
         return [dict(e) for e in _load()["entries"]]
@@ -305,6 +380,8 @@ def update(eid, patch):
                 for k in EDIT_FIELDS:
                     if k in patch:
                         e[k] = str(patch[k] or "").strip()[:2000 if k == "note" else 400]
+                if e.get("source") == "folder":
+                    e["source"] = "manual"   # 用户改过→脱离占位态，后台题录不再覆盖
                 e["updated"] = _now()
                 _save(doc)
                 return dict(e)

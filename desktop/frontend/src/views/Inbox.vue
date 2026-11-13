@@ -159,7 +159,7 @@ async function openSort(id) {
   openAiChat(e ? `梳理《${e.title || e.file}》（id=${e.id}）` : "梳理收件箱全部")
 }
 
-const SRC = { crossref: { t: "Crossref ✓", c: "ok" }, pdf: { t: "PDF 提取", c: "warn" }, manual: { t: "手动", c: "" } }
+const SRC = { crossref: { t: "Crossref ✓", c: "ok" }, pdf: { t: "PDF 提取", c: "warn" }, folder: { t: "手动放入", c: "warn" }, manual: { t: "手动", c: "" } }
 const msg = ref("")
 function flash(t) { msg.value = t; setTimeout(() => { if (msg.value === t) msg.value = "" }, 3600) }
 </script>

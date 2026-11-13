@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 from backend import config, safepath
-from backend.domain import ai, inbox, pdftext, refs, scanner
+from backend.domain import ai, data, inbox, pdftext, refs, scanner
 
 _lock = threading.RLock()          # 可重入：_append 持锁内可能再读状态
 _pending_ev = threading.Event()    # 审批信号
@@ -203,6 +203,10 @@ def _t_list_topics(**_) -> str:
 
 
 def _t_list_inbox(**_) -> str:
+    try:
+        inbox.sync_from_folder()   # 用户可能手动往收件箱拷了 PDF——先对账登记再列
+    except Exception:
+        pass
     entries = inbox.list_entries()
     if not entries:
         return "收件箱是空的"
@@ -314,6 +318,94 @@ def _t_add_doi(doi: str = "", **_) -> str:
         e.get("id"), str(e.get("title") or "")[:80])
 
 
+# ------------------------------------------------ 待办（2026-11-13：AI 接入待办页同源数据）
+
+_CAT_CN = {"daily": "日常", "research": "科研", "meeting": "会议"}
+
+
+def _fmt_task(t: dict) -> str:
+    bits = ["id=%s" % t.get("id")]
+    urg = int(t.get("urgency") or 0)
+    if urg:
+        bits.append("！" * urg)
+    bits.append("[%s]" % _CAT_CN.get(str(t.get("cat")), str(t.get("cat"))))
+    if t.get("due"):
+        bits.append("截止%s" % t["due"])
+    if t.get("done"):
+        bits.append("✓已完成")
+    return "· " + " | ".join(bits) + "｜" + str(t.get("text") or "")[:80]
+
+
+def _t_list_tasks(done: str = "", **_) -> str:
+    """未完成清单＋到期统计；done=1 时附最近已完成（清理用）。"""
+    tasks = list(data.load().get("tasks", []))
+    if not tasks:
+        return "待办清单是空的"
+    today = datetime.now().strftime("%Y-%m-%d")
+    open_t = [t for t in tasks if not t.get("done")]
+    done_t = [t for t in tasks if t.get("done")]
+    lines = []
+    if open_t:
+        lines.append("未完成 %d 条（过期 %d、今日到期 %d）：" % (
+            len(open_t),
+            sum(1 for t in open_t if t.get("due") and t["due"] < today),
+            sum(1 for t in open_t if t.get("due") == today)))
+        lines += [_fmt_task(t) + ("⚠过期" if t.get("due") and t["due"] < today else "")
+                  for t in open_t[:30]]
+        if len(open_t) > 30:
+            lines.append("（其余 %d 条略）" % (len(open_t) - 30))
+    else:
+        lines.append("没有未完成的待办")
+    if str(done).strip() in ("1", "true", "yes") and done_t:
+        lines.append("最近已完成 %d 条（可让用户清理或我代删）：" % len(done_t))
+        lines += [_fmt_task(t) for t in done_t[:10]]
+    return _cap("\n".join(lines))
+
+
+def _t_add_task(text: str = "", cat: str = "daily", urgency=0, due: str = "",
+                note: str = "", **_) -> str:
+    t = str(text or "").strip()
+    if not t:
+        raise ValueError("缺少待办内容 text")
+    if cat not in _CAT_CN:
+        cat = "daily"
+    task = data.task_add(t, cat=cat, urgency=urgency, due=due, note=note)
+    return "已添加待办：id=%s「%s」（%s）" % (
+        task["id"], task["text"][:60], _CAT_CN[cat])
+
+
+def _t_update_task(id: str = "", **kw) -> str:
+    tid = str(id or "").strip()
+    if not tid:
+        raise ValueError("缺少待办 id（先 list_tasks 查）")
+    patch = {k: kw[k] for k in ("text", "note", "cat", "urgency", "due")
+             if kw.get(k) is not None and str(kw[k]).strip()}
+    if not patch:
+        raise ValueError("没有要改的字段（text/note/cat/urgency/due）")
+    t = data.task_update(tid, patch)
+    return "已更新待办 id=%s「%s」：%s" % (
+        tid, str(t.get("text") or "")[:50],
+        json.dumps({k: str(v)[:60] for k, v in patch.items()}, ensure_ascii=False))
+
+
+def _t_toggle_task(id: str = "", **_) -> str:
+    tid = str(id or "").strip()
+    if not tid:
+        raise ValueError("缺少待办 id（先 list_tasks 查）")
+    t = data.task_toggle(tid)
+    return "已%s待办 id=%s「%s」" % (
+        "完成" if t["done"] else "重新打开", tid, str(t.get("text") or "")[:60])
+
+
+def _t_remove_task(id: str = "", **_) -> str:
+    tid = str(id or "").strip()
+    if not tid:
+        raise ValueError("缺少待办 id（先 list_tasks 查）")
+    if not data.task_remove(tid):
+        raise ValueError("待办不存在: " + tid)
+    return "已删除待办 id=%s" % tid
+
+
 # 工具注册表：write=True 需前端确认后才执行
 TOOLS: dict = {
     "search_library": {"desc": "全库检索（md 全文＋文件名＋PDF 正文），参数 query",
@@ -336,6 +428,17 @@ TOOLS: dict = {
                  "params": "id, hint", "write": True, "fn": _t_set_hint},
     "add_doi": {"desc": "按 DOI 从 Crossref 拉权威题录在收件箱建档（无 PDF）",
                 "params": "doi", "write": True, "fn": _t_add_doi},
+    "list_tasks": {"desc": "列出待办清单（未完成优先，含过期/今日到期标记；done=1 附最近已完成）",
+                   "params": "done=\"\"", "write": False, "fn": _t_list_tasks},
+    "add_task": {"desc": "添加待办：text 内容；cat=daily日常|research科研|meeting会议；"
+                        "urgency=0普通|1急|2紧急；due=YYYY-MM-DD 截止日可选；note 备注",
+                 "params": "text, cat=daily, urgency=0, due, note", "write": True, "fn": _t_add_task},
+    "update_task": {"desc": "修改待办（内容/分类/紧急度/截止日/备注）",
+                    "params": "id, text?, note?, cat?, urgency?, due?", "write": True, "fn": _t_update_task},
+    "toggle_task": {"desc": "勾选完成 / 取消完成",
+                    "params": "id", "write": True, "fn": _t_toggle_task},
+    "remove_task": {"desc": "删除待办",
+                    "params": "id", "write": True, "fn": _t_remove_task},
 }
 
 
@@ -353,7 +456,8 @@ def _system_prompt() -> str:
         topics, inbox_n = "（未知）", 0
     return "\n".join([
         "你是科研文献库「%s」的管理助手（今天是 %s）。库内有主题文件夹（文献PDF/ 下）与"
-        "收件箱（新文献中转站，当前 %d 条）。用户会用自然语言让你查文献、管理收件箱、梳理归档。" % (
+        "收件箱（新文献中转站，当前 %d 条），还有一个手动待办清单。用户会用自然语言让你"
+        "查文献、管理收件箱、梳理归档、管理待办。" % (
             Path(str(config.library_root())).name, datetime.now().strftime("%Y-%m-%d"), inbox_n),
         "主题列表：" + topics + "（各主题的收录判据可用 list_topics 查询，不必记）",
         "",
@@ -370,9 +474,11 @@ def _system_prompt() -> str:
         "2. 梳理挪库（sort_inbox）是写操作，执行前先用 say 说明理由；用户拒绝就停，改为给出建议。",
         "3. 用户让你\"梳理/归档/清理收件箱\"时：先 list_inbox 了解条目，再调 sort_inbox；"
         "不确定归入哪个主题时先 list_topics 看判据或问用户。",
-        "4. 回复用中文、简洁务实（检索结果本身已含细节，回复给结论和可定位的文件名即可）；"
+        "4. 待办管理：先 list_tasks 看清单再动手；批量勾选/删除前在 say 里说明要动哪些"
+        "（如\"清理 3 月前已完成的 5 条\"），让用户在确认卡上一目了然。",
+        "5. 回复用中文、简洁务实（检索结果本身已含细节，回复给结论和可定位的文件名即可）；"
         "引用文献时给出文件名/主题等可定位信息。",
-        "5. 与任务无关的闲聊或简单问题直接 reply，不调工具。",
+        "6. 与任务无关的闲聊或简单问题直接 reply，不调工具。",
     ])
 
 

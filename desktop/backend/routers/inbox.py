@@ -32,6 +32,7 @@ async def _body(request: Request) -> dict:
 
 @router.get("/api/inbox")
 def api_inbox_get():
+    inbox.sync_from_folder()   # 对账：手动拷进文件夹的 PDF 也登记（本地快；题录后台补）
     return lit_json({"entries": inbox.list_entries(), "count": inbox.count()})
 
 
