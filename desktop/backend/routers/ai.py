@@ -160,10 +160,9 @@ async def api_ai_chat_mode(request: Request):
         return lit_json({"ok": False, "error": str(e)}, 400)
 
 @router.get("/api/ai/models")   # 输入框下方模型下拉（2026-11-13）
-def api_ai_models():
-    from starlette.concurrency import run_in_threadpool
+def api_ai_models():   # sync 端点已在 FastAPI 线程池——直接调，勿再包 run_in_threadpool（协程不 await 会 TypeError 被吞成空表）
     try:
-        models = list(run_in_threadpool(ai.list_models))   # /models 尽力而为，无路由→空表
+        models = list(ai.list_models())   # /models 尽力而为，无路由→空表
     except Exception:
         models = []
     cur = config.ai_cfg().get("model") or ""
