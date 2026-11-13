@@ -31,6 +31,11 @@ const aiOpen = ref(false)     // AI 设置弹层
 const cmds = ref([])
 const slashIdx = ref(0)
 const slashDismiss = ref(false)
+// ---- 自动化任务（2026-11-13）：常用提示词存成一键执行按钮 ----
+const macros = ref([])
+const macroOpen = ref(false)
+const macroForm = ref({ id: "", name: "", prompt: "" })   // id 非空 = 编辑态
+const macroBusy = ref(false)
 
 const configured = ref(false)
 const model = ref("")
@@ -54,6 +59,7 @@ function apply(d) {
   turnError.value = d.turn_error || ""
   sort.value = d.sort || null
   cmds.value = d.commands || []
+  macros.value = d.macros || []
 }
 
 // 进展指示：正在干什么 + 已耗时（缓解"看起来卡死"的等待感）
@@ -109,10 +115,13 @@ function onEnter(e) {
 const slashItems = computed(() => {
   const t = input.value
   if (!t.startsWith("/") || t.includes(" ") || slashDismiss.value || running.value || compacting.value) return []
+  if (!cmds.value.length) return []   // 旧后端无命令清单：显示降级提示条（见模板）而非空菜单
   const q = t.toLowerCase()
   const hit = cmds.value.filter(c => c.name.toLowerCase().startsWith(q))
   return hit.length ? hit : cmds.value.filter(c => c.name.toLowerCase().includes(q.slice(1)))
 })
+const slashDead = computed(() => input.value.startsWith("/") && !input.value.includes(" ")
+  && !slashDismiss.value && !running.value && !compacting.value && !cmds.value.length)
 watch(slashItems, l => { slashIdx.value = l.length ? Math.min(slashIdx.value, l.length - 1) : 0 })
 watch(input, () => { slashDismiss.value = false })
 function onKey(e) {
@@ -139,7 +148,11 @@ function acceptCmd(c) {
 async function send(text) {
   const t = String(text ?? input.value).trim()
   if (!t || running.value) return
-  if (!t.startsWith("/") && !configured.value) { aiOpen.value = true; sendErr.value = "请先配置 AI（Base URL / Key / 模型）"; return }
+  if (!t.startsWith("/") && !configured.value) {
+    aiOpen.value = true; macroOpen.value = false; sessOpen.value = false   // 弹设置时关浮层，避免双层叠加
+    sendErr.value = "请先配置 AI（Base URL / Key / 模型）"
+    return
+  }
   input.value = ""
   sendErr.value = ""
   autoGrow()
@@ -179,6 +192,31 @@ async function deleteSession(s) {
 async function doCompact() {
   if (running.value || compacting.value) return
   try { apply(await apiPost("/api/ai/chat/compact", {})) }
+  catch (e) { sendErr.value = e.message }
+}
+
+// ---- 自动化任务：一键执行 / 新建 / 编辑 / 删除 ----
+function runMacro(m) {
+  if (running.value || compacting.value) return
+  macroOpen.value = false
+  send(m.prompt)   // 走正常发送：AI 按提示词自主调工具（写操作仍有确认卡）
+}
+function editMacro(m) {
+  macroForm.value = { id: m.id, name: m.name, prompt: m.prompt }
+}
+async function saveMacro() {
+  const f = macroForm.value
+  if (!f.name.trim() || !f.prompt.trim()) { sendErr.value = "任务名与提示词都要填"; return }
+  macroBusy.value = true
+  try {
+    apply(await apiPost("/api/ai/chat/macro", { action: "save", id: f.id, name: f.name.trim(), prompt: f.prompt.trim() }))
+    macroForm.value = { id: "", name: "", prompt: "" }
+  } catch (e) { sendErr.value = e.message }
+  finally { macroBusy.value = false }
+}
+async function removeMacro(m) {
+  if (!confirm(`删除自动化任务「${m.name}」？`)) return
+  try { apply(await apiPost("/api/ai/chat/macro", { action: "remove", id: m.id })) }
   catch (e) { sendErr.value = e.message }
 }
 function openMapRebuild() { Object.keys(openMap).forEach(k => delete openMap[k]) }
@@ -222,12 +260,48 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
       <b>✨ AI 文献库助手</b>
       <span v-if="model" class="chip">{{ model }}</span>
       <span style="flex:1"></span>
+      <button class="ghost" title="自动化任务：常用提示词一键执行" :class="{ on: macroOpen }" @click="macroOpen = !macroOpen">▶</button>
       <button class="ghost" title="会话列表" :class="{ on: sessOpen }" @click="sessOpen = !sessOpen">🗂</button>
       <button class="ghost" title="新建会话" :disabled="running || compacting" @click="newSession">＋</button>
       <button class="ghost" :title="canCompact ? '压缩会话：LLM 摘要替换旧消息，保持记忆轻量' : '消息 ≥6 条后可压缩'"
               :disabled="!canCompact" @click="doCompact">{{ compacting ? "…" : "⚡" }}</button>
       <button class="ghost" title="AI 设置" @click="aiOpen = true">🤖</button>
       <button class="ghost" title="关闭" @click="state.aiChat.open = false">✕</button>
+    </div>
+
+    <!-- 自动化任务浮层（2026-11-13）：常用提示词一键执行 -->
+    <div v-if="macroOpen" class="aic-sess macro-panel">
+      <div class="sess-head">
+        <b>▶ 自动化任务</b><span class="muted small">{{ macros.length }} 个</span>
+        <span style="flex:1"></span>
+        <button class="ghost small-btn" @click="macroOpen = false">✕</button>
+      </div>
+      <div class="sess-list">
+        <div v-for="m in macros" :key="m.id" class="macro-item">
+          <div class="si-line">
+            <b class="si-title">{{ m.builtin ? "📌 " : "" }}{{ m.name }}</b>
+            <span class="muted small macro-prev">{{ m.prompt.replace(/\n/g, " ").slice(0, 60) }}…</span>
+          </div>
+          <div class="macro-btns">
+            <button class="ghost small-btn macro-run" :disabled="running || compacting"
+                    title="立即执行（发给 AI，写操作仍有确认卡）" @click="runMacro(m)">▶ 执行</button>
+            <button class="ghost small-btn" title="编辑提示词" @click="editMacro(m)">✎</button>
+            <button v-if="!m.builtin" class="si-del" title="删除" @click="removeMacro(m)">🗑</button>
+          </div>
+        </div>
+        <div v-if="!macros.length" class="muted small" style="padding:8px">还没有任务</div>
+      </div>
+      <div class="macro-form">
+        <div class="muted small">{{ macroForm.id ? "编辑任务（" + (macros.find(x => x.id === macroForm.id)?.name || "") + "）" : "新建任务" }}</div>
+        <input v-model="macroForm.name" class="inp macro-name" placeholder="任务名（如：整理收件箱）" />
+        <textarea v-model="macroForm.prompt" class="inp macro-prompt" rows="3"
+                  placeholder="提示词：让 AI 做什么、按什么步骤（可直接引用工具，如先 list_inbox 再 sort_inbox）"></textarea>
+        <div class="macro-form-btns">
+          <button v-if="macroForm.id" class="ghost small-btn" @click="macroForm = { id: '', name: '', prompt: '' }">取消编辑</button>
+          <button class="btn small-btn" :disabled="macroBusy || !macroForm.name.trim() || !macroForm.prompt.trim()"
+                  @click="saveMacro">{{ macroForm.id ? "保存修改" : "＋ 保存任务" }}</button>
+        </div>
+      </div>
     </div>
 
     <!-- 会话列表浮层（zcode 式多会话） -->
@@ -330,6 +404,7 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
         </div>
         <div class="slash-hint">↑↓ 选择 · Tab 补全 · Enter 执行 · Esc 关闭</div>
       </div>
+      <div v-else-if="slashDead" class="slash-dead">命令菜单不可用：软件还是旧代码，请完全退出后重新启动</div>
       <textarea ref="inputEl" v-model="input" rows="1" :disabled="running || compacting"
                 placeholder="对 AI 说点什么…（/ 召出命令，Enter 发送，Shift+Enter 换行）"
                 @keydown.enter="onEnter" @keydown="onKey" @input="autoGrow"></textarea>
@@ -459,4 +534,23 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
 .slash-desc { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .slash-hint { padding: 5px 12px; font-size: 11px; color: var(--text-3);
   border-top: 1px solid var(--border); background: var(--bg-inset, var(--bg)); }
+.slash-dead { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 20;
+  padding: 8px 12px; border-radius: 10px; font-size: 12px;
+  background: var(--warn-soft, #ffb02015); color: var(--text-2);
+  border: 1px solid color-mix(in srgb, var(--warn, #e6a700) 40%, var(--border)); }
+
+/* ---- 自动化任务浮层 ---- */
+.macro-panel { max-height: 72%; }
+.macro-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; }
+.macro-item:hover { background: var(--bg-hover, var(--bg)); }
+.macro-prev { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.macro-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.macro-run { color: var(--primary); border-color: var(--primary); font-weight: 700; }
+.macro-form { border-top: 1px solid var(--border); padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px; }
+.macro-form .inp { background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 6px 10px; font-size: 12.5px; font-family: inherit; }
+.macro-prompt { resize: vertical; line-height: 1.5; }
+.macro-form-btns { display: flex; justify-content: flex-end; gap: 8px; }
+.btn.small-btn { padding: 4px 12px; font-size: 12px; }
 </style>

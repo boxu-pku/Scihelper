@@ -142,7 +142,10 @@ def snapshot_state() -> dict:
                 "messages": [dict(m) for m in sess["messages"]],
                 "running": _state["running"], "compacting": _state["compacting"],
                 "pending": dict(_state["pending"]) if _state["pending"] else None,
-                "turn_error": _state["turn_error"], "commands": commands_meta()}
+                "turn_error": _state["turn_error"], "commands": commands_meta(),
+                "macros": [{"id": m.get("id"), "name": m.get("name"),
+                            "prompt": m.get("prompt"), "builtin": bool(m.get("builtin"))}
+                           for m in _load_macros()]}
 
 
 def _append(msg: dict) -> None:
@@ -790,6 +793,92 @@ def delete_session(sid: str) -> dict:
             _state["active"] = _state["sessions"][0]["id"] if _state["sessions"] else ""
         _persist()
     return snapshot_state()
+
+
+# ---------------------------------------------------------------- 自动化任务（2026-11-13，用户需求：常用提示词一键执行）
+
+_MACRO_CAP = 30
+
+# 内置「整理收件箱」：按 agent 工具链写成可执行步骤（用户点名要更准确的提示词）
+_SORT_MACRO_PROMPT = (
+    "梳理收件箱全部待整理文献，按以下步骤执行：\n"
+    "1. 先 list_inbox 查看条目与各条主题提示（hint），顺带确认有无该跳过的；\n"
+    "2. 对没有 hint 的条目，用 list_topics 查各主题收录判据，判断每篇最合适的主题；"
+    "实在拿不准的单独列出来说明理由，等我确认后再继续；\n"
+    "3. 调 sort_inbox 启动完整梳理批次（depth=full，全部条目）；\n"
+    "4. 批次启动后反复用 sort_status 查询进度直到结束；\n"
+    "5. 汇报结果：每篇归入的主题、生成的详解文件、总索引登记情况，以及失败或需人工处理的项目。")
+
+
+def _macros_file() -> Path:
+    return config.desktop_data_dir() / "ai_macros.json"
+
+
+def _save_macros(macros: list) -> None:
+    fp = _macros_file()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = fp.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"macros": macros}, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, fp)
+
+
+def _load_macros() -> list:
+    """读宏任务；内置「整理收件箱」缺失自动补种（可编辑提示词、不可删）。"""
+    fp = _macros_file()
+    macros = []
+    if fp.is_file():
+        try:
+            doc = json.loads(fp.read_text(encoding="utf-8"))
+            macros = [m for m in (doc.get("macros") or [])
+                      if isinstance(m, dict) and str(m.get("prompt") or "").strip()]
+        except (OSError, ValueError):
+            macros = []
+    if not any(m.get("id") == "m-sort-inbox" for m in macros):
+        macros.insert(0, {"id": "m-sort-inbox", "name": "整理收件箱",
+                          "prompt": _SORT_MACRO_PROMPT, "builtin": True,
+                          "created": _now(), "updated": _now()})
+        _save_macros(macros)
+    return macros[:_MACRO_CAP]
+
+
+def macro_save(mid, name, prompt) -> dict:
+    """新建（mid 空）或更新自动化任务。"""
+    name = str(name or "").strip()[:60]
+    prompt = str(prompt or "").strip()[:4000]
+    if not name:
+        raise ValueError("任务名不能为空")
+    if not prompt:
+        raise ValueError("提示词不能为空")
+    with _lock:
+        _check_busy("保存自动化任务")
+        macros = _load_macros()
+        if str(mid or "").strip():
+            for m in macros:
+                if m.get("id") == str(mid).strip():
+                    m["name"], m["prompt"], m["updated"] = name, prompt, _now()
+                    _save_macros(macros)
+                    return dict(m)
+            raise ValueError("任务不存在: " + str(mid))
+        if len(macros) >= _MACRO_CAP:
+            raise ValueError("自动化任务数已达 %d 上限" % _MACRO_CAP)
+        m = {"id": "m" + datetime.now().strftime("%Y%m%d%H%M%S") + uuid.uuid4().hex[:4],
+             "name": name, "prompt": prompt, "builtin": False,
+             "created": _now(), "updated": _now()}
+        macros.append(m)
+        _save_macros(macros)
+        return dict(m)
+
+
+def macro_remove(mid) -> bool:
+    """删除自动化任务；内置任务（整理收件箱）不可删——它是最常用入口。"""
+    with _lock:
+        _check_busy("删除自动化任务")
+        macros = _load_macros()
+        keep = [m for m in macros if not (m.get("id") == str(mid or "").strip() and not m.get("builtin"))]
+        if len(keep) == len(macros):
+            raise ValueError("内置任务不可删除（可编辑其提示词）")
+        _save_macros(keep)
+    return True
 
 
 # ---------------------------------------------------------------- 压缩（zcode /compact 模式）

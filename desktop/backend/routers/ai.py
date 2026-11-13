@@ -132,3 +132,20 @@ async def api_ai_chat_compact():
         return lit_json({"ok": True, **await run_in_threadpool(aichat.compact)})
     except ValueError as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/chat/macro")   # 自动化任务（2026-11-13）：常用提示词一键执行
+async def api_ai_chat_macro(request: Request):
+    try:
+        b = await _body(request)
+        act = b.get("action")
+        if act == "save":
+            m = await run_in_threadpool(aichat.macro_save, b.get("id") or "",
+                                        b.get("name"), b.get("prompt"))
+            return lit_json({"ok": True, "macro": m, **aichat.snapshot_state()})
+        if act == "remove":
+            await run_in_threadpool(aichat.macro_remove, str(b.get("id") or ""))
+            return lit_json({"ok": True, **aichat.snapshot_state()})
+        raise ValueError("未知操作: " + str(act))
+    except ValueError as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
