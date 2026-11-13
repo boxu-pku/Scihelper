@@ -37,8 +37,22 @@ const macroForm = ref({ id: "", name: "", prompt: "" })   // id 非空 = 编辑�
 const macroBusy = ref(false)
 // ---- 完全访问模式（2026-11-13）：写工具免逐条确认，护栏不变 ----
 const fullAccess = ref(false)
-// ---- 会话常驻面板（下半部分，可折叠）----
-const sessCollapsed = ref(localStorage.getItem("lit-sess-collapsed") === "1")
+// ---- 模型下拉（输入框下方，Zcode 式）----
+const models = ref([])
+async function fetchModels() {
+  try {
+    const d = await apiGet("/api/ai/models")
+    models.value = d.models || []
+    if (d.current && state.aiCfg) state.aiCfg.model = d.current
+  } catch { /* 尽力而为 */ }
+}
+async function onModelChange(e) {
+  try {
+    const d = await apiPost("/api/ai/model", { model: e.target.value })
+    if (state.aiCfg) state.aiCfg.model = d.model
+    checkCfg()
+  } catch (err) { sendErr.value = err.message }
+}
 
 const configured = ref(false)
 const model = ref("")
@@ -88,7 +102,7 @@ function startPoll() { if (!timer) timer = setInterval(poll, 1200) }
 function stopPoll() { if (timer) { clearInterval(timer); timer = null } }
 
 watch(() => state.aiChat.open, v => {
-  if (v) { checkCfg(); refresh(); startPoll() }
+  if (v) { checkCfg(); refresh(); fetchModels(); startPoll() }
   else if (!running.value) stopPoll()
 }, { immediate: true })
 
@@ -206,10 +220,6 @@ async function toggleFullAccess() {
   try { apply(await apiPost("/api/ai/chat/mode", { full_access: !fullAccess.value })) }
   catch (e) { sendErr.value = e.message }
 }
-function toggleSess() {
-  sessCollapsed.value = !sessCollapsed.value
-  localStorage.setItem("lit-sess-collapsed", sessCollapsed.value ? "1" : "0")
-}
 function editMacro(m) {
   macroForm.value = { id: m.id, name: m.name, prompt: m.prompt }
 }
@@ -267,53 +277,13 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
   <div v-if="state.aiChat.open" class="aic">
     <div class="aic-head">
       <b>✨ AI 文献库助手</b>
-      <span v-if="model" class="chip">{{ model }}</span>
       <span style="flex:1"></span>
-      <button class="ghost" :class="{ on: fullAccess }"
-              :title="fullAccess ? '完全访问模式已开：写操作直接执行，点此恢复逐条确认' : '完全访问模式：开启后 AI 写操作直接执行（工具白名单与库内路径约束不变）'"
-              @click="toggleFullAccess">{{ fullAccess ? "🔓" : "🔒" }}</button>
-      <button class="ghost" title="AI 设置" @click="aiOpen = true">🤖</button>
+      <button class="ghost" title="AI 设置（Base URL / Key / 模型全集）" @click="aiOpen = true">🤖</button>
       <button class="ghost" title="关闭" @click="state.aiChat.open = false">✕</button>
     </div>
 
-    <!-- 自动化任务顶行（2026-11-13）：一键执行；＋ 展开=管理面板 -->
-    <div class="macro-bar">
-      <button v-for="m in macros" :key="m.id" class="macro-chip" :disabled="running || compacting"
-              :title="m.prompt" @click="runMacro(m)">{{ m.builtin ? "📌" : "▶" }} {{ m.name }}</button>
-      <button class="macro-chip add" :class="{ on: macroOpen }" title="管理自动化任务（新建/编辑/删除）"
-              @click="macroOpen = !macroOpen">{{ macroOpen ? "✕" : "＋" }}</button>
-    </div>
-    <div v-if="fullAccess" class="fa-banner" @click="toggleFullAccess">
-      🔓 完全访问模式：AI 写操作将直接执行（工具白名单与库内路径约束不变）——点此恢复逐条确认
-    </div>
-
-    <div v-if="macroOpen" class="macro-manage">
-      <div class="sess-list">
-        <div v-for="m in macros" :key="m.id" class="macro-item">
-          <div class="si-line">
-            <b class="si-title">{{ m.builtin ? "📌 " : "" }}{{ m.name }}</b>
-            <span class="muted small macro-prev">{{ m.prompt.replace(/\n/g, " ").slice(0, 60) }}…</span>
-          </div>
-          <div class="macro-btns">
-            <button class="ghost small-btn macro-run" :disabled="running || compacting" @click="runMacro(m)">▶ 执行</button>
-            <button class="ghost small-btn" title="编辑提示词" @click="editMacro(m)">✎</button>
-            <button v-if="!m.builtin" class="si-del" title="删除" @click="removeMacro(m)">🗑</button>
-          </div>
-        </div>
-      </div>
-      <div class="macro-form">
-        <div class="muted small">{{ macroForm.id ? "编辑任务" : "新建任务" }}</div>
-        <input v-model="macroForm.name" class="inp macro-name" placeholder="任务名（如：整理收件箱）" />
-        <textarea v-model="macroForm.prompt" class="inp macro-prompt" rows="2"
-                  placeholder="提示词：让 AI 做什么、按什么步骤（可直接引用工具，如先 list_inbox 再 sort_inbox）"></textarea>
-        <div class="macro-form-btns">
-          <button v-if="macroForm.id" class="ghost small-btn" @click="macroForm = { id: '', name: '', prompt: '' }">取消编辑</button>
-          <button class="btn small-btn" :disabled="macroBusy || !macroForm.name.trim() || !macroForm.prompt.trim()"
-                  @click="saveMacro">{{ macroForm.id ? "保存修改" : "＋ 保存任务" }}</button>
-        </div>
-      </div>
-    </div>
-
+    <div class="aic-main">
+      <div class="aic-chatcol">
     <div ref="bodyEl" class="aic-body">
       <!-- 未配置引导 -->
       <div v-if="!configured && !macroOpen" class="aic-guide">
@@ -376,36 +346,76 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
       </div>
     </div>
 
-    <!-- 会话常驻面板（下半部分，2026-11-13）：切换/新建/压缩/删除 -->
-    <div class="aic-sessbar" :class="{ collapsed: sessCollapsed }">
-      <div class="sess-head">
-        <b @click="toggleSess" style="cursor:pointer" title="折叠/展开">🗂 会话</b>
-        <span class="muted small">{{ sessions.length }} 个</span>
-        <span style="flex:1"></span>
-        <button class="ghost small-btn" :disabled="running || compacting" @click="newSession">＋ 新建</button>
-        <button class="ghost small-btn" :title="canCompact ? '压缩当前会话' : '消息 ≥6 条后可压缩'"
-                :disabled="!canCompact" @click="doCompact">{{ compacting ? "压缩中…" : "⚡ 压缩" }}</button>
-        <button class="ghost small-btn" @click="toggleSess">{{ sessCollapsed ? "▴" : "▾" }}</button>
+      <div v-if="ctxChars > 40000 && canCompact" class="aic-ctxhint">
+        会话较长（约 {{ Math.round(ctxChars / 1000) }}k 字符）——建议点 ⚡ 压缩
       </div>
-      <div v-show="!sessCollapsed" class="sess-list">
-        <div v-for="s in sessions" :key="s.id" class="sess-item" :class="{ on: s.id === activeId }"
-             @click="switchSession(s)">
-          <div class="si-line">
-            <b class="si-title">{{ s.title }}</b>
-            <span class="muted small">{{ s.count }} 条 · {{ s.updated }}</span>
-          </div>
-          <button class="si-del" title="删除会话" :disabled="running || compacting"
-                  @click.stop="deleteSession(s)">🗑</button>
+      </div>
+
+    <!-- 右侧窄栏（Zcode 式，对话右侧）：任务上 / 会话下 -->
+    <div class="aic-side">
+      <div class="side-sec side-tasks">
+        <div class="side-head">
+          <b>▶ 任务</b>
+          <span style="flex:1"></span>
+          <button class="side-act" title="新建/编辑自动化任务" @click="macroOpen = !macroOpen">{{ macroOpen ? "✕" : "＋" }}</button>
         </div>
-        <div v-if="!sessions.length" class="muted small" style="padding:8px">暂无会话</div>
+        <div class="side-scroll">
+          <button v-for="m in macros" :key="m.id" class="side-task" :disabled="running || compacting"
+                  :title="m.prompt" @click="runMacro(m)">{{ m.builtin ? "📌" : "▶" }} {{ m.name }}</button>
+          <div v-if="!macros.length" class="muted small side-empty">无任务</div>
+        </div>
+      </div>
+      <div class="side-sec side-sess">
+        <div class="side-head">
+          <b>🗂 会话</b>
+          <span style="flex:1"></span>
+          <button class="side-act" title="新建会话" :disabled="running || compacting" @click="newSession">＋</button>
+          <button class="side-act" :title="canCompact ? '压缩当前会话' : '消息 ≥6 条后可压缩'"
+                  :disabled="!canCompact" @click="doCompact">{{ compacting ? "…" : "⚡" }}</button>
+        </div>
+        <div class="side-scroll">
+          <div v-for="s2 in sessions" :key="s2.id" class="side-sessitem" :class="{ on: s2.id === activeId }"
+               :title="s2.title + '（' + s2.count + ' 条 · ' + s2.updated + '）'" @click="switchSession(s2)">
+            <span class="ss-title">{{ s2.title }}</span>
+            <button class="si-del" title="删除会话" :disabled="running || compacting"
+                    @click.stop="deleteSession(s2)">🗑</button>
+          </div>
+          <div v-if="!sessions.length" class="muted small side-empty">暂无会话</div>
+        </div>
+      </div>
+    </div>
+    </div>
+
+    <!-- 任务管理浮层（窄栏 ／ 编辑唤起，覆盖在对话区上） -->
+    <div v-if="macroOpen" class="macro-manage">
+      <div class="sess-list">
+        <div v-for="m in macros" :key="m.id" class="macro-item">
+          <div class="si-line">
+            <b class="si-title">{{ m.builtin ? "📌 " : "" }}{{ m.name }}</b>
+            <span class="muted small macro-prev">{{ m.prompt.replace(/\n/g, " ").slice(0, 60) }}…</span>
+          </div>
+          <div class="macro-btns">
+            <button class="ghost small-btn macro-run" :disabled="running || compacting" @click="runMacro(m)">▶ 执行</button>
+            <button class="ghost small-btn" title="编辑提示词" @click="editMacro(m)">✎</button>
+            <button v-if="!m.builtin" class="si-del" title="删除" @click="removeMacro(m)">🗑</button>
+          </div>
+        </div>
+      </div>
+      <div class="macro-form">
+        <div class="muted small">{{ macroForm.id ? "编辑任务" : "新建任务" }}</div>
+        <input v-model="macroForm.name" class="inp macro-name" placeholder="任务名（如：整理收件箱）" />
+        <textarea v-model="macroForm.prompt" class="inp macro-prompt" rows="2"
+                  placeholder="提示词：让 AI 做什么、按什么步骤（可引用工具，如先 list_inbox 再 sort_inbox）"></textarea>
+        <div class="macro-form-btns">
+          <button v-if="macroForm.id" class="ghost small-btn" @click="macroForm = { id: '', name: '', prompt: '' }">取消编辑</button>
+          <button class="btn small-btn" :disabled="macroBusy || !macroForm.name.trim() || !macroForm.prompt.trim()"
+                  @click="saveMacro">{{ macroForm.id ? "保存修改" : "＋ 保存任务" }}</button>
+        </div>
       </div>
     </div>
 
-    <div v-if="ctxChars > 40000 && canCompact" class="aic-ctxhint">
-      会话较长（约 {{ Math.round(ctxChars / 1000) }}k 字符）——建议点 ⚡ 压缩，AI 记忆保留要点、响应更快
-    </div>
-
-    <!-- 对话输入＋斜杠命令菜单 -->
+    <!-- 对话输入＋斜杠命令菜单（底部控件行：完全访问/模型，Zcode 式） -->
+    <div class="aic-inputwrap">
     <div class="aic-input" style="position:relative">
       <div v-if="slashItems.length" class="slash-menu">
         <div class="slash-list">
@@ -423,13 +433,26 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
                 @keydown.enter="onEnter" @keydown="onKey" @input="autoGrow"></textarea>
       <button class="send-btn" :disabled="running || compacting || !input.trim()" @click="send()">发送</button>
     </div>
+    <div class="aic-controls">
+      <button class="ctrl-btn" :class="{ fa: fullAccess }"
+              :title="fullAccess ? '完全访问已开：写操作直接执行（护栏不变）——点击恢复逐条确认' : '开启完全访问：写操作免逐条确认直接执行（工具白名单/库内路径约束不变）'"
+              @click="toggleFullAccess">{{ fullAccess ? "🔓 完全访问" : "🔒 逐条确认" }}</button>
+      <select class="ctrl-sel" :value="state.aiCfg?.model || model" title="切换模型（来自 AI 设置的 Base URL）"
+              @change="onModelChange">
+        <option v-if="!(models || []).includes(state.aiCfg?.model || model)" :value="state.aiCfg?.model || model">
+          {{ (state.aiCfg?.model || model || "未设置模型") }}
+        </option>
+        <option v-for="m in models" :key="m" :value="m">{{ m }}</option>
+      </select>
+    </div>
+    </div>
 
     <AISettings :show="aiOpen" @close="aiOpen = false" @saved="checkCfg()" />
   </div>
 </template>
 
 <style scoped>
-.aic { position: fixed; top: var(--topbar-h, 48px); right: 0; bottom: 0; width: 460px; max-width: 94vw; overflow: hidden;
+.aic { position: fixed; top: var(--topbar-h, 48px); right: 0; bottom: 0; width: 580px; max-width: 96vw; overflow: hidden;
   z-index: 150; display: flex; flex-direction: column;
   background: var(--bg-card); border-left: 1px solid var(--border); box-shadow: var(--shadow-2, -8px 0 24px rgba(0,0,0,.12)); }
 .aic-head { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 10px 14px;
@@ -530,6 +553,52 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
   background: var(--bg); color: var(--text-2); border: 1px solid var(--border); }
 .muted { color: var(--text-3); }
 
+/* ---- Zcode 式双栏布局（2026-11-13 定版）：对话主区＋右侧窄栏 ---- */
+.aic-main { flex: 1; min-height: 0; display: flex; }
+.aic-chatcol { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.aic-body { flex: 1; min-height: 40px; }
+.aic-side { flex: 0 0 150px; display: flex; flex-direction: column;
+  border-left: 1px solid var(--border); background: var(--bg-inset, var(--bg)); overflow: hidden; }
+.side-sec { display: flex; flex-direction: column; min-height: 0; }
+.side-tasks { flex: 0 0 auto; max-height: 45%; border-bottom: 1px solid var(--border); }
+.side-sess { flex: 1; }
+.side-head { display: flex; align-items: center; gap: 4px; padding: 7px 8px; font-size: 12px;
+  color: var(--text-2); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.side-act { border: none; background: transparent; color: var(--text-3); cursor: pointer;
+  font-size: 12px; padding: 2px 5px; border-radius: 5px; }
+.side-act:hover:not(:disabled) { color: var(--primary); background: var(--bg-hover, var(--bg)); }
+.side-scroll { overflow-y: auto; padding: 5px; display: flex; flex-direction: column; gap: 4px; }
+.side-task { text-align: left; border: 1px solid var(--border); background: var(--bg-card);
+  color: var(--text-2); font-size: 12px; border-radius: 8px; padding: 5px 8px; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: inherit; }
+.side-task:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); }
+.side-task:disabled { opacity: .5; cursor: default; }
+.side-sessitem { display: flex; align-items: center; gap: 3px; padding: 6px 7px; border-radius: 8px;
+  cursor: pointer; font-size: 12px; }
+.side-sessitem:hover { background: var(--bg-hover, var(--bg)); }
+.side-sessitem.on { background: var(--primary-soft); }
+.ss-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-empty { padding: 6px 4px; }
+
+/* 任务管理浮层（对话区上方叠加） */
+.macro-manage { position: absolute; top: 52px; right: 160px; width: 330px; max-width: calc(100% - 180px);
+  z-index: 30; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: var(--shadow-2, 0 8px 24px rgba(0,0,0,.25)); max-height: min(420px, 70vh);
+  display: flex; flex-direction: column; overflow: hidden; }
+.macro-manage .sess-list { max-height: 14vh; overflow-y: auto; padding: 6px 10px; }
+
+/* 输入区＋底部控件行（完全访问/模型） */
+.aic-inputwrap { flex-shrink: 0; border-top: 1px solid var(--border); }
+.aic-inputwrap .aic-input { border-top: none; }
+.aic-controls { display: flex; align-items: center; gap: 8px; padding: 0 14px 10px; flex-wrap: wrap; }
+.ctrl-btn { border: 1px solid var(--border); background: var(--bg); color: var(--text-2);
+  font-size: 12px; border-radius: 999px; padding: 3px 11px; cursor: pointer; font-family: inherit; }
+.ctrl-btn:hover { color: var(--primary); border-color: var(--primary); }
+.ctrl-btn.fa { color: var(--ok, #4a8); border-color: var(--ok, #4a8); font-weight: 700; }
+.ctrl-sel { border: 1px solid var(--border); background: var(--bg); color: var(--text-2);
+  font-size: 12px; border-radius: 999px; padding: 3px 8px; max-width: 220px; font-family: inherit; }
+.ctrl-sel:hover { border-color: var(--primary); }
+
 /* ---- 斜杠命令菜单 ---- */
 .slash-menu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 20;
   background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
@@ -547,33 +616,6 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
   padding: 8px 12px; border-radius: 10px; font-size: 12px;
   background: var(--warn-soft, #ffb02015); color: var(--text-2);
   border: 1px solid color-mix(in srgb, var(--warn, #e6a700) 40%, var(--border)); }
-
-/* ---- 自动化任务顶行＋管理面板（2026-11-13 布局改版）---- */
-.macro-bar { flex-shrink: 0; display: flex; gap: 6px; padding: 7px 14px; overflow-x: auto;
-  border-bottom: 1px solid var(--border); scrollbar-width: thin; }
-.macro-chip { flex-shrink: 0; border: 1px solid var(--border); background: var(--bg);
-  color: var(--text-2); font-size: 12px; border-radius: 999px; padding: 4px 12px;
-  cursor: pointer; white-space: nowrap; font-family: inherit; }
-.macro-chip:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); }
-.macro-chip:disabled { opacity: .5; cursor: default; }
-.macro-chip.add.on { color: var(--primary); border-color: var(--primary); }
-.macro-manage { flex-shrink: 0; border-bottom: 1px solid var(--border);
-  background: var(--bg-inset, var(--bg)); }
-.macro-manage .sess-list { padding: 6px 10px; max-height: 14vh; overflow-y: auto; }
-
-/* 完全访问模式横幅 */
-.fa-banner { flex-shrink: 0; margin: 8px 14px 0; padding: 6px 10px; border-radius: 8px; font-size: 12px;
-  background: color-mix(in srgb, var(--ok, #4a8) 14%, transparent);
-  color: var(--text-2); cursor: pointer;
-  border: 1px solid color-mix(in srgb, var(--ok, #4a8) 35%, var(--border)); }
-
-/* 会话常驻面板（抽屉下半部分） */
-.aic-sessbar { flex: 0 0 24%; min-height: 84px; max-height: 240px; display: flex; flex-direction: column;
-  border-top: 1px solid var(--border); background: var(--bg-inset, var(--bg)); overflow: hidden; }
-.aic-sessbar.collapsed { flex: 0 0 auto; max-height: none; }
-.aic-sessbar.collapsed .sess-head { border-bottom: none; }
-.aic-sessbar .sess-list { flex: 1; overflow-y: auto; padding: 4px 8px; }
-.aic-body { flex: 1; min-height: 40px; }
 
 /* ---- 自动化任务条目（复用）---- */
 .macro-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; }

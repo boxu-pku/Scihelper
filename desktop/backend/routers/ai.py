@@ -158,3 +158,28 @@ async def api_ai_chat_mode(request: Request):
         return lit_json({"ok": True, **aichat.set_full_access(bool(b.get("full_access")))})
     except ValueError as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
+
+@router.get("/api/ai/models")   # 输入框下方模型下拉（2026-11-13）
+def api_ai_models():
+    from starlette.concurrency import run_in_threadpool
+    try:
+        models = list(run_in_threadpool(ai.list_models))   # /models 尽力而为，无路由→空表
+    except Exception:
+        models = []
+    cur = config.ai_cfg().get("model") or ""
+    if cur and cur not in models:
+        models = [cur, *models]
+    return lit_json({"ok": True, "models": models, "current": cur})
+
+
+@router.post("/api/ai/model")
+async def api_ai_model(request: Request):
+    try:
+        b = await _body(request)
+        m = str(b.get("model") or "").strip()
+        if not m:
+            raise ValueError("缺少 model")
+        config.save_ai_cfg({"model": m})
+        return lit_json({"ok": True, "model": m, "cfg": ai.masked_cfg()})
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
