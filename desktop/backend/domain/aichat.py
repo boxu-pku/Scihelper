@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -141,7 +142,7 @@ def snapshot_state() -> dict:
                 "messages": [dict(m) for m in sess["messages"]],
                 "running": _state["running"], "compacting": _state["compacting"],
                 "pending": dict(_state["pending"]) if _state["pending"] else None,
-                "turn_error": _state["turn_error"]}
+                "turn_error": _state["turn_error"], "commands": commands_meta()}
 
 
 def _append(msg: dict) -> None:
@@ -356,7 +357,7 @@ def _t_list_tasks(done: str = "", **_) -> str:
             lines.append("（其余 %d 条略）" % (len(open_t) - 30))
     else:
         lines.append("没有未完成的待办")
-    if str(done).strip() in ("1", "true", "yes") and done_t:
+    if str(done).strip().lower() in ("1", "true", "yes", "done") and done_t:
         lines.append("最近已完成 %d 条（可让用户清理或我代删）：" % len(done_t))
         lines += [_fmt_task(t) for t in done_t[:10]]
     return _cap("\n".join(lines))
@@ -440,6 +441,120 @@ TOOLS: dict = {
     "remove_task": {"desc": "删除待办",
                     "params": "id", "write": True, "fn": _t_remove_task},
 }
+
+
+# ================================================================ 斜杠命令（2026-11-13，zcode 式 / 命令）
+
+def _cmd_help(**_):
+    lines = ["可用斜杠命令（输入框打 / 召出菜单，本地直接执行不走 LLM）："]
+    for name, c in COMMANDS.items():
+        a = (" " + c["args"]) if c["args"] else ""
+        lines.append("· %-14s — %s" % (name + a, c["desc"]))
+    return "\n".join(lines)
+
+
+def _cmd_sessions(**_):
+    with _lock:
+        sess = [(s["id"], s["title"], len(s["messages"]), s["updated"]) for s in _state["sessions"]]
+        active = _state["active"]
+    if not sess:
+        return "暂无会话"
+    return _cap("会话列表（%d 个，切换用界面上 🗂 浮层）：\n" % len(sess) + "\n".join(
+        "· %s「%s」%d 条 · %s%s" % (sid, title or "（未命名）", n, upd,
+                                    "　← 当前" if sid == active else "")
+        for sid, title, n, upd in sess))
+
+
+def _cmd_clear():
+    with _lock:
+        _check_busy("清空会话")
+        sess = _active_session()
+        sess["messages"] = []
+        _touch(sess)
+        _persist()
+    return "已清空当前会话（会话本身保留，历史不可恢复）"
+
+
+# 注册表：fn(args_str)->str 为本地查询命令；fn=None 为会话类命令（分发器特判）。
+# 加新命令只须在此登记——snapshot 会把清单带给前端菜单，无需改前端。
+COMMANDS: dict = {
+    "/help":     {"desc": "命令帮助", "args": "", "fn": lambda a: _cmd_help()},
+    "/tasks":    {"desc": "待办清单（附 done=1 看已完成）", "args": "[done=1]",
+                  "fn": lambda a: _t_list_tasks(done=re.sub(r"(?i)^done[=:]\s*", "", a or ""))},
+    "/inbox":    {"desc": "收件箱待梳理条目", "args": "", "fn": lambda a: _t_list_inbox()},
+    "/topics":   {"desc": "主题列表＋各主题收录判据", "args": "", "fn": lambda a: _t_list_topics()},
+    "/search":   {"desc": "全库检索（md＋文件名＋PDF 正文）", "args": "<关键词>",
+                  "fn": lambda a: _t_search_library(query=a)},
+    "/sessions": {"desc": "会话列表", "args": "", "fn": lambda a: _cmd_sessions()},
+    "/new":      {"desc": "新建会话", "args": "", "fn": None},
+    "/clear":    {"desc": "清空当前会话", "args": "", "fn": None},
+    "/compact":  {"desc": "压缩会话（LLM 摘要替换旧消息，保记忆瘦身）", "args": "", "fn": None},
+}
+
+
+def commands_meta() -> list:
+    """给快照/前端的命令清单（菜单数据源）。"""
+    return [{"name": k, "desc": v["desc"], "args": v["args"]} for k, v in COMMANDS.items()]
+
+
+def _append_cmd_msg(name: str, args_str: str, ok: bool, result: str) -> None:
+    _append({"role": "tool", "name": name, "args": {"args": args_str} if args_str else {},
+             "ok": ok, "approved": None, "say": "斜杠命令", "result": _cap(result)})
+
+
+def _run_command(text: str) -> dict:
+    """斜杠命令分发：本地直接执行、不走 LLM 回合。查询类保留用户气泡并把结果
+    以工具卡入流（LLM 后续可见）；会话类命令（/new /clear /compact）不产生
+    用户气泡。/compact 是 LLM 长活——置 compacting 后转后台线程。"""
+    parts = text.split(None, 1)
+    name = parts[0].lower()
+    args_str = parts[1].strip() if len(parts) > 1 else ""
+    spec = COMMANDS.get(name)
+    if spec is None:
+        _append({"role": "user", "content": text[:4000], "ts": _now()})
+        _append_cmd_msg(name, args_str, False, "未知命令。/help 查看全部命令")
+        return snapshot_state()
+
+    if name == "/compact":
+        def _bg():
+            try:
+                compact()
+                _append_cmd_msg(name, args_str, True, "已压缩：旧消息已由 LLM 摘要替换（摘要卡置顶常驻）")
+            except ValueError as ex:
+                _append_cmd_msg(name, args_str, False, str(ex))
+            except Exception as ex:   # 网络/LLM 异常：compact 内部已复位 compacting
+                _append_cmd_msg(name, args_str, False, "压缩失败：%s" % ex)
+            finally:
+                with _lock:   # 分发器先行置位；消息不足等早期 ValueError 也要复位
+                    _state["compacting"] = False
+        with _lock:   # 让前端立即看到压缩中态
+            _state["compacting"] = True
+        threading.Thread(target=_bg, daemon=True, name="ai-chat-cmd-compact").start()
+        return snapshot_state()
+
+    if name == "/new":
+        new_session()
+        _append_cmd_msg(name, args_str, True, "已新建会话并切换")
+        return snapshot_state()
+
+    if name == "/clear":
+        _append_cmd_msg(name, args_str, True, _cmd_clear())
+        return snapshot_state()
+
+    # 查询类：保留用户气泡（LLM 历史可见用户意图），再执行
+    _append({"role": "user", "content": text[:4000], "ts": _now()})
+    with _lock:   # 空标题会话以命令名起头（会话列表可读性）
+        sess = _active_session()
+        if not sess["title"]:
+            sess["title"] = text[:24]
+    if name == "/search" and not args_str:
+        _append_cmd_msg(name, args_str, False, "缺少检索词：/search <关键词>")
+        return snapshot_state()
+    try:
+        _append_cmd_msg(name, args_str, True, str(spec["fn"](args_str)))
+    except Exception as ex:
+        _append_cmd_msg(name, args_str, False, "执行失败：%s" % ex)
+    return snapshot_state()
 
 
 # ================================================================ 系统提示词
@@ -607,14 +722,18 @@ def _check_busy(action: str) -> None:
 
 
 def send(text: str) -> dict:
-    """用户发一条消息并启动回合；running/compacting 中抛 ValueError。"""
+    """用户发一条消息并启动回合；running/compacting 中抛 ValueError。
+    斜杠命令（/tasks 等）在此拦截：本地直接执行、不要求配置 AI。"""
     text = str(text or "").strip()
     if not text:
         raise ValueError("消息不能为空")
+    with _lock:
+        _check_busy("发送消息")
+    if text.startswith("/"):
+        return _run_command(text)
     if not (config.ai_cfg()["base_url"] and config.ai_cfg()["model"]):
         raise ValueError("请先在「AI 设置」中配置 Base URL 与模型")
     with _lock:
-        _check_busy("发送消息")
         sess = _active_session()
         _state["running"] = True
         _state["turn_error"] = ""

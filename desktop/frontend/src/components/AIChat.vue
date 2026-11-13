@@ -27,6 +27,21 @@ const bodyEl = ref(null)
 const inputEl = ref(null)
 const aiOpen = ref(false)     // AI 设置弹层
 
+// ---- 抽屉双视图：💬 对话 / ✅ 待办（2026-11-13）----
+const view = ref("chat")
+// ---- 斜杠命令菜单（2026-11-13，zcode 式；命令清单来自后端 COMMANDS，加命令免改前端）----
+const cmds = ref([])
+const slashIdx = ref(0)
+const slashDismiss = ref(false)
+// ---- 待办（与待办页同源 /api/tasks，侧栏轻量视图）----
+const tasks = ref([])
+const dueStats = ref({ due_today: 0, overdue: 0, today: "" })
+const ntText = ref("")
+const ntCat = ref("daily")
+const doneOpen = ref(false)
+const CATS = { daily: ["日常", "c-daily"], research: ["科研", "c-research"], meeting: ["会议", "c-meeting"] }
+const todayStr = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+
 const configured = ref(false)
 const model = ref("")
 async function checkCfg() {
@@ -48,6 +63,7 @@ function apply(d) {
   pending.value = (d.pending && d.pending.name) ? d.pending : null   // 空对象不当 pending（确认卡常驻教训）
   turnError.value = d.turn_error || ""
   sort.value = d.sort || null
+  cmds.value = d.commands || []
 }
 
 // 进展指示：正在干什么 + 已耗时（缓解"看起来卡死"的等待感）
@@ -66,6 +82,7 @@ async function refresh() {
 async function poll() {
   nowTick.value = Date.now()   // 驱动 busyLabel 秒数跳动
   await refresh()
+  if (view.value === "tasks") fetchTasks()   // 待办视图随轮询轻量刷新（mtime 缓存读）
   if (!running.value && !pending.value && !state.aiChat.open) stopPoll()
 }
 function startPoll() { if (!timer) timer = setInterval(poll, 1200) }
@@ -87,18 +104,53 @@ function consumePre() {
   }
 }
 
-onMounted(async () => { loadMarked().catch(() => {}); consumePre() })
+onMounted(async () => { loadMarked().catch(() => {}); consumePre(); fetchTasks() })
 onUnmounted(stopPoll)
 
 // ---- 发送（IME 合成态防护：65c9743 教训） ----
 function onEnter(e) {
   if (e.isComposing || e.keyCode === 229) return
+  if (slashItems.value.length) {   // 斜杠菜单开着：Enter=选中（Shift+Enter 仍换行直发）
+    if (!e.shiftKey) { e.preventDefault(); acceptCmd(slashItems.value[slashIdx.value]) }
+    return
+  }
   if (!e.shiftKey) { e.preventDefault(); send() }
+}
+// ---- 斜杠命令菜单：输入以 / 开头且未进参数段时召出 ----
+const slashItems = computed(() => {
+  const t = input.value
+  if (!t.startsWith("/") || t.includes(" ") || slashDismiss.value || running.value || compacting.value) return []
+  const q = t.toLowerCase()
+  const hit = cmds.value.filter(c => c.name.toLowerCase().startsWith(q))
+  return hit.length ? hit : cmds.value.filter(c => c.name.toLowerCase().includes(q.slice(1)))
+})
+watch(slashItems, l => { slashIdx.value = l.length ? Math.min(slashIdx.value, l.length - 1) : 0 })
+watch(input, () => { slashDismiss.value = false })
+function onKey(e) {
+  if (e.isComposing || e.keyCode === 229) return   // IME 候选窗内的方向键不归菜单管
+  const items = slashItems.value
+  if (!items.length) return
+  if (e.key === "ArrowDown") { e.preventDefault(); slashIdx.value = (slashIdx.value + 1) % items.length }
+  else if (e.key === "ArrowUp") { e.preventDefault(); slashIdx.value = (slashIdx.value - 1 + items.length) % items.length }
+  else if (e.key === "Escape") { slashDismiss.value = true }
+  else if (e.key === "Tab") {
+    e.preventDefault()
+    const c = items[slashIdx.value]
+    input.value = c.name + (c.args ? " " : "")   // 带参命令补全后留空格，接输参数不粘连
+  }
+}
+function acceptCmd(c) {
+  if (c.args && c.args.startsWith("<")) {   // 必填参数（如 /search <关键词>）：只补全名字，继续输参数
+    input.value = c.name + " "
+    nextTick(() => inputEl.value?.focus())
+  } else {                                   // 无参/可选参（[done=1] 式）：直接执行
+    send(c.name)
+  }
 }
 async function send(text) {
   const t = String(text ?? input.value).trim()
   if (!t || running.value) return
-  if (!configured.value) { aiOpen.value = true; sendErr.value = "请先配置 AI（Base URL / Key / 模型）"; return }
+  if (!t.startsWith("/") && !configured.value) { aiOpen.value = true; sendErr.value = "请先配置 AI（Base URL / Key / 模型）"; return }
   input.value = ""
   sendErr.value = ""
   autoGrow()
@@ -111,6 +163,41 @@ async function send(text) {
 async function approve(allow) {
   try { apply(await apiPost("/api/ai/chat/approve", { allow })) } catch (e) { sendErr.value = e.message }
 }
+
+// ---- 待办侧栏视图（数据与待办页同源）----
+async function fetchTasks() {
+  try {
+    const d = await apiGet("/api/tasks")
+    applyTasks(d)
+  } catch { /* 后端未起容忍 */ }
+}
+function applyTasks(d) {
+  tasks.value = d.tasks || []
+  dueStats.value = { due_today: d.due_today || 0, overdue: d.overdue || 0, today: d.today || todayStr }
+}
+async function taskAct(body) {
+  try { applyTasks(await apiPost("/api/tasks", body)) }
+  catch (e) { sendErr.value = e.message }
+}
+function onTaskEnter(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  if (!e.shiftKey) { e.preventDefault(); addTask() }
+}
+async function addTask() {
+  const t = ntText.value.trim()
+  if (!t) return
+  ntText.value = ""
+  await taskAct({ action: "add", text: t, cat: ntCat.value })
+}
+async function removeTask(t) {
+  if (!confirm(`删除待办「${t.text}」？`)) return
+  await taskAct({ action: "remove", id: t.id })
+}
+const openTasksL = computed(() => tasks.value.filter(t => !t.done))
+const doneTasksL = computed(() => tasks.value.filter(t => t.done))
+function dueCls(t) { return !t.due ? "" : (t.due < todayStr ? "over" : (t.due === todayStr ? "today" : "")) }
+function goTodos() { state.aiChat.open = false; location.hash = "#/todos" }
+watch(view, v => { if (v === "tasks") fetchTasks() })
 
 // ---- 会话管理（harness 化，2026-11-11）----
 async function newSession() {
@@ -178,13 +265,20 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
 <template>
   <div v-if="state.aiChat.open" class="aic">
     <div class="aic-head">
-      <b>✨ AI 文献库助手</b>
-      <span v-if="model" class="chip">{{ model }}</span>
+      <div class="aic-tabs">
+        <button :class="{ on: view === 'chat' }" @click="view = 'chat'">💬 对话</button>
+        <button :class="{ on: view === 'tasks' }" @click="view = 'tasks'">✅ 待办
+          <span v-if="dueStats.overdue || dueStats.due_today" class="tk-badge">{{ dueStats.overdue + dueStats.due_today }}</span>
+        </button>
+      </div>
+      <span v-if="model && view === 'chat'" class="chip">{{ model }}</span>
       <span style="flex:1"></span>
-      <button class="ghost" title="会话列表" :class="{ on: sessOpen }" @click="sessOpen = !sessOpen">🗂</button>
-      <button class="ghost" title="新建会话" :disabled="running || compacting" @click="newSession">＋</button>
-      <button class="ghost" :title="canCompact ? '压缩会话：LLM 摘要替换旧消息，保持记忆轻量' : '消息 ≥6 条后可压缩'"
-              :disabled="!canCompact" @click="doCompact">{{ compacting ? "…" : "⚡" }}</button>
+      <template v-if="view === 'chat'">
+        <button class="ghost" title="会话列表" :class="{ on: sessOpen }" @click="sessOpen = !sessOpen">🗂</button>
+        <button class="ghost" title="新建会话" :disabled="running || compacting" @click="newSession">＋</button>
+        <button class="ghost" :title="canCompact ? '压缩会话：LLM 摘要替换旧消息，保持记忆轻量' : '消息 ≥6 条后可压缩'"
+                :disabled="!canCompact" @click="doCompact">{{ compacting ? "…" : "⚡" }}</button>
+      </template>
       <button class="ghost" title="AI 设置" @click="aiOpen = true">🤖</button>
       <button class="ghost" title="关闭" @click="state.aiChat.open = false">✕</button>
     </div>
@@ -211,7 +305,7 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
       </div>
     </div>
 
-    <div ref="bodyEl" class="aic-body">
+    <div v-if="view === 'chat'" ref="bodyEl" class="aic-body">
       <!-- 未配置引导 -->
       <div v-if="!configured" class="aic-guide">
         还没有配置 AI。点右上 🤖 填入 OpenAI 兼容 API（智谱 Coding 订阅 / OpenAI / DeepSeek / 本地 Ollama），
@@ -273,15 +367,78 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
       </div>
     </div>
 
-    <div v-if="ctxChars > 40000 && canCompact" class="aic-ctxhint">
+    <!-- ✅ 待办侧栏视图（2026-11-13）-->
+    <div v-else class="aic-body aic-tasks">
+      <div v-if="dueStats.overdue || dueStats.due_today" class="tk-duebar">
+        <span v-if="dueStats.overdue"><b class="over">{{ dueStats.overdue }}</b> 条过期</span>
+        <span v-if="dueStats.due_today" style="margin-left:10px"><b class="today">{{ dueStats.due_today }}</b> 条今天到期</span>
+        <span style="flex:1"></span>
+        <button class="ghost small-btn" @click="goTodos">去处理 →</button>
+      </div>
+
+      <div class="tk-sec">未完成 {{ openTasksL.length }}</div>
+      <div v-for="t in openTasksL" :key="t.id" class="tk-row">
+        <button class="tk-check" title="完成" @click="taskAct({ action: 'toggle', id: t.id })"></button>
+        <div class="tk-main" title="点击打开完整待办页编辑" @click="goTodos">
+          <span class="tk-text" :class="{ urg2: t.urgency === 2 }">{{ t.text }}</span>
+          <span class="tk-chips">
+            <span class="tk-cat" :class="(CATS[t.cat] || [])[1] || 'c-daily'">{{ (CATS[t.cat] || [t.cat])[0] }}</span>
+            <span v-if="t.urgency" class="tk-urg">{{ t.urgency === 2 ? "紧急" : "急" }}</span>
+            <span v-if="t.due" class="tk-duechip" :class="dueCls(t)">{{ t.due === todayStr ? "今天" : t.due.slice(5) }}</span>
+          </span>
+        </div>
+        <button class="tk-del" title="删除" @click="removeTask(t)">✕</button>
+      </div>
+      <div v-if="!openTasksL.length" class="muted small" style="padding: 4px 2px">没有未完成待办 🎉</div>
+
+      <div class="tk-sec tk-donehead" @click="doneOpen = !doneOpen">
+        已完成 {{ doneTasksL.length }} {{ doneOpen ? "▾" : "▸" }}
+      </div>
+      <template v-if="doneOpen">
+        <div v-for="t in doneTasksL.slice(0, 20)" :key="t.id" class="tk-row done">
+          <button class="tk-check on" title="重新打开" @click="taskAct({ action: 'toggle', id: t.id })">✓</button>
+          <div class="tk-main" @click="goTodos">
+            <span class="tk-text">{{ t.text }}</span>
+            <span class="muted small">{{ t.done_at }}</span>
+          </div>
+          <button class="tk-del" title="删除" @click="removeTask(t)">✕</button>
+        </div>
+        <div v-if="doneTasksL.length > 20" class="muted small">（其余 {{ doneTasksL.length - 20 }} 条略）</div>
+        <div v-if="!doneTasksL.length" class="muted small" style="padding: 4px 2px">还没有已完成的条目</div>
+      </template>
+    </div>
+
+    <div v-if="view === 'chat' && ctxChars > 40000 && canCompact" class="aic-ctxhint">
       会话较长（约 {{ Math.round(ctxChars / 1000) }}k 字符）——建议点 ⚡ 压缩，AI 记忆保留要点、响应更快
     </div>
 
-    <div class="aic-input">
+    <!-- 对话输入＋斜杠命令菜单 -->
+    <div v-if="view === 'chat'" class="aic-input" style="position:relative">
+      <div v-if="slashItems.length" class="slash-menu">
+        <div class="slash-list">
+          <div v-for="(c, i) in slashItems" :key="c.name" class="slash-item" :class="{ on: i === slashIdx }"
+               @mousedown.prevent="acceptCmd(c)" @mousemove="slashIdx = i">
+            <b>{{ c.name }}</b><span v-if="c.args" class="slash-args">{{ c.args }}</span>
+            <span class="slash-desc">{{ c.desc }}</span>
+          </div>
+        </div>
+        <div class="slash-hint">↑↓ 选择 · Tab 补全 · Enter 执行 · Esc 关闭</div>
+      </div>
       <textarea ref="inputEl" v-model="input" rows="1" :disabled="running || compacting"
-                placeholder="对 AI 说点什么…（Enter 发送，Shift+Enter 换行）"
-                @keydown.enter="onEnter" @input="autoGrow"></textarea>
+                placeholder="对 AI 说点什么…（/ 召出命令，Enter 发送，Shift+Enter 换行）"
+                @keydown.enter="onEnter" @keydown="onKey" @input="autoGrow"></textarea>
       <button class="send-btn" :disabled="running || compacting || !input.trim()" @click="send()">发送</button>
+    </div>
+
+    <!-- 待办快捷添加 -->
+    <div v-else class="aic-input tk-addbar">
+      <div class="tk-cats">
+        <button v-for="(v, k) in CATS" :key="k" class="tk-catbtn" :class="[v[1], { on: ntCat === k }]"
+                @click="ntCat = k">{{ v[0] }}</button>
+      </div>
+      <input v-model="ntText" placeholder="记一条待办…（Enter 添加，完整编辑去待办页）"
+             @keydown.enter="onTaskEnter" />
+      <button class="send-btn" :disabled="!ntText.trim()" @click="addTask">＋</button>
     </div>
 
     <AISettings :show="aiOpen" @close="aiOpen = false" @saved="checkCfg()" />
@@ -393,4 +550,75 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
 .chip { font-size: 11.5px; border-radius: 999px; padding: 2px 9px; white-space: nowrap;
   background: var(--bg); color: var(--text-2); border: 1px solid var(--border); }
 .muted { color: var(--text-3); }
+
+/* ---- 抽屉双标签（对话/待办）---- */
+.aic-tabs { display: flex; gap: 2px; background: var(--bg-inset, var(--bg)); border-radius: 10px; padding: 2px; }
+.aic-tabs button { border: none; background: transparent; color: var(--text-2); font-size: 13px;
+  padding: 5px 12px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; gap: 5px; }
+.aic-tabs button.on { background: var(--bg-card); color: var(--primary); font-weight: 700;
+  box-shadow: var(--shadow-1, 0 1px 4px rgba(0,0,0,.1)); }
+.tk-badge { background: var(--danger, #d04); color: #fff; font-size: 10.5px; border-radius: 999px;
+  min-width: 17px; height: 17px; line-height: 17px; text-align: center; padding: 0 4px; }
+
+/* ---- 待办侧栏视图 ---- */
+.aic-tasks { gap: 6px; }
+.tk-duebar { display: flex; align-items: center; font-size: 12.5px; padding: 7px 10px; border-radius: 9px;
+  background: var(--warn-soft, #ffb02015); color: var(--text-2); }
+.tk-duebar .over { color: var(--danger, #d04); }
+.tk-duebar .today { color: var(--warn, #c07800); }
+.tk-sec { font-size: 12px; color: var(--text-3); margin-top: 6px; }
+.tk-donehead { cursor: pointer; user-select: none; }
+.tk-donehead:hover { color: var(--text-1, var(--text)); }
+.tk-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 6px; border-radius: 9px; }
+.tk-row:hover { background: var(--bg-hover, var(--bg)); }
+.tk-row.done .tk-text { color: var(--text-3); text-decoration: line-through; }
+.tk-check { width: 17px; height: 17px; min-width: 17px; margin-top: 2px; border-radius: 5px; cursor: pointer;
+  border: 1.5px solid var(--border-strong, var(--border)); background: transparent; color: #fff;
+  font-size: 11px; line-height: 1; display: flex; align-items: center; justify-content: center; }
+.tk-check:hover { border-color: var(--ok, #4a8); }
+.tk-check.on { background: var(--ok, #4a8); border-color: var(--ok, #4a8); }
+.tk-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; cursor: pointer; }
+.tk-text { font-size: 13px; line-height: 1.5; word-break: break-word; }
+.tk-text.urg2 { font-weight: 700; }
+.tk-chips { display: flex; gap: 5px; flex-wrap: wrap; }
+.tk-cat { font-size: 10.5px; border-radius: 5px; padding: 1px 6px; color: #fff; }
+.c-daily { background: #3a7bd5; }
+.c-research { background: #8250c0; }
+.c-meeting { background: #c07800; }
+.tk-urg { font-size: 10.5px; border-radius: 5px; padding: 1px 6px; background: var(--danger, #d04); color: #fff; }
+.tk-duechip { font-size: 10.5px; border-radius: 5px; padding: 1px 6px;
+  background: var(--bg-inset, var(--bg)); color: var(--text-3); border: 1px solid var(--border); }
+.tk-duechip.today { color: var(--warn, #c07800); border-color: var(--warn, #c07800); }
+.tk-duechip.over { color: var(--danger, #d04); border-color: var(--danger, #d04); font-weight: 700; }
+.tk-del { border: none; background: transparent; cursor: pointer; color: var(--text-3);
+  font-size: 12px; padding: 3px 6px; border-radius: 6px; visibility: hidden; }
+.tk-row:hover .tk-del { visibility: visible; }
+.tk-del:hover { color: var(--danger, #d04); background: color-mix(in srgb, #d04 10%, transparent); }
+
+/* 待办快捷添加条 */
+.tk-addbar { flex-wrap: wrap; }
+.tk-addbar input { flex: 1; min-width: 150px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg); color: var(--text); padding: 8px 11px; font-size: 13px; font-family: inherit; }
+.tk-addbar input:focus { border-color: var(--primary); outline: none; }
+.tk-cats { display: flex; gap: 5px; width: 100%; }
+.tk-catbtn { border: 1px solid var(--border); background: transparent; color: var(--text-2);
+  font-size: 11.5px; border-radius: 999px; padding: 2px 11px; cursor: pointer; }
+.tk-catbtn.on { color: #fff; font-weight: 700; }
+.tk-catbtn.c-daily.on { background: #3a7bd5; border-color: #3a7bd5; }
+.tk-catbtn.c-research.on { background: #8250c0; border-color: #8250c0; }
+.tk-catbtn.c-meeting.on { background: #c07800; border-color: #c07800; }
+
+/* ---- 斜杠命令菜单 ---- */
+.slash-menu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; z-index: 20;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+  box-shadow: var(--shadow-2, 0 8px 24px rgba(0,0,0,.18)); max-height: 300px;
+  display: flex; flex-direction: column; }
+.slash-list { overflow-y: auto; }   /* 只滚命令区；提示条钉底不被卷走 */
+.slash-item { display: flex; align-items: baseline; gap: 8px; padding: 7px 12px; font-size: 12.5px; cursor: pointer; }
+.slash-item.on { background: var(--primary-soft, var(--bg-hover, var(--bg))); }
+.slash-item b { color: var(--primary); white-space: nowrap; }
+.slash-args { color: var(--text-3); font-size: 11.5px; white-space: nowrap; }
+.slash-desc { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.slash-hint { padding: 5px 12px; font-size: 11px; color: var(--text-3);
+  border-top: 1px solid var(--border); background: var(--bg-inset, var(--bg)); }
 </style>
