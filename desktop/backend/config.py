@@ -22,12 +22,10 @@ _config_cache: dict | None = None
 
 
 def user_config_dir() -> Path:
-    """每用户配置目录；环境变量仅供便携运行与隔离测试覆盖。"""
-    override = os.environ.get("LITLIB_CONFIG_DIR", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-    return base / "ReKang" / "LitLib"
+    """每用户配置目录；环境变量仅供便携运行与隔离测试覆盖。
+    Windows=LOCALAPPDATA，macOS=~/Library/Application Support。"""
+    from backend import platform
+    return platform.user_config_dir()
 
 
 def user_config_file() -> Path:

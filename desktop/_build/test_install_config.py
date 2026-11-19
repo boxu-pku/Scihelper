@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from backend import config, platform_win
+from backend import config, platform
 
 
 class InstallConfigTests(unittest.TestCase):
@@ -60,8 +61,8 @@ class InstallConfigTests(unittest.TestCase):
 
     def test_frozen_float_command_has_no_python_script(self):
         with mock.patch.object(config, "FROZEN", True):
-            command = platform_win.launcher_command("--float")
-            self.assertEqual(command[0], platform_win.sys.executable)
+            command = platform.launcher_command("--float")
+            self.assertEqual(command[0], sys.executable)
             self.assertEqual(command[1:], ["--float"])
             self.assertNotIn("launcher.py", command)
 

@@ -10,7 +10,7 @@ from datetime import date
 
 from fastapi import APIRouter, Request
 
-from backend import config, platform_win
+from backend import config, platform
 from backend.domain import data
 from backend.litjson import lit_json
 
@@ -84,7 +84,6 @@ def _open_task_link(tid):
     相对路径=库内（safe_realpath + WPS）；绝对路径=本机（存在性校验 + 系统默认程序）。
     """
     import os
-    from backend.platform_win import open_folder, open_with_wps
     from backend.safepath import safe_realpath
     with data._lock:
         task = next((t for t in data.load().get("tasks", []) if t.get("id") == tid), None)
@@ -98,72 +97,48 @@ def _open_task_link(tid):
         if not os.path.exists(full):
             raise ValueError("路径不存在: " + link)
         if os.path.isdir(full):
-            ok, err = open_folder(full)
+            ok, err = platform.open_folder(full)
             return {"ok": ok, "error": err}
-        try:
-            os.startfile(full)   # 库外文件：系统默认程序（不强制 WPS）
-            return {"ok": True, "error": ""}
-        except OSError as e:
-            return {"ok": False, "error": str(e)}
+        ok, err = platform.open_path(full)   # 库外文件：系统默认程序（不强制 WPS）
+        return {"ok": ok, "error": err}
     full = safe_realpath(link)
     if not full or not os.path.exists(full):
         raise ValueError("库内路径不存在: " + link)
     if os.path.isdir(full):
-        ok, err = open_folder(full)
+        ok, err = platform.open_folder(full)
         return {"ok": ok, "error": err}
-    ok, err = open_with_wps(full)
+    ok, err = platform.open_with_wps(full)
     return {"ok": ok, "error": err}
 
 
 @router.get("/api/pickfile")
 def api_pickfile(request: Request):
-    """系统文件/文件夹选择对话框（结果链接指向库外用）。
+    """系统文件/文件夹选择对话框（结果链接指向库外用，平台无关）。
 
-    独立 PowerShell 进程弹 WinForms 对话框（-STA），服务进程零风险。
-    取消/超时返回空路径。?type=dir 为文件夹选择。
+    取消/超时返回空路径。?type=dir 为文件夹选择；multi=1 多选；
+    filter=all 时全部文件优先（否则 PDF 优先）。
     """
-    import subprocess
     kind = request.query_params.get("type") or "file"
     if kind == "dir":
-        path = platform_win.pick_directory()
+        path = platform.pick_directory()
         return lit_json({"path": path, "paths": [path] if path else []})
 
-    dpi = ("Add-Type -MemberDefinition '[DllImport(\"user32.dll\")]"
-           " public static extern bool SetProcessDPIAware();' -Name Native -Namespace Win;"
-           " [Win.Native]::SetProcessDPIAware() | Out-Null; ")
-    multi = "$d.Multiselect = $true;" if request.query_params.get("multi") == "1" else ""
-    # 待办结果链接可选任意成果文件；收件箱仍默认 PDF 优先。filter 只切换固定白名单文案。
-    file_filter = ("所有文件|*.*|PDF 文献|*.pdf" if request.query_params.get("filter") == "all"
-                   else "PDF 文献|*.pdf|所有文件|*.*")
-    ps = (dpi
-          + "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
-          "$d = New-Object System.Windows.Forms.OpenFileDialog;"
-          "$d.Title = '选择文件'; $d.CheckFileExists = $true;" + multi +
-          "$d.Filter = '" + file_filter + "';"
-          "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
-          "{ $d.FileNames | ForEach-Object { Write-Output $_ } }")
-    try:
-        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
-                           capture_output=True, text=True, timeout=600,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        lines = [l.strip() for l in (r.stdout or "").strip().splitlines() if l.strip()]
-        path = lines[-1] if lines else ""
-    except Exception:
-        path, lines = "", []
+    multi = request.query_params.get("multi") == "1"
+    pdf_first = request.query_params.get("filter") != "all"
+    lines = platform.pick_files("选择文件", multi=multi, pdf_first=pdf_first)
+    path = lines[-1] if lines else ""
     return lit_json({"path": path, "paths": lines})   # paths=多选全集（收件箱批量导入用）
 
 
 # ------------------------------------------------ 悬浮窗开机自启（2026-11-01）
 
-_AS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-_AS_NAME = "LitTodoFloat"
-
-
 def _as_cmd() -> str:
-    """安装版直接运行 exe；源码版保留 VBS 隐形启动链。"""
+    """安装版直接运行 exe；源码版 Windows 走 VBS 隐形链、macOS 走 launcher。"""
     if config.FROZEN:
         import subprocess
-        return subprocess.list2cmdline(platform_win.launcher_command("--float"))
+        return subprocess.list2cmdline(platform.launcher_command("--float"))
+    if platform.IS_MAC:
+        return " ".join(platform.launcher_command("--float"))
     vbs = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", "待办悬浮窗.vbs"))
     if not os.path.isfile(vbs):
         raise ValueError("找不到 待办悬浮窗.vbs")
@@ -172,36 +147,21 @@ def _as_cmd() -> str:
 
 @router.get("/api/float/autostart")
 def api_float_autostart_get():
-    """查询悬浮窗开机自启状态（HKCU Run 键）。"""
+    """查询悬浮窗开机自启状态（Windows=HKCU Run，macOS=launchd plist）。"""
     try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AS_KEY) as k:
-            cmd, _ = winreg.QueryValueEx(k, _AS_NAME)
-        return lit_json({"enabled": True, "cmd": cmd})
-    except FileNotFoundError:
-        return lit_json({"enabled": False, "cmd": ""})
+        return lit_json(platform.autostart_get())
     except OSError as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
 
 
 @router.post("/api/float/autostart")
 async def api_float_autostart_post(request: Request):
-    """开/关悬浮窗开机自启：写/删 HKCU Run 键（当前用户，无需管理员）。"""
+    """开/关悬浮窗开机自启（当前用户，无需管理员）。"""
     try:
         b = await _body(request)
-        import winreg
         if b.get("on"):
-            cmd = _as_cmd()
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AS_KEY, 0,
-                                winreg.KEY_SET_VALUE) as k:
-                winreg.SetValueEx(k, _AS_NAME, 0, winreg.REG_SZ, cmd)
-            return lit_json({"ok": True, "enabled": True, "cmd": cmd})
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AS_KEY, 0,
-                            winreg.KEY_SET_VALUE) as k:
-            winreg.DeleteValue(k, _AS_NAME)
-        return lit_json({"ok": True, "enabled": False, "cmd": ""})
-    except FileNotFoundError:
-        return lit_json({"ok": True, "enabled": False, "cmd": ""})   # 删不存在的键=已关
+            return lit_json(platform.autostart_set(True, _as_cmd()))
+        return lit_json(platform.autostart_set(False))
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
 

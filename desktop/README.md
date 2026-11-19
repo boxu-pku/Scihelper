@@ -83,6 +83,41 @@ _build/         图标 + PyInstaller spec + Inno Setup 脚本 + 一键构建/隔
 dist/           onedir、文献库_Setup.exe 与 SHA-256 文件（.gitignore 排除）
 ```
 
+## macOS 版（跨平台）
+
+软件已平台抽象化：`backend/platform.py` 是统一门面，`platform_win.py` / `platform_mac.py`
+分别是 Windows 与 macOS 实现，业务代码不再直接碰 Win32。前端（Vue 静态资源）与后端
+核心（FastAPI/domain）两平台共用；pywebview 在 macOS 用系统自带 WKWebView，无需额外控件。
+
+**构建（必须在 macOS 上，PyInstaller 不能交叉编译）：**
+
+```bash
+cd desktop
+bash _build/build_macos.sh            # 产出 dist/文献库.app + dist/文献库_macOS.dmg
+# 本地开发验证（源码运行）：
+.venv-build/bin/python launcher.py --headless
+```
+
+构建脚本自动装依赖、按需重新构建前端、生成 `.app`（ad-hoc 签名）与 DMG。
+分发给他人前需 Developer ID 签名 + 公证（notarization）以绕过 Gatekeeper：
+
+```bash
+SIGN_IDENTITY="Developer ID Application: 你的名字 (TEAMID)" bash _build/build_macos.sh
+```
+
+**云端构建（无需本地 Mac）：** 推送 `v*` 标签或在 Actions 手动触发
+`.github/workflows/build-macos.yml`，用 `macos-14` runner 构建，产物上传 Artifact；
+带标签/勾选 release 时自动发到 GitHub Release。下载的 DMG 若被 Gatekeeper 拦截，
+右键→打开即可（未公证的 ad-hoc 签名属正常现象）。
+
+**平台能力对照：**
+- 配置目录：Windows `LOCALAPPDATA` / macOS `~/Library/Application Support/ReKang/LitLib`
+- 文件/目录对话框：Windows WinForms PowerShell / macOS AppleScript
+- 打开文件：Windows WPS 优先 / macOS WPS 或系统默认程序
+- 悬浮窗置顶：pywebview `on_top`（两平台共用）
+- 开机自启：Windows HKCU Run / macOS launchd plist
+- 图标：Windows `.ico` / macOS `.icns`
+
 ## 已知边界（详见《软件化升级方案_2026-10-26.md》注记）
 
 - 安装包采用 PyInstaller **onedir + Inno Setup**，构建环境固定 Python 3.12；

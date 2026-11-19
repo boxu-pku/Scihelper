@@ -11,7 +11,8 @@ from fastapi import APIRouter, Request, Response
 
 from backend.domain import journal, scanner
 from backend.litjson import lit_json, qp
-from backend.platform_win import open_folder, open_with_wps
+from backend import platform
+open_folder, open_with_wps = platform.open_folder, platform.open_with_wps
 from backend.safepath import safe_any_path, safe_realpath
 
 router = APIRouter()

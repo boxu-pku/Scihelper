@@ -376,12 +376,11 @@ async def api_float():
     悬浮窗自连本服务；已是悬浮窗进程时由前端禁用入口（防套娃）。"""
     try:
         import subprocess
-        from backend import platform_win
-        subprocess.Popen(platform_win.launcher_command("--float"),
-                         creationflags=platform_win.detached_flags(),
-                         cwd=str(platform_win.launcher_cwd()),
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
+        from backend import platform
+        platform.popen_detached(platform.launcher_command("--float"),
+                                cwd=str(platform.launcher_cwd()),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
         return lit_json({"ok": True})
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)

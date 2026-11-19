@@ -1,0 +1,66 @@
+name: Build macOS app
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish as GitHub Release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install create-dmg
+        run: brew install create-dmg
+
+      - name: Build app + DMG
+        working-directory: desktop
+        env:
+          SKIP_SIGN: '1'
+        run: bash _build/build_macos.sh
+
+      - name: Verify app launches (headless smoke test)
+        working-directory: desktop
+        run: |
+          .venv-build/bin/python _build/smoke_packaged.py "dist/文献库/文献库.app/Contents/MacOS/文献库"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: 文献库_macOS
+          path: |
+            desktop/dist/文献库_macOS.dmg
+            desktop/dist/文献库_macOS.dmg.sha256.txt
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            desktop/dist/文献库_macOS.dmg
+            desktop/dist/文献库_macOS.dmg.sha256.txt

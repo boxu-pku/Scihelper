@@ -94,20 +94,20 @@ def rn_start():
     if now - _starting_at < 15:
         return lit_json({"ok": True, "running": False, "starting": True, "web": WEB_URL})
     _starting_at = now
+    from backend import platform
     root = _rn_root()
-    py = root / ".venv" / "Scripts" / "python.exe"
+    # Windows venv=Scripts/python.exe；macOS venv=bin/python
+    subdir, exe = ("bin", "python") if platform.IS_MAC else ("Scripts", "python.exe")
+    py = root / ".venv" / subdir / exe
     if not py.is_file():
         return lit_json({"ok": False, "error": "researchnote/.venv 不存在——需先安装依赖（见 researchnote/README_集成说明.md）"}, 500)
     env = {**os.environ, "RESEARCHAPP_DATA_DIR": str(_data_dir())}
     log = open(root / "rn_embed.log", "ab")
     try:
-        subprocess.Popen(
+        platform.popen_detached(
             [str(py), "-m", "backend.researchapp.cli", "start",
              "--host", "127.0.0.1", "--web-port", str(WEB_PORT), "--api-port", str(API_PORT)],
             cwd=str(root), env=env,
-            creationflags=(getattr(subprocess, "DETACHED_PROCESS", 0)
-                           | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                           | getattr(subprocess, "CREATE_NO_WINDOW", 0)),
             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
         )
     finally:

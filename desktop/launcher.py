@@ -20,7 +20,7 @@ import time
 
 import uvicorn
 
-from backend import config, platform_win
+from backend import config, platform
 
 
 def _log(message: str, *, error: bool = False) -> None:
@@ -34,12 +34,17 @@ def _log(message: str, *, error: bool = False) -> None:
 
 
 def _alert(msg: str) -> None:
-    """无控制台场景（pythonw/双击 bat）的可见错误提示。"""
-    try:
-        import ctypes
-        ctypes.windll.user32.MessageBoxW(0, msg, "文献库", 0x10)
-    except Exception:
-        pass
+    """无控制台场景（pythonw/.app）的可见错误提示（平台无关）。"""
+    platform.alert(msg)
+
+
+def _app_icon() -> str | None:
+    """按平台返回应用图标路径；文件不存在时返回 None。"""
+    name = "app.icns" if platform.IS_MAC else "app.ico"
+    ico = config.resource_path("_build", name)
+    if not ico.is_file() and not platform.IS_MAC:
+        ico = config.resource_path("_build", "app.icns")
+    return str(ico) if ico.is_file() else None
 
 
 def _ensure_library(*, headless: bool = False) -> Path:
@@ -49,22 +54,14 @@ def _ensure_library(*, headless: bool = False) -> Path:
     except Exception as exc:
         if headless:
             raise RuntimeError(str(exc)) from exc
-    import ctypes
     while True:
-        choice = ctypes.windll.user32.MessageBoxW(
-            0,
-            "第一次使用需要设置文献库位置。\n\n"
-            "【是】选择已有文献库（其中已有“文献PDF”和“我的笔记”）\n"
-            "【否】在一个空文件夹中新建空白文献库\n"
-            "【取消】退出软件",
-            "文献库 · 首次设置", 0x03 | 0x40,   # MB_YESNOCANCEL | MB_ICONINFORMATION
-        )
-        if choice == 2:   # IDCANCEL
+        choice = platform.ask_library_choice()
+        if choice == "cancel":
             raise SystemExit(0)
-        create = choice == 7   # IDNO；IDYES=6 表示选择已有库
+        create = choice == "no"
         while True:
             title = "选择空文件夹以新建文献库" if create else "选择已有研究文献库"
-            selected = platform_win.pick_directory(title, allow_new=create)
+            selected = platform.pick_directory(title, allow_new=create)
             if not selected:
                 raise SystemExit(0)
             try:
@@ -80,16 +77,14 @@ def _attach_main_window(host: str, port: int) -> None:
     不影响宿主服务（悬浮窗继续可用）。URL 不带 ?app=1——避免心跳看门狗在
     关窗后把宿主悬浮窗进程一并退出。"""
     import webview
-    import ctypes
     ui = config.ui_cfg()
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReKang.LitLib")
+    platform.set_app_id("ReKang.LitLib")
     window = webview.create_window(ui["title"], "http://%s:%d/" % (host, port),
                                    width=ui["width"], height=ui["height"],
                                    min_size=(ui["min_width"], ui["min_height"]),
                                    maximized=True)
     window.events.closed += lambda: os._exit(0)
-    ico = config.resource_path("_build", "app.ico")
-    webview.start(icon=str(ico) if ico.is_file() else None)
+    webview.start(icon=_app_icon())
     os._exit(0)
 
 
@@ -113,52 +108,24 @@ def _activate_running(host: str, port: int) -> bool:
             "probe-fail: " + traceback.format_exc(), encoding="utf-8")
         return False
     try:
-        import ctypes
-        from ctypes import wintypes
-        u32 = ctypes.windll.user32
-        hit = ctypes.c_void_p()
-        # 主窗口标题（config [ui] title，默认「文献库」）。必须**完全相等**匹配：
-        # 子串匹配会误命中悬浮窗「文献库待办」，以及任何标题含「文献库」的窗口
-        # （实测用户开着的「研究文献库 - 文件资源管理器」被置顶，主界面反而弹不出，
-        # 2026-11-04 两连踩）。前端从不改 document.title，主窗标题恒等于 config 值。
+        # 主窗口标题（config [ui] title，默认「文献库」）。平台抽象以应用名/窗口标题
+        # 精确激活；macOS 上按进程名，Windows 上按 HWND 精确标题，避免误命中悬浮窗。
         try:
             main_title = str(config.ui_cfg().get("title", "文献库"))
         except Exception:
             main_title = "文献库"
 
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def _cb(hwnd, _):
-            # 只读取服务进程的窗口：对其他无响应进程调用 GetWindowTextW 可能永久阻塞。
-            if server_pid:
-                owner = wintypes.DWORD()
-                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-                if owner.value != server_pid:
-                    return True
-            n = u32.GetWindowTextLengthW(hwnd)
-            if n > 0 and u32.IsWindowVisible(hwnd):
-                buf = ctypes.create_unicode_buffer(n + 1)
-                u32.GetWindowTextW(hwnd, buf, n + 1)
-                if buf.value == main_title:
-                    hit.value = hwnd
-                    return False
+        if platform.activate_window(main_title, server_pid):
+            Path(config.desktop_data_dir() / "activate.log").write_text(
+                "activated window", encoding="utf-8")
             return True
-
-        u32.EnumWindows(_cb, 0)
-        if not hit.value:
-            # 服务在但主窗口不在（常态而非异常态：开机自启的悬浮窗会自起服务占住端口）：
-            # 附加一个 pywebview 主窗口指向现有服务，而非开浏览器标签。
-            try:
-                _attach_main_window(host, port)   # 阻塞至关窗，内部 os._exit
-            except Exception:
-                import webbrowser
-                webbrowser.open("http://%s:%d/" % (host, port))
-            return True
-        u32.ShowWindow(wintypes.HWND(hit.value), 9)      # SW_RESTORE（最小化则还原）
+        # 服务在但主窗口不在（常态：开机自启的悬浮窗会自起服务占住端口）：
+        # 附加一个 pywebview 主窗口指向现有服务，而非开浏览器标签。
         try:
-            u32.SetForegroundWindow(wintypes.HWND(hit.value))
+            _attach_main_window(host, port)   # 阻塞至关窗，内部 os._exit
         except Exception:
-            pass
-        Path(config.desktop_data_dir() / "activate.log").write_text("activated hwnd", encoding="utf-8")
+            import webbrowser
+            webbrowser.open("http://%s:%d/" % (host, port))
         return True
     except Exception:
         Path(config.desktop_data_dir() / "activate.log").write_text(
@@ -180,33 +147,8 @@ def _probe_desktop(host: str, port: int) -> bool:
 
 
 def _topmost_window(title_keyword: str, delay: float = 2.0) -> None:
-    """延时后把标题含关键字的可见窗口置顶（HWND_TOPMOST，悬浮小窗用）。"""
-    def _run():
-        time.sleep(delay)
-        try:
-            import ctypes
-            from ctypes import wintypes
-            u32 = ctypes.windll.user32
-            hit = ctypes.c_void_p()
-
-            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-            def _cb(hwnd, _):
-                n = u32.GetWindowTextLengthW(hwnd)
-                if n > 0 and u32.IsWindowVisible(hwnd):
-                    buf = ctypes.create_unicode_buffer(n + 1)
-                    u32.GetWindowTextW(hwnd, buf, n + 1)
-                    if title_keyword in buf.value:
-                        hit.value = hwnd
-                        return False
-                return True
-
-            u32.EnumWindows(_cb, 0)
-            if hit.value:
-                u32.SetWindowPos(wintypes.HWND(hit.value), wintypes.HWND(-1),
-                                 0, 0, 0, 0, 0x0003)   # HWND_TOPMOST | SWP_NOMOVE | SWP_NOSIZE
-        except Exception:
-            pass
-    threading.Thread(target=_run, daemon=True).start()
+    """延时后把悬浮小窗置顶（平台抽象）。"""
+    platform.bring_float_to_front(title_keyword, delay)
 
 
 class _FloatApi:
@@ -220,7 +162,9 @@ class _FloatApi:
 
     @staticmethod
     def _find_hwnd():
-        """按精确标题找悬浮窗 HWND（置顶/智能缩放共用）。"""
+        """按精确标题找悬浮窗 HWND（仅 Windows；macOS 返回 None）。"""
+        if platform.IS_MAC:
+            return None
         import ctypes
         from ctypes import wintypes
         u32 = ctypes.windll.user32
@@ -241,6 +185,10 @@ class _FloatApi:
         return hit.value or None
 
     def _set_top(self, top: bool) -> None:
+        if platform.IS_MAC:
+            platform.make_window_topmost(self._win, top)
+            self._top = top
+            return
         import ctypes
         from ctypes import wintypes
         u32 = ctypes.windll.user32
@@ -251,13 +199,12 @@ class _FloatApi:
         self._top = top
 
     def _smart_resize(self, w: int, h: int) -> None:
-        """缩放并把窗口夹回所在显示器的工作区内（2026-11-01 用户需求：
-        球贴桌面右/下边缘展开不得越界）。
-        尺寸必须交给 pywebview resize——其入参是逻辑像素，内部乘 _scale 转
-        物理（裸 SetWindowPos 传物理像素，高 DPI 屏上卡片会缩小，当日回归
-        即此因）；Win32 只做 move-only 的"夹回工作区"（物理像素、同进程
-        DPI 感知一致）。取 MonitorFromWindow→GetMonitorInfoW 的 rcWork
-        （多显示器各自正确）。异常时退回裸 resize。"""
+        """缩放并把窗口夹回工作区。
+        macOS：交给 pywebview resize（WKWebView 自行处理屏幕边界）。
+        Windows：保留 Win32 多显示器工作区夹取（逻辑/物理像素与 DPI 一致性）。"""
+        if platform.IS_MAC:
+            platform.float_resize(self._win, w, h)
+            return
         try:
             import ctypes
             from ctypes import wintypes
@@ -275,14 +222,12 @@ class _FloatApi:
             if not hwnd or not self._win:
                 raise OSError("悬浮窗不可见（找不到 HWND）")
             if u32.IsIconic(wintypes.HWND(hwnd)):
-                u32.ShowWindow(wintypes.HWND(hwnd), 9)   # SW_RESTORE：最小化态先恢复再定位
-            # 1) 尺寸：pywebview 语义（逻辑像素 → 物理，与 create_window 同源）
+                u32.ShowWindow(wintypes.HWND(hwnd), 9)
             self._win.resize(w, h)
-            # 2) 位置：贴边时夹回工作区（move-only，不动尺寸）
             wr = _RECT()
             if not u32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(wr)):
                 raise OSError("GetWindowRect 失败")
-            hmon = u32.MonitorFromWindow(wintypes.HWND(hwnd), 1)   # MONITOR_DEFAULTTONEAREST
+            hmon = u32.MonitorFromWindow(wintypes.HWND(hwnd), 1)
             mi = _MONINFO()
             mi.cbSize = ctypes.sizeof(_MONINFO)
             if not u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
@@ -292,8 +237,7 @@ class _FloatApi:
             x = max(wa.left, min(wr.left, wa.right - ww))
             y = max(wa.top, min(wr.top, wa.bottom - wh))
             if (x, y) != (wr.left, wr.top):
-                u32.SetWindowPos(wintypes.HWND(hwnd), None, x, y, 0, 0,
-                                 0x0005)   # SWP_NOSIZE | SWP_NOZORDER
+                u32.SetWindowPos(wintypes.HWND(hwnd), None, x, y, 0, 0, 0x0005)
         except Exception:
             try:
                 if self._win:
@@ -349,18 +293,16 @@ def _run_float(host: str, port: int) -> None:
     url = "http://%s:%d/" % (host, port)
     try:
         import webview
-        import ctypes
-        # 独立 AppUserModelID：与主窗口分开分组，任务栏独立小图标
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReKang.LitLib.Float")
+        # 独立 AppUserModelID：与主窗口分开分组（仅 Windows 有意义）
+        platform.set_app_id("ReKang.LitLib.Float")
         api = _FloatApi(url)
         window = webview.create_window("文献库待办", url + "#/todofloat", js_api=api,
                                        width=400, height=640, min_size=(78, 78),
-                                       frameless=True)
+                                       frameless=True, on_top=True)
         api._win = window
         window.events.closed += lambda: os._exit(0)
-        ico = config.resource_path("_build", "app.ico")
         _topmost_window("文献库待办")
-        webview.start(icon=str(ico) if ico.is_file() else None)
+        webview.start(icon=_app_icon())
     except Exception:
         import traceback
         try:
@@ -396,11 +338,10 @@ def main() -> None:
         # 无窗口；pythonw 在本机各种启动方式下均不稳定）。GUI 窗口照常创建。
         # 2026-10-27：透传其余参数（--float 等），悬浮窗也能走隐形自举链。
         try:
-            child = subprocess.Popen(
-                platform_win.launcher_command(
+            child = platform.popen_detached(
+                platform.launcher_command(
                     *[a for a in sys.argv[1:] if a != "--bootstrap"]),
-                creationflags=platform_win.detached_flags(),
-                cwd=str(platform_win.launcher_cwd()),
+                cwd=str(platform.launcher_cwd()),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             Path(config.desktop_data_dir() / "bootstrap.log").write_text(
@@ -466,13 +407,9 @@ def main() -> None:
                                            min_size=(ui["min_width"], ui["min_height"]),
                                            maximized=True)   # 启动即最大化；width/height 保留为还原尺寸
             window.events.closed += lambda: setattr(server, "should_exit", True)
-            # 任务栏图标：声明独立 AppUserModelID（否则与 python.exe 分组、显示进程
-            # exe 图标），配合 start(icon=) 的窗口大/小图标 → 任务栏显示我们的图标
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReKang.LitLib")
-            # 应用图标（窗口左上角 + 任务栏；否则继承 python.exe 的图标）
-            ico = config.resource_path("_build", "app.ico")
-            webview.start(icon=str(ico) if ico.is_file() else None)
+            # 任务栏/Dock 图标：独立 AppUserModelID（Windows）+ start(icon=) 窗口图标
+            platform.set_app_id("ReKang.LitLib")
+            webview.start(icon=_app_icon())
             # webview.start() 返回 = 窗口已关闭：整进程退出（正牌桌面语义，即时）
             server.should_exit = True
             t.join(timeout=3)
@@ -487,32 +424,9 @@ def main() -> None:
                 pass
             _log("[launcher] pywebview 失败，改用 Edge 应用窗口", error=True)
 
-    def _find_browser() -> str | None:
-        for exe in ("msedge", "chrome"):
-            import shutil
-            w = shutil.which(exe)
-            if w:
-                return w
-        for c in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-                  r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-                  r"C:\Program Files\Google\Chrome\Application\chrome.exe"):
-            if os.path.isfile(c):
-                return c
-        return None
-
-    browser = _find_browser()
-    if browser:
-        _log("[launcher] 应用窗口: %s" % browser)
-        # 软件窗口标记 ?app=1：前端据此启用心跳看门狗（点 ✕ 即完全退出）
-        target = url + "/?app=1"
-        params = '--app="' + target + '" --window-size=1440,900'
-        import ctypes
-        # ShellExecuteW 系统原生启动（url 为本进程自建 127.0.0.1 地址，非外部输入）
-        ctypes.windll.shell32.ShellExecuteW(0, "open", browser, params, None, 1)
-    else:
-        _log("[launcher] 未找到 Edge/Chrome，用默认浏览器", error=True)
-        import webbrowser
-        webbrowser.open(url)
+    # 软件窗口标记 ?app=1：前端据此启用心跳看门狗（点 ✕ 即完全退出）
+    _log("[launcher] 应用窗口回退（平台抽象）")
+    platform.open_browser_window(url + "/?app=1")
     try:
         while t.is_alive():
             time.sleep(3600)
