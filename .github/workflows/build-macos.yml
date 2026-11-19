@@ -46,7 +46,7 @@ jobs:
       - name: Verify app launches (headless smoke test)
         working-directory: desktop
         run: |
-          .venv-build/bin/python _build/smoke_packaged.py "dist/文献库/文献库.app/Contents/MacOS/文献库"
+          .venv-build/bin/python _build/smoke_packaged.py "dist/文献库.app/Contents/MacOS/文献库"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
