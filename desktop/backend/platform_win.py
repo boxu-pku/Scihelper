@@ -1,12 +1,16 @@
-"""backend/platform_win.py — Windows 平台能力（自老版 app.py 平移，P1）。
+"""backend/platform_win.py — Windows 平台能力。
 
-WPS 定位与外部打开（/open 端点用）。
+WPS/外部打开、原生目录选择，以及源码/frozen 子进程命令。
 """
 from __future__ import annotations
 
 import glob
 import os
 import subprocess
+import sys
+from pathlib import Path
+
+from backend import config
 
 _WPS_CACHE: list[str] = []
 
@@ -60,3 +64,50 @@ def open_folder(path: str) -> tuple[bool, str]:
         return True, ""
     except OSError as e:
         return False, str(e)
+
+
+def launcher_cwd() -> Path:
+    return Path(sys.executable).resolve().parent if config.FROZEN else config.resource_path()
+
+
+def launcher_command(*args: str) -> list[str]:
+    """frozen 后直接运行 exe；源码运行保持 python launcher.py。"""
+    if config.FROZEN:
+        return [sys.executable, *args]
+    return [sys.executable, str(config.resource_path("launcher.py")), *args]
+
+
+def detached_flags() -> int:
+    return (getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def _run_dialog(script: str) -> list[str]:
+    dpi = ("Add-Type -MemberDefinition '[DllImport(\"user32.dll\")]"
+           " public static extern bool SetProcessDPIAware();' -Name Native -Namespace Win;"
+           " [Win.Native]::SetProcessDPIAware() | Out-Null; ")
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", dpi + script],
+            capture_output=True, text=True, timeout=600,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return [line.strip() for line in (result.stdout or "").strip().splitlines() if line.strip()]
+    except Exception:
+        return []
+
+
+def pick_directory(description: str = "选择文件夹", *, allow_new: bool = False) -> str:
+    """独立 PowerShell STA 进程弹目录框，服务进程不创建 UI 线程。"""
+    title = description.replace("'", "''")
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+        "$d.Description = '" + title + "';"
+        "$d.ShowNewFolderButton = $" + ("true" if allow_new else "false") + ";"
+        "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
+        "{ Write-Output $d.SelectedPath }"
+    )
+    lines = _run_dialog(script)
+    return lines[-1] if lines else ""

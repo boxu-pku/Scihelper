@@ -10,7 +10,7 @@ from datetime import date
 
 from fastapi import APIRouter, Request
 
-from backend import config
+from backend import config, platform_win
 from backend.domain import data
 from backend.litjson import lit_json
 
@@ -120,35 +120,28 @@ def api_pickfile(request: Request):
     """系统文件/文件夹选择对话框（结果链接指向库外用）。
 
     独立 PowerShell 进程弹 WinForms 对话框（-STA），服务进程零风险。
-    2026-10-27 修复：①CREATE_NO_WINDOW——不再闪黑色控制台；
-    ②P/Invoke SetProcessDPIAware——高分屏下对话框不再模糊。
     取消/超时返回空路径。?type=dir 为文件夹选择。
     """
     import subprocess
+    kind = request.query_params.get("type") or "file"
+    if kind == "dir":
+        path = platform_win.pick_directory()
+        return lit_json({"path": path, "paths": [path] if path else []})
+
     dpi = ("Add-Type -MemberDefinition '[DllImport(\"user32.dll\")]"
            " public static extern bool SetProcessDPIAware();' -Name Native -Namespace Win;"
            " [Win.Native]::SetProcessDPIAware() | Out-Null; ")
-    kind = request.query_params.get("type") or "file"
-    if kind == "dir":
-        ps = (dpi
-              + "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
-              "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
-              "$d.Description = '选择文件夹';"
-              "$d.ShowNewFolderButton = $false;"
-              "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
-              "{ Write-Output $d.SelectedPath }")
-    else:
-        multi = "$d.Multiselect = $true;" if request.query_params.get("multi") == "1" else ""
-        # 待办结果链接可选任意成果文件；收件箱仍默认 PDF 优先。filter 只切换固定白名单文案。
-        file_filter = ("所有文件|*.*|PDF 文献|*.pdf" if request.query_params.get("filter") == "all"
-                       else "PDF 文献|*.pdf|所有文件|*.*")
-        ps = (dpi
-              + "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
-              "$d = New-Object System.Windows.Forms.OpenFileDialog;"
-              "$d.Title = '选择文件'; $d.CheckFileExists = $true;" + multi +
-              "$d.Filter = '" + file_filter + "';"
-              "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
-              "{ $d.FileNames | ForEach-Object { Write-Output $_ } }")
+    multi = "$d.Multiselect = $true;" if request.query_params.get("multi") == "1" else ""
+    # 待办结果链接可选任意成果文件；收件箱仍默认 PDF 优先。filter 只切换固定白名单文案。
+    file_filter = ("所有文件|*.*|PDF 文献|*.pdf" if request.query_params.get("filter") == "all"
+                   else "PDF 文献|*.pdf|所有文件|*.*")
+    ps = (dpi
+          + "Add-Type -AssemblyName System.Windows.Forms | Out-Null;"
+          "$d = New-Object System.Windows.Forms.OpenFileDialog;"
+          "$d.Title = '选择文件'; $d.CheckFileExists = $true;" + multi +
+          "$d.Filter = '" + file_filter + "';"
+          "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
+          "{ $d.FileNames | ForEach-Object { Write-Output $_ } }")
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
                            capture_output=True, text=True, timeout=600,
@@ -167,7 +160,10 @@ _AS_NAME = "LitTodoFloat"
 
 
 def _as_cmd() -> str:
-    """Run 键命令：wscript 隐形拉起 待办悬浮窗.vbs（与桌面快捷方式同一链路）。"""
+    """安装版直接运行 exe；源码版保留 VBS 隐形启动链。"""
+    if config.FROZEN:
+        import subprocess
+        return subprocess.list2cmdline(platform_win.launcher_command("--float"))
     vbs = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", "待办悬浮窗.vbs"))
     if not os.path.isfile(vbs):
         raise ValueError("找不到 待办悬浮窗.vbs")

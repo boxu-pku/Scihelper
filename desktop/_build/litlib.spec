@@ -2,6 +2,7 @@
 # litlib.spec — 文献库桌面版打包（P4）
 #   pyinstaller --noconfirm litlib.spec   （在 desktop/ 下运行；spec 位于 _build/，路径已按 desktop 根解析）
 import os
+from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 DESKTOP = os.path.abspath(os.path.join(SPECPATH, ".."))
@@ -13,9 +14,10 @@ a = Analysis(
     datas=[
         (os.path.join(DESKTOP, "frontend_dist"), "frontend_dist"),
         (os.path.join(DESKTOP, "config.toml"), "."),
-        (os.path.join(DESKTOP, "_build", "app-256.png"), "_internal"),
+        (os.path.join(DESKTOP, "_build", "app.ico"), "_build"),
+        (os.path.join(DESKTOP, "_build", "app-256.png"), "_build"),
     ],
-    hiddenimports=[
+    hiddenimports=collect_submodules("backend") + [
         "webview.platforms.winforms",
         "webview.platforms.edgechromium",
         "fitz",

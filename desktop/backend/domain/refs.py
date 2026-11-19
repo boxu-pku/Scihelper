@@ -19,7 +19,7 @@ from pathlib import Path
 
 APP_DIR = str(config.app_root())
 LIB_ROOT = str(config.library_root()) + os.sep
-DATA_DIR = os.path.join(APP_DIR, "data")
+DATA_DIR = str(config.data_dir())
 REFS_FILE = os.path.join(DATA_DIR, "refs.json")
 CROSSREF_DIR = str(config.desktop_data_dir() / "crossref_cache")   # 双活隔离：软件私有缓存
 

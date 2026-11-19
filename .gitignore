@@ -13,5 +13,6 @@ data/golden_*/
 # desktop 软件版（desktop/）
 desktop/frontend/node_modules/
 desktop/frontend/dist/
+desktop/.venv-build/
 desktop/_build/work*/
 desktop/dist/

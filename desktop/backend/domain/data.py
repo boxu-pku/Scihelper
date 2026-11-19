@@ -17,7 +17,7 @@ from datetime import datetime
 
 APP_DIR = str(config.app_root())
 LIB_ROOT = str(config.library_root()) + os.sep
-DATA_DIR = os.path.join(APP_DIR, "data")
+DATA_DIR = str(config.data_dir())
 USERDATA = os.path.join(DATA_DIR, "userdata.json")
 NOTES_DIR = os.path.join(LIB_ROOT, "我的笔记")
 

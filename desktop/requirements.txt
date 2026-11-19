@@ -1,5 +1,5 @@
 fastapi>=0.162
 uvicorn>=0.54
 pywebview>=6.2
-PyMuPDF>=1.27
-pyinstaller>=6.18
+PyMuPDF==1.27.2.3
+pyinstaller>=6.18,<7

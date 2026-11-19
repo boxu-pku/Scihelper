@@ -17,7 +17,7 @@ from datetime import datetime
 
 APP_DIR = str(config.app_root())
 LIB_ROOT = str(config.library_root()) + os.sep
-EXPORT_DIR = os.path.join(APP_DIR, "导出")
+EXPORT_DIR = str(config.app_root() / "导出")
 
 CSL_TYPE = {  # refs 类型 → CSL type（当前一一对应，留映射位以备扩展）
     "article-journal": "article-journal", "thesis": "thesis", "report": "report",

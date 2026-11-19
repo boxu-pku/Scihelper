@@ -20,7 +20,17 @@ import time
 
 import uvicorn
 
-from backend import config
+from backend import config, platform_win
+
+
+def _log(message: str, *, error: bool = False) -> None:
+    """GUI 子系统下 stdout/stderr 可能不存在或继承无效句柄，日志不得导致退出。"""
+    try:
+        stream = sys.stderr if error else sys.stdout
+        if stream is not None:
+            print(message, file=stream)
+    except (AttributeError, OSError, ValueError):
+        pass
 
 
 def _alert(msg: str) -> None:
@@ -30,6 +40,37 @@ def _alert(msg: str) -> None:
         ctypes.windll.user32.MessageBoxW(0, msg, "文献库", 0x10)
     except Exception:
         pass
+
+
+def _ensure_library(*, headless: bool = False) -> Path:
+    """启动后端前确定库根；安装版未配置时显示原生首启引导。"""
+    try:
+        return config.library_root()
+    except Exception as exc:
+        if headless:
+            raise RuntimeError(str(exc)) from exc
+    import ctypes
+    while True:
+        choice = ctypes.windll.user32.MessageBoxW(
+            0,
+            "第一次使用需要设置文献库位置。\n\n"
+            "【是】选择已有文献库（其中已有“文献PDF”和“我的笔记”）\n"
+            "【否】在一个空文件夹中新建空白文献库\n"
+            "【取消】退出软件",
+            "文献库 · 首次设置", 0x03 | 0x40,   # MB_YESNOCANCEL | MB_ICONINFORMATION
+        )
+        if choice == 2:   # IDCANCEL
+            raise SystemExit(0)
+        create = choice == 7   # IDNO；IDYES=6 表示选择已有库
+        while True:
+            title = "选择空文件夹以新建文献库" if create else "选择已有研究文献库"
+            selected = platform_win.pick_directory(title, allow_new=create)
+            if not selected:
+                raise SystemExit(0)
+            try:
+                return config.save_library_root(selected, create=create)
+            except (ValueError, OSError) as exc:
+                _alert(str(exc))
 
 
 def _attach_main_window(host: str, port: int) -> None:
@@ -47,7 +88,7 @@ def _attach_main_window(host: str, port: int) -> None:
                                    min_size=(ui["min_width"], ui["min_height"]),
                                    maximized=True)
     window.events.closed += lambda: os._exit(0)
-    ico = Path(__file__).resolve().parent / "_build" / "app.ico"
+    ico = config.resource_path("_build", "app.ico")
     webview.start(icon=str(ico) if ico.is_file() else None)
     os._exit(0)
 
@@ -66,6 +107,7 @@ def _activate_running(host: str, port: int) -> bool:
         if d.get("app") != "desktop":
             Path(config.desktop_data_dir() / "activate.log").write_text("not-ours", encoding="utf-8")
             return False
+        server_pid = int(d.get("pid") or 0)
     except Exception:
         Path(config.desktop_data_dir() / "activate.log").write_text(
             "probe-fail: " + traceback.format_exc(), encoding="utf-8")
@@ -86,6 +128,12 @@ def _activate_running(host: str, port: int) -> bool:
 
         @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         def _cb(hwnd, _):
+            # 只读取服务进程的窗口：对其他无响应进程调用 GetWindowTextW 可能永久阻塞。
+            if server_pid:
+                owner = wintypes.DWORD()
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+                if owner.value != server_pid:
+                    return True
             n = u32.GetWindowTextLengthW(hwnd)
             if n > 0 and u32.IsWindowVisible(hwnd):
                 buf = ctypes.create_unicode_buffer(n + 1)
@@ -288,7 +336,8 @@ def _run_float(host: str, port: int) -> None:
     无边框自绘标题栏；可收成 78×78 悬浮球；置顶可切换；关窗即整进程退出。"""
     server = None
     if not _probe_desktop(host, port):
-        uconf = uvicorn.Config("backend.main:app", host=host, port=port, log_level="warning")
+        uconf = uvicorn.Config("backend.main:app", host=host, port=port,
+                               timeout_keep_alive=65, log_level="warning")
         server = uvicorn.Server(uconf)
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
@@ -309,7 +358,7 @@ def _run_float(host: str, port: int) -> None:
                                        frameless=True)
         api._win = window
         window.events.closed += lambda: os._exit(0)
-        ico = Path(__file__).resolve().parent / "_build" / "app.ico"
+        ico = config.resource_path("_build", "app.ico")
         _topmost_window("文献库待办")
         webview.start(icon=str(ico) if ico.is_file() else None)
     except Exception:
@@ -334,17 +383,24 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=0, help="覆盖端口（默认取 config.toml）")
     args = ap.parse_args()
 
+    # 必须在 bootstrap 日志和 backend.main 导入前完成；安装目录本身不参与数据写入。
+    try:
+        lib = _ensure_library(headless=args.headless)
+    except Exception as e:
+        _log("[launcher] 错误: %s" % e, error=True)
+        _alert("文献库启动失败：\n\n%s" % e)
+        raise SystemExit(1)
+
     if args.bootstrap and not args.headless:
         # 自举：以 DETACHED_PROCESS 重启自身——python.exe 拥有隐形控制台（无任务栏、
         # 无窗口；pythonw 在本机各种启动方式下均不稳定）。GUI 窗口照常创建。
         # 2026-10-27：透传其余参数（--float 等），悬浮窗也能走隐形自举链。
         try:
             child = subprocess.Popen(
-                [sys.executable, os.path.abspath(__file__)]
-                + [a for a in sys.argv[1:] if a != "--bootstrap"],
-                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
-                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-                cwd=os.path.dirname(os.path.abspath(__file__)),
+                platform_win.launcher_command(
+                    *[a for a in sys.argv[1:] if a != "--bootstrap"]),
+                creationflags=platform_win.detached_flags(),
+                cwd=str(platform_win.launcher_cwd()),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             Path(config.desktop_data_dir() / "bootstrap.log").write_text(
@@ -359,21 +415,19 @@ def main() -> None:
     sc = config.server_cfg()
     host, port = sc["host"], args.port or sc["port"]
 
-    # 库根探测在起服务前完成（失败即早退，带明确指引；无控制台场景弹窗提示——P4-minor#3）
-    try:
-        lib = config.library_root()
-    except Exception as e:
-        print("[launcher] 错误:", e, file=sys.stderr)
-        _alert("文献库启动失败：\n\n%s\n\n请把软件文件夹放到「研究文献库」内/旁，"
-               "或按提示编辑 config.toml 填写库根路径。" % e)
-        raise SystemExit(1)
-    print("[launcher] 库根:", lib)
+    # 正常桌面重复启动先激活旧窗口，不再初始化一份后端和触发端口绑定错误。
+    if not args.float and not args.headless and _probe_desktop(host, port):
+        if _activate_running(host, port):
+            return
+
+    _log("[launcher] 库根: %s" % lib)
 
     if args.float:   # 悬浮小窗：不走主窗口/二次启动置顶逻辑
         _run_float(host, port)
         return
 
-    uconf = uvicorn.Config("backend.main:app", host=host, port=port, log_level="warning")
+    uconf = uvicorn.Config("backend.main:app", host=host, port=port,
+                           timeout_keep_alive=65, log_level="warning")
     server = uvicorn.Server(uconf)
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
@@ -391,7 +445,7 @@ def main() -> None:
 
     url = "http://%s:%d/" % (host, port)
     if args.headless:
-        print("[launcher] headless 模式:", url)
+        _log("[launcher] headless 模式: %s" % url)
         try:
             while t.is_alive():
                 time.sleep(3600)
@@ -417,7 +471,7 @@ def main() -> None:
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReKang.LitLib")
             # 应用图标（窗口左上角 + 任务栏；否则继承 python.exe 的图标）
-            ico = Path(__file__).resolve().parent / "_build" / "app.ico"
+            ico = config.resource_path("_build", "app.ico")
             webview.start(icon=str(ico) if ico.is_file() else None)
             # webview.start() 返回 = 窗口已关闭：整进程退出（正牌桌面语义，即时）
             server.should_exit = True
@@ -431,7 +485,7 @@ def main() -> None:
                     traceback.format_exc(), encoding="utf-8")
             except Exception:
                 pass
-            print("[launcher] pywebview 失败，改用 Edge 应用窗口", file=sys.stderr)
+            _log("[launcher] pywebview 失败，改用 Edge 应用窗口", error=True)
 
     def _find_browser() -> str | None:
         for exe in ("msedge", "chrome"):
@@ -448,7 +502,7 @@ def main() -> None:
 
     browser = _find_browser()
     if browser:
-        print("[launcher] 应用窗口:", browser)
+        _log("[launcher] 应用窗口: %s" % browser)
         # 软件窗口标记 ?app=1：前端据此启用心跳看门狗（点 ✕ 即完全退出）
         target = url + "/?app=1"
         params = '--app="' + target + '" --window-size=1440,900'
@@ -456,7 +510,7 @@ def main() -> None:
         # ShellExecuteW 系统原生启动（url 为本进程自建 127.0.0.1 地址，非外部输入）
         ctypes.windll.shell32.ShellExecuteW(0, "open", browser, params, None, 1)
     else:
-        print("[launcher] 未找到 Edge/Chrome，用默认浏览器", file=sys.stderr)
+        _log("[launcher] 未找到 Edge/Chrome，用默认浏览器", error=True)
         import webbrowser
         webbrowser.open(url)
     try:

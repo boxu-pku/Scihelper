@@ -376,16 +376,10 @@ async def api_float():
     悬浮窗自连本服务；已是悬浮窗进程时由前端禁用入口（防套娃）。"""
     try:
         import subprocess
-        import sys
-        from pathlib import Path
-        launcher = Path(__file__).resolve().parents[2] / "launcher.py"
-        if not launcher.is_file():
-            raise ValueError("找不到 launcher.py")
-        flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
-                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                 | getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        subprocess.Popen([sys.executable, str(launcher), "--float"],
-                         creationflags=flags, cwd=str(launcher.parent),
+        from backend import platform_win
+        subprocess.Popen(platform_win.launcher_command("--float"),
+                         creationflags=platform_win.detached_flags(),
+                         cwd=str(platform_win.launcher_cwd()),
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
         return lit_json({"ok": True})
