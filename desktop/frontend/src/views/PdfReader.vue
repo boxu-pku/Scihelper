@@ -104,12 +104,14 @@ onMounted(async () => {
     viewer = new PDFViewer({
       container: viewport.value, eventBus, linkService, abortSignal: signal,
       annotationMode: AnnotationMode.ENABLE, annotationEditorMode: AnnotationEditorType.DISABLE,
+      enableSelectionRendering: false,
       imageResourcesPath: resourceRoot + "web/images/",
     })
     linkService.setViewer(viewer)
     eventBus.on("pagechanging", e => { pageNumber.value = e.pageNumber }, { signal })
     eventBus.on("updateviewarea", remember, { signal })
     eventBus.on("pagerendered", e => excerpts.draw(e.source), { signal })
+    eventBus.on("textlayerrendered", e => excerpts.textRendered(e.source), { signal })
     excerpts.bind(signal)
     eventBus.on("pagesinit", () => {
       const explicit = props.requestedPage > 0
@@ -177,8 +179,8 @@ onBeforeUnmount(() => {
         </select>
       </div>
       <div v-if="ready" class="reader-controls">
-        <button :disabled="!!marks.draft || marks.picking" @mousedown.prevent @click="excerpts.selectText('note')">高亮选文</button>
-        <button :disabled="!!marks.draft || marks.picking" @click="excerpts.beginArea">框选图表</button>
+        <button data-use-selection :disabled="!!marks.draft || marks.picking" @mousedown.prevent @click="excerpts.selectText('note')">高亮选文</button>
+        <button :disabled="!!marks.draft || marks.picking || !!marks.relocating" @click="excerpts.beginArea">框选图表</button>
         <button :aria-expanded="marks.shown" @mousedown.prevent @click="marks.shown = !marks.shown">摘录 ({{ marks.items.length }})</button>
       </div>
       <button v-if="attachment || path" @click="openPaper(attachment?.path || path)">外部打开（WPS）</button>
@@ -204,9 +206,17 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div v-if="marks.selection?.anchor && !marks.draft && !marks.picking" class="selection-tools" role="toolbar" aria-label="选中文字操作"
          :style="{ left: marks.selection.anchor.x + 'px', top: marks.selection.anchor.y + 'px' }" @mousedown.prevent>
-      <button @click="excerpts.selectText('highlight')">高亮</button>
-      <button @click="excerpts.selectText('note')">批注</button>
-      <button title="将这段原文发送给已配置的模型，译为简体中文" @click="excerpts.selectText('translate')">翻译</button>
+      <button v-if="marks.relocating" @click="excerpts.selectText('replace')">使用这段原文</button>
+      <template v-else>
+        <button @click="excerpts.selectText('highlight')">高亮</button>
+        <button @click="excerpts.selectText('note')">批注</button>
+        <button title="将这段原文发送给已配置的模型，译为简体中文" @click="excerpts.selectText('translate')">翻译</button>
+      </template>
+    </div>
+    <div v-if="marks.menu" class="selection-tools mark-tools" role="toolbar" aria-label="批注操作"
+         :style="{ left: marks.menu.x + 'px', top: marks.menu.y + 'px' }" @mousedown.prevent>
+      <button @click="excerpts.edit(marks.menu.item)">编辑批注</button>
+      <button class="remove-mark" @click="excerpts.archive(marks.menu.item, true)">删除批注</button>
     </div>
     <aside v-if="links.preview" id="pdf-link-preview" role="tooltip" class="link-preview" :style="{ left: links.preview.x + 'px', top: links.preview.y + 'px' }">
       <span>引文预览 · 第 {{ links.preview.page }} 页</span>
@@ -233,8 +243,12 @@ onBeforeUnmount(() => {
 .link-preview img { display: block; }
 .reader-body { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--bg-soft); }
 .reader-viewport { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
+/* PDF.js 给页面内容指定尺寸，页框必须加在尺寸之外，画布和文字层才能重合。 */
+.reader-viewport :deep(.pdfViewer .page) { box-sizing: content-box; }
 .reader-viewport.picking, .reader-viewport.picking :deep(*) { cursor: crosshair; user-select: none; touch-action: none; }
 .reader-viewport :deep(.excerpt-layer) { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.reader-viewport.precise-selection :deep(.textLayer ::selection) { background: transparent; }
+.reader-viewport :deep(.drag-preview span) { position: absolute; background: rgb(62 123 232 / 30%); }
 .reader-viewport :deep(.excerpt-mark) { position: absolute; box-sizing: border-box; pointer-events: none; }
 .reader-viewport :deep(.excerpt-mark.text) { --ink: #c18b00; --tint: #ffcf285f; background: var(--tint); }
 .reader-viewport :deep(.excerpt-mark[data-color=green]) { --ink: #087c50; --tint: #44bf8970; }
@@ -244,6 +258,7 @@ onBeforeUnmount(() => {
 .selection-tools { position: fixed; z-index: 101; display: flex; width: 162px; max-width: calc(100vw - 8px); transform: translateX(-50%); background: var(--bg-card); border: 1px solid var(--border); padding: 3px; border-radius: 7px; box-shadow: 0 3px 14px #0003; }
 .selection-tools button { flex: 1; padding: 5px 4px; border: 0; background: transparent; color: var(--text); }
 .selection-tools button:hover, .selection-tools button:focus-visible { background: var(--primary-soft); color: var(--primary); }
+.selection-tools .remove-mark { color: var(--danger, #ab3845); }
 .reader-viewport :deep(.excerpt-mark.area) { border: 2px solid #177968; background: rgb(46 190 151 / 13%); }
 .reader-viewport :deep(.excerpt-mark.current) { outline: 1.5px solid #ad6400; outline-offset: -1px; }
 @media (max-width: 650px) { .reader-workspace { flex-direction: column; } }

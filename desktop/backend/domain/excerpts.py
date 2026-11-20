@@ -112,12 +112,16 @@ def get(key, excerpt_id):
         return _item(db, key, excerpt_id)
 
 
-def create(key, path, item):
+def _check_page(path, page):
     import fitz
 
     with fitz.open(path) as pdf:
-        if item["page"] > len(pdf):
+        if page > len(pdf):
             raise ValueError("页码超过这份 PDF 的页数")
+
+
+def create(key, path, item):
+    _check_page(path, item["page"])
     rects = json.dumps(item["rects"], separators=(",", ":"))
     values = (key, item["page"], item["kind"], rects, item["quote"], item["comment"])
     citation = _citation(path.name)
@@ -146,20 +150,35 @@ class AnnotationChanged(ValueError):
     pass
 
 
-def update(key, excerpt_id, revision, patch):
+def update(key, excerpt_id, revision, patch, path):
+    if "page" in patch:
+        _check_page(path, patch["page"])
     with _connection() as db:
         db.execute("BEGIN IMMEDIATE")
         item = _item(db, key, excerpt_id)
+        if "quote" in patch:
+            if item["kind"] != "text":
+                raise ValueError("只有文字批注可以重新选取原文")
+            if patch["quote"] != item["quote"]:
+                patch.setdefault("translation", "")
         if all(item[k] == value for k, value in patch.items()):
             return item
         if item["revision"] != revision:
             raise AnnotationChanged("这条摘录已在另一处修改。请重新打开后再编辑。")
         if item["archived"] and patch.keys() != {"archived"}:
             raise AnnotationChanged("请先恢复这条摘录，再编辑内容")
-        if any(k in patch and patch[k] != item[k] for k in ("comment", "translation")):
+        if any(k in patch and patch[k] != item[k] for k in ("comment", "translation", "quote", "page")):
             db.execute("INSERT INTO excerpt_note_versions VALUES (?,?,?)", (excerpt_id, revision, markdown(item)))
         item.update(patch)
         db.execute("UPDATE excerpts SET comment=? WHERE id=?", (item["comment"], excerpt_id))
+        if "page" in patch:
+            db.execute("UPDATE excerpts SET page=?,rects=?,quote=? WHERE id=?",
+                       (item["page"], json.dumps(item["rects"], separators=(",", ":")), item["quote"], excerpt_id))
+            if item["text_offset"] is None:
+                db.execute("DELETE FROM excerpt_text_anchors WHERE excerpt_id=?", (excerpt_id,))
+            else:
+                db.execute("""INSERT INTO excerpt_text_anchors (excerpt_id,page_offset) VALUES (?,?)
+                              ON CONFLICT(excerpt_id) DO UPDATE SET page_offset=excluded.page_offset""", (excerpt_id, item["text_offset"]))
         db.execute("""INSERT INTO excerpt_annotations (excerpt_id,color,style,translation,archived,revision)
                       VALUES (?,?,?,?,?,?) ON CONFLICT(excerpt_id) DO UPDATE SET color=excluded.color,
                       style=excluded.style, translation=excluded.translation, archived=excluded.archived, revision=excluded.revision""",

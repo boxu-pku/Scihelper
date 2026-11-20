@@ -36,6 +36,10 @@ def running(command, root):
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     env = os.environ | {"LITLIB_CONFIG_DIR": str(root)}
+    if sys.platform == "win32" and command[0] == sys.executable and sys._base_executable != sys.executable:
+        # 直接持有后端进程句柄，测试退出时一并释放临时日志和数据库。
+        env["__PYVENV_LAUNCHER__"] = sys.executable
+        command = [sys._base_executable, *command[1:]]
     with (root / "launcher.log").open("ab") as log:
         proc = subprocess.Popen([*command, "--headless", "--port", str(port)], env=env,
                                 cwd=root, stdout=log, stderr=subprocess.STDOUT)

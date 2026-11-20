@@ -57,6 +57,15 @@ def pdf_file(key: str):
     return FileResponse(path, media_type="application/pdf", content_disposition_type="inline")
 
 
+@router.get("/{key}/pages/{number}/text-layout")
+def page_text_layout(key: str, number: int):
+    _, path = _resolve(key)
+    try:
+        return reader.text_layout(path, number)
+    except (ValueError, RuntimeError) as err:
+        raise HTTPException(422, str(err))
+
+
 @router.post("/{key}/position")
 def set_position(key: str, position: Position):
     if any(n is not None and not isfinite(n) for n in (position.x, position.y)):
@@ -74,13 +83,24 @@ Color = Literal["yellow", "green", "blue", "pink"]
 MarkStyle = Literal["highlight", "underline"]
 
 
-class Excerpt(BaseModel):
-    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+class PageSelection(BaseModel):
     page: int = Field(ge=1, le=10_000_000)
-    kind: Literal["text", "area"]
     rects: list[Rect] = Field(min_length=1, max_length=1024)
     quote: str = Field(default="", max_length=16000)
     text_offset: int | None = Field(default=None, ge=0, le=2_147_483_647)
+
+    def validate_for(self, kind):
+        if any(x1 >= x2 or y1 >= y2 for x1, y1, x2, y2 in self.rects):
+            raise HTTPException(422, "选区必须位于页面内且具有宽度和高度")
+        if kind == "text" and not self.quote.strip():
+            raise HTTPException(422, "请选择需要高亮的原文")
+        if kind == "area" and len(self.rects) != 1:
+            raise HTTPException(422, "每次框选一个图表区域")
+
+
+class Excerpt(PageSelection):
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    kind: Literal["text", "area"]
     comment: str = Field(default="", max_length=4000)
     color: Color = "yellow"
     style: MarkStyle = "highlight"
@@ -89,6 +109,7 @@ class Excerpt(BaseModel):
 
 class AnnotationUpdate(BaseModel):
     revision: int = Field(ge=0)
+    placement: PageSelection | None = None
     comment: str = Field(default="", max_length=4000)
     color: Color = "yellow"
     style: MarkStyle = "highlight"
@@ -124,13 +145,19 @@ def get_excerpt(key: str, excerpt_id: str):
 
 @router.post("/{key}/excerpts/{excerpt_id}/update")
 def update_excerpt(key: str, excerpt_id: str, body: AnnotationUpdate):
-    _resolve(key, verify=True)
+    _, path = _resolve(key, verify=True)
+    patch = body.model_dump(exclude_unset=True, exclude={"revision", "placement"})
+    if body.placement:
+        body.placement.validate_for("text")
+        patch.update(body.placement.model_dump(mode="json"))
     try:
-        return excerpts.update(key, excerpt_id, body.revision, body.model_dump(exclude_unset=True, exclude={"revision"}))
+        return excerpts.update(key, excerpt_id, body.revision, patch, path)
     except KeyError:
         raise HTTPException(404, "找不到这条摘录")
     except excerpts.AnnotationChanged as err:
         raise HTTPException(409, str(err))
+    except (ValueError, RuntimeError) as err:
+        raise HTTPException(422, str(err))
 
 
 @router.post("/{key}/translate")
@@ -157,12 +184,7 @@ def translate_selection(key: str, body: SelectedText):
 @router.post("/{key}/excerpts")
 def save_excerpt(key: str, body: Excerpt):
     _, path = _resolve(key, verify=True)
-    if any(x1 >= x2 or y1 >= y2 for x1, y1, x2, y2 in body.rects):
-        raise HTTPException(422, "选区必须位于页面内且具有宽度和高度")
-    if body.kind == "text" and not body.quote.strip():
-        raise HTTPException(422, "请选择需要高亮的原文")
-    if body.kind == "area" and len(body.rects) != 1:
-        raise HTTPException(422, "每次框选一个图表区域")
+    body.validate_for(body.kind)
     try:
         return excerpts.create(key, path, body.model_dump())
     except (ValueError, RuntimeError) as err:

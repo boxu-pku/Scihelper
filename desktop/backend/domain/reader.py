@@ -24,6 +24,25 @@ def has_reading_data():
     return _database().is_file()
 
 
+def text_layout(path, number):
+    """用未旋转裁切页上的字形墨迹和字宽定位，字体替换不会改变这些坐标。"""
+    import fitz
+
+    with fitz.open(path) as pdf:
+        if number < 1 or number > len(pdf):
+            raise ValueError("找不到这页 PDF")
+        page = pdf[number - 1]
+        crop = page.cropbox
+        lines = []
+        for block in page.get_text("rawdict", flags=fitz.TEXT_ACCURATE_BBOXES)["blocks"]:
+            for line in block.get("lines", []):
+                glyphs = [[c["c"], *[round(n, 3) for n in c["bbox"]]]
+                          for span in line["spans"] for c in span["chars"] if c["c"]]
+                if glyphs:
+                    lines.append(glyphs)
+        return {"width": crop.width, "height": crop.height, "lines": lines}
+
+
 @contextmanager
 def connection():
     path = _database()

@@ -66,8 +66,10 @@ def coordinates(marker):
     for _ in range(12):
         rect = marker.evaluate_all("""nodes => {
             const el = nodes[0]
-            if (!el) return null
-            const p = el.closest(".canvasWrapper").getBoundingClientRect(), r = el.getBoundingClientRect()
+            const canvas = el?.closest(".canvasWrapper")
+            if (!el?.isConnected || !canvas) return null
+            const p = canvas.getBoundingClientRect(), r = el.getBoundingClientRect()
+            if (!p.width || !p.height || !r.width || !r.height) return null
             return [(r.left-p.left)/p.width, (r.top-p.top)/p.height, r.width/p.width, r.height/p.height]
         }""")
         if rect:
@@ -80,7 +82,22 @@ def same_rect(actual, expected):
     assert all(abs(a-b) < 0.009 for a, b in zip(actual, expected)), (actual, expected)
 
 
-def capture(page, base, rel, number, phrase, kind, index):
+def printed_rectangles(printed, phrase):
+    boxes = []
+    for block in printed.get_text("rawdict",flags=fitz.TEXT_ACCURATE_BBOXES)["blocks"]:
+        for line in block.get("lines", []):
+            chars = [c for span in line["spans"] for c in span["chars"]]
+            text = "".join(c["c"] for c in chars)
+            start = text.find(phrase)
+            if start >= 0:
+                area = fitz.Rect()
+                for c in chars[start:start+len(phrase)]:
+                    area |= fitz.Rect(c["bbox"])
+                boxes.append(area)
+    return boxes
+
+
+def capture(page, base, pdf, rel, number, phrase, kind, index):
     page.goto(base + "/#/reader?" + urlencode({"path": rel, "page": number}))
     expect(page.get_by_label("PDF 页码")).to_have_value(str(number))
     sheet = page.locator(f'.pdfViewer .page[data-page-number="{number}"]')
@@ -88,14 +105,24 @@ def capture(page, base, rel, number, phrase, kind, index):
     if kind == "text":
         span = sheet.locator(".textLayer span").filter(has_text=phrase).last
         span.scroll_into_view_if_needed()
-        expected = span.evaluate("""el => {
+        anchor = span.evaluate("""(el, text) => {
             const range = document.createRange()
-            range.selectNodeContents(el)
+            const start = el.firstChild.textContent.indexOf(text)
+            range.setStart(el.firstChild,start)
+            range.setEnd(el.firstChild,start+text.length)
             const s = getSelection(); s.removeAllRanges(); s.addRange(range)
-            const p = el.closest(".page").querySelector(".canvasWrapper").getBoundingClientRect()
-            const r = range.getClientRects()[0]
-            return [(r.left-p.left)/p.width, (r.top-p.top)/p.height, r.width/p.width, r.height/p.height]
-        }""")
+            const r = range.getBoundingClientRect(), p = el.closest(".page").querySelector(".canvasWrapper").getBoundingClientRect()
+            return [(r.left+r.width/2-p.left)/p.width, (r.top+r.height/2-p.top)/p.height]
+        }""", phrase)
+        # 用原始文献的字形作独立对照，浏览器替代字体的行宽可能相差数十点。
+        with fitz.open(pdf) as doc:
+            printed = doc[number-1]
+            boxes = printed_rectangles(printed, phrase)
+            w, h = printed.rect.width, printed.rect.height
+            assert boxes, phrase
+            r = min((b * printed.rotation_matrix for b in boxes),
+                    key=lambda b: ((b.x0+b.x1)/(2*w)-anchor[0])**2 + ((b.y0+b.y1)/(2*h)-anchor[1])**2)
+            expected = [r.x0/w, r.y0/h, r.width/w, r.height/h]
         page.get_by_role("button", name="高亮选文").click()
     else:
         page.get_by_role("button", name="框选图表").click()
@@ -152,7 +179,7 @@ def run(command, root, quartz_dir):
         with running(command, root) as base:
             for index, (pdf, number, phrase, kind) in enumerate(samples):
                 rel = pdf.relative_to(library).as_posix()
-                item, expected = capture(page, base, rel, number, phrase, kind, index)
+                item, expected = capture(page, base, pdf, rel, number, phrase, kind, index)
                 records.append((item, expected))
                 if index < 2:
                     for _ in range(2):

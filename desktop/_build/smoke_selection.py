@@ -181,7 +181,7 @@ def run(root, command):
                 check_status(url + "/update", 409, {"revision": item["revision"], "comment": "过期编辑"})
                 query = base + "/api/search?" + urlencode({"q": "声速为"})
                 assert [r["id"] for r in request(query)["excerpt_results"]] == [item["id"]]
-                button("移除摘录").click()
+                page.locator(".excerpt-list li").filter(has=page.locator(f'[data-source="{item["id"]}"]')).get_by_role("button", name="删除批注").click()
                 expect(button("恢复摘录")).to_be_visible()
                 assert not request(query)["excerpt_results"] and len(request(api)) == 2
                 journal = request(base + "/api/reader/" + aid + "/export", {})

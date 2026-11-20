@@ -21,6 +21,22 @@ function coverage(a, b) {
   return width * height / Math.max(area(a), area(b))
 }
 
+// Chromium 的 Range 包含字体行框的额外留白。使用 PDF 字段自己的排版框作为边界。
+export function textBounds(range) {
+  const rect = range.getBoundingClientRect()
+  const span = range.startContainer.parentElement.getBoundingClientRect()
+  return { left: Math.max(rect.left, span.left), right: Math.min(rect.right, span.right),
+    top: Math.max(rect.top, span.top), bottom: Math.min(rect.bottom, span.bottom) }
+}
+
+export function toolbarAnchor(bounds, rect) {
+  if (rect.bottom <= bounds.top || rect.top >= bounds.bottom || rect.right <= bounds.left || rect.left >= bounds.right) return
+  const center = (Math.max(bounds.left, rect.left) + Math.min(bounds.right, rect.right)) / 2
+  const margin = Math.min(88, window.innerWidth / 2)
+  return { x: Math.max(margin, Math.min(window.innerWidth - margin, center)),
+    y: rect.bottom + 45 <= bounds.bottom ? rect.bottom + 4 : Math.max(bounds.top, rect.top - 40) }
+}
+
 export function findSelection(items, { page, quote, rects, textOffset }) {
   const candidates = items.filter(item => item.kind === "text" && item.page === page && item.quote === quote)
   const exact = candidates.find(item => item.text_offset != null && item.text_offset === textOffset)
@@ -35,7 +51,51 @@ export function findSelection(items, { page, quote, rects, textOffset }) {
   return closest
 }
 
-export function readSelection(container, viewer) {
+// 旧批注曾用含页框误差的画布比例定位。有文字锚点或唯一原文时，在本页文字层重新定位。
+export function indexTextPositions(view, glyphBounds) {
+  const layer = view.div.querySelector(".textLayer:not([hidden])")
+  const box = view.div.querySelector(".canvasWrapper")?.getBoundingClientRect()
+  if (!layer || !box?.width || !layer.querySelector("span")) return
+  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT), runs = [], rawOffsets = []
+  let offset = 0, compact = ""
+  while (walker.nextNode()) {
+    const node = walker.currentNode
+    runs.push({ node, start: offset })
+    for (let i = 0; i < node.length; i++) {
+      if (/\s/u.test(node.data[i])) continue
+      compact += node.data[i]
+      rawOffsets.push(offset+i)
+    }
+    offset += node.length
+  }
+  const cache = new Map()
+  return item => {
+    const key = item.id + "/" + item.revision
+    if (cache.has(key)) return cache.get(key)
+    const quote = item.quote.replace(/\s+/gu, "")
+    const pos = item.text_offset != null ? rawOffsets.indexOf(item.text_offset) : compact.indexOf(quote)
+    if (!quote || pos < 0 || !compact.startsWith(quote,pos) || (item.text_offset == null && compact.indexOf(quote,pos+1) >= 0)) {
+      cache.set(key, null)
+      return
+    }
+    const start = rawOffsets[pos], end = rawOffsets[pos+quote.length-1]+1, rects = []
+    const surface = view.div.querySelector(".canvasWrapper").getBoundingClientRect()
+    for (const { node, start: base } of runs) {
+      const from = Math.max(0,start-base), to = Math.min(node.length,end-base)
+      if (from >= to || !node.data.slice(from,to).trim()) continue
+      const range = document.createRange()
+      range.setStart(node,from)
+      range.setEnd(node,to)
+      const r = glyphBounds?.(node,from,to) || textBounds(range)
+      if (r.right > r.left && r.bottom > r.top) rects.push(toPdfRect(view, surface, r.left, r.top, r.right, r.bottom))
+    }
+    const result = rects.length ? rects : null
+    cache.set(key,result)
+    return result
+  }
+}
+
+export function readSelection(container, viewer, lookup) {
   const selection = window.getSelection()
   if (!selection?.rangeCount || selection.isCollapsed) return null
   const range = selection.getRangeAt(0), start = range.startContainer
@@ -47,6 +107,7 @@ export function readSelection(container, viewer) {
   if (quote.length > 16000) return { error: "每次可选择同一页内最多 16000 字。" }
   const page = Number(layer.closest(".page").dataset.pageNumber)
   const view = viewer.getPageView(page - 1)
+  const glyphBounds = lookup?.(view)
   const box = view.div.querySelector(".canvasWrapper")?.getBoundingClientRect()
   if (!box?.width || !box.height) return null
   const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT)
@@ -65,18 +126,11 @@ export function readSelection(container, viewer) {
     const part = document.createRange()
     part.setStart(node, from)
     part.setEnd(node, to)
-    for (const rect of part.getClientRects()) {
-      const coords = toPdfRect(view, box, rect.left, rect.top, rect.right, rect.bottom)
-      if (coords[2] <= coords[0] || coords[3] <= coords[1]) continue
-      rects.push(coords)
-      if (rects.length > 1024) return { error: "选区过长，请分段选择。" }
-      if (rect.bottom > bounds.top && rect.top < bounds.bottom && rect.right > bounds.left && rect.left < bounds.right) {
-        const center = (Math.max(bounds.left, rect.left) + Math.min(bounds.right, rect.right)) / 2
-        const margin = Math.min(88, window.innerWidth / 2)
-        anchor = { x: Math.max(margin, Math.min(window.innerWidth - margin, center)),
-          y: rect.bottom + 45 <= bounds.bottom ? rect.bottom + 4 : Math.max(bounds.top, rect.top - 40) }
-      }
-    }
+    const rect = glyphBounds?.(node,from,to) || textBounds(part)
+    if (rect.right <= rect.left || rect.bottom <= rect.top) continue
+    rects.push(toPdfRect(view, box, rect.left, rect.top, rect.right, rect.bottom))
+    if (rects.length > 1024) return { error: "选区过长，请分段选择。" }
+    anchor = toolbarAnchor(bounds, rect) || anchor
   }
   return rects.length ? { page, rects, quote, anchor, textOffset } : null
 }

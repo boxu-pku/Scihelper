@@ -1,6 +1,8 @@
 import { nextTick, reactive } from "vue"
 import { apiGet, apiPost } from "./api"
-import { findSelection, ordered, readSelection, toPdfRect } from "./pdfSelection"
+import { findSelection, indexTextPositions, ordered, readSelection, toPdfRect } from "./pdfSelection"
+import { bindTextDrag } from "./pdfTextDrag"
+import { glyphLocator } from "./pdfGlyphs"
 
 export const matrixFields = { type: "类别", material: "材料", pressure: "压力", facility: "装置 / 方法", diagnostics: "诊断方法", result: "结论" }
 export const sourceLink = /^#\/reader\/[0-9a-f]{32}\?excerpt=[0-9a-f]{32}$/
@@ -13,16 +15,42 @@ function onPage(vp, [left, bottom, right, top]) {
 
 export function usePdfExcerpts(container, getViewer, attachment) {
   const state = reactive({ shown: false, items: [], selected: "", draft: null, picking: false, saving: false, message: "",
-    selection: null, removed: null, translating: false, translateError: "", conflict: false })
+    selection: null, menu: null, relocating: null, replaced: false, removed: null, translating: false, translateError: "", conflict: false })
   const endpoint = () => "/api/reader/" + attachment.value.id + "/excerpts"
-  let drag, pendingFocus, translationRequest, selectionFrame, selecting = false
+  let drag, pendingFocus, translationRequest, selectionFrame, pointerText, selecting = false
   let itemChanges = 0
   let preferredColor = "yellow", preferredStyle = "highlight"
+  const pageText = new WeakMap()
+  const glyphPages = new Map()
+  let readerSignal
+  function metrics(view) {
+    if (glyphPages.has(view.id)) return glyphPages.get(view.id)
+    const entry = { locate: null, loaded: false }
+    glyphPages.set(view.id, entry)
+    if (glyphPages.size > 12) glyphPages.delete(glyphPages.keys().next().value)
+    entry.ready = fetch("/api/reader/" + attachment.value.id + "/pages/" + view.id + "/text-layout", { signal: readerSignal })
+      .then(res => res.ok ? res.json() : null)
+      .then(layout => { if (layout && !readerSignal.aborted) entry.locate = glyphLocator(view,layout) })
+      .catch(() => {}) // 空文本、不可解析的字体或断线时照常使用 PDF.js 文字层。
+      .finally(() => {
+        entry.loaded = true
+        pageText.delete(view)
+        if (!readerSignal.aborted && view.div.isConnected) draw(view)
+      })
+    return entry
+  }
+  const glyphsFor = view => glyphPages.get(view.id)?.locate
+
+  function textRendered(view) {
+    pageText.delete(view)
+    metrics(view)
+    draw(view)
+  }
 
   function draw(view) {
     const surface = view?.div.querySelector(".canvasWrapper")
     if (!surface || !view.pdfPage) return
-    let layer = surface.querySelector(".excerpt-layer")
+    let layer = surface.querySelector(".excerpt-layer:not(.drag-preview)")
     const items = state.items.filter(item => item.page === view.id && item.id !== state.draft?.id)
     if (state.removed && state.removed.id === state.selected && state.removed.page === view.id) items.push(state.removed)
     if (state.draft?.page === view.id) items.push(state.draft)
@@ -35,7 +63,15 @@ export function usePdfExcerpts(container, getViewer, attachment) {
     }
     const fragment = document.createDocumentFragment()
     for (const item of items) {
-      for (const rect of item.rects) {
+      let rects = item.rects
+      if (item.kind === "text" && item.revision != null && glyphPages.get(view.id)?.loaded && !(item === state.draft && state.replaced)) {
+        if (!pageText.has(view)) {
+          const locate = indexTextPositions(view, glyphsFor(view))
+          if (locate) pageText.set(view, locate)
+        }
+        rects = pageText.get(view)?.(item) || rects
+      }
+      for (const rect of rects) {
         const [left, top, right, bottom] = onPage(view.viewport, rect)
         const mark = document.createElement("span")
         mark.dataset.excerpt = item.id
@@ -58,7 +94,7 @@ export function usePdfExcerpts(container, getViewer, attachment) {
       if (box.left < viewport.left || box.right > viewport.right) {
         container.value.scrollLeft += box.left - viewport.left - 16
       }
-      pendingFocus = null
+      if (pendingFocus.kind !== "text" || glyphPages.get(view.id)?.loaded) pendingFocus = null
     }
   }
   function redraw() {
@@ -71,6 +107,7 @@ export function usePdfExcerpts(container, getViewer, attachment) {
   async function focus(item) {
     if (state.draft) return
     state.shown = true
+    state.menu = null
     state.selected = item.id
     pendingFocus = item
     await nextTick()
@@ -99,6 +136,10 @@ export function usePdfExcerpts(container, getViewer, attachment) {
   }
   function beginDraft(kind, view, rects, quote = "", existing = null) {
     stopTranslation()
+    pointerText?.clear()
+    state.menu = null
+    state.relocating = null
+    state.replaced = false
     state.selection = null
     state.translateError = ""
     state.conflict = false
@@ -113,19 +154,45 @@ export function usePdfExcerpts(container, getViewer, attachment) {
   function edit(item) {
     if (!item || item.archived || state.saving) return
     beginDraft(item.kind, getViewer().getPageView(item.page - 1), item.rects, item.quote, item)
+    nextTick(() => document.querySelector(".excerpt-panel textarea")?.focus({ preventScroll: true }))
   }
-  function selectText(action = "note") {
+  function relocate(item) {
+    if (!item || item.archived || item.kind !== "text" || state.saving) return
+    state.menu = null
+    state.relocating = item
+    state.selected = item.id
+    state.shown = true
+    state.message = ""
+  }
+  async function selectText(action = "note") {
     if (state.draft || state.picking || state.saving) return
-    const selected = state.selection || readSelection(container.value, getViewer())
+    let selected = state.selection || readSelection(container.value, getViewer(), glyphsFor)
     if (!selected?.rects) {
       state.message = selected?.error || "先在同一页拖动选择原文。"
       state.shown = true
       return
     }
+    if (!pointerText?.active) {
+      const view = getViewer().getPageView(selected.page - 1)
+      const data = metrics(view)
+      if (!data.loaded) await data.ready
+      if (!container.value || state.draft || state.saving) return
+      const current = readSelection(container.value, getViewer(), glyphsFor)
+      if (current?.quote === selected.quote && current.page === selected.page && current.textOffset === selected.textOffset) selected = current
+    }
     const { page, rects, quote } = selected
     const existing = findSelection(state.items, selected)
     state.selection = null
+    pointerText?.clear()
     window.getSelection()?.removeAllRanges()
+    if (state.relocating) {
+      const item = state.relocating
+      beginDraft("text", getViewer().getPageView(page - 1), rects, quote, item)
+      state.replaced = true
+      Object.assign(state.draft, { page, rects, quote, text_offset: selected.textOffset, translation: quote === item.quote ? item.translation : "" })
+      redraw()
+      return
+    }
     if (action === "highlight" && existing?.style === "highlight") { focus(existing); return }
     beginDraft("text", getViewer().getPageView(page - 1), rects, quote, existing)
     if (!existing) state.draft.text_offset = selected.textOffset
@@ -162,6 +229,8 @@ export function usePdfExcerpts(container, getViewer, attachment) {
     stopTranslation()
     state.translateError = ""
     state.conflict = false
+    state.relocating = null
+    state.replaced = false
     if (state.draft?.revision != null) state.selected = state.draft.id
     if (drag && container.value?.hasPointerCapture(drag.pointer)) container.value.releasePointerCapture(drag.pointer)
     drag = null
@@ -178,34 +247,56 @@ export function usePdfExcerpts(container, getViewer, attachment) {
   }
   function bind(signal) {
     const el = container.value, opts = { capture: true, signal }
+    readerSignal = signal
+    pointerText = bindTextDrag(el, pageView, metrics, () => !state.draft && !state.picking && !state.saving,
+      value => { state.selection = value }, signal)
     function updateSelection() {
       cancelAnimationFrame(selectionFrame)
       selectionFrame = requestAnimationFrame(() => {
         if (signal.aborted || selecting || state.draft || state.picking || state.saving) return
         if (document.activeElement?.closest(".selection-tools") && state.selection) return
-        state.selection = readSelection(el, getViewer())
+        if (pointerText.active) {
+          if (state.selection) state.selection.anchor = pointerText.anchor()
+          return
+        }
+        state.selection = readSelection(el, getViewer(), glyphsFor)
       })
     }
     document.addEventListener("selectionchange", updateSelection, { signal })
-    el.addEventListener("scroll", updateSelection, { passive: true, signal })
+    el.addEventListener("scroll", () => { state.menu = null; updateSelection() }, { passive: true, signal })
     window.addEventListener("resize", updateSelection, { signal })
     document.addEventListener("pointerdown", event => {
-      if (!event.target.closest(".selection-tools")) state.selection = null
+      if (!event.target.closest(".selection-tools, [data-use-selection]")) {
+        state.menu = null
+        pointerText.clear()
+        state.selection = null
+      }
       selecting = el.contains(event.target)
     }, opts)
     function finishSelection() { selecting = false; updateSelection() }
     document.addEventListener("pointerup", finishSelection, { signal })
     document.addEventListener("pointercancel", finishSelection, { signal })
-    el.addEventListener("click", event => {
-      if (state.draft || state.picking || state.saving || !window.getSelection()?.isCollapsed || event.target.closest("a")) return
-      const view = pageView(event.target), surface = view?.div.querySelector(".canvasWrapper")
-      if (!surface) return
-      const box = surface.getBoundingClientRect()
-      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) return
-      const [x, y] = toPdfRect(view, box, event.clientX, event.clientY, event.clientX, event.clientY)
-      const item = state.items.findLast(item => item.page === view.id && item.rects.some(([l,b,r,t]) => x >= l && x <= r && y >= b && y <= t))
-      if (item) { state.shown = true; state.selected = item.id; state.message = ""; redraw() }
-    }, { signal })
+    function markMenu(event) {
+      if (state.draft || state.relocating || state.picking || state.saving || !window.getSelection()?.isCollapsed || event.target.closest("a")) return
+      const view = pageView(event.target)
+      if (!view) return
+      let hit, area = Infinity
+      for (const mark of view.div.querySelectorAll(".excerpt-mark")) {
+        const r = mark.getBoundingClientRect()
+        if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) continue
+        if (r.width*r.height <= area) { hit = mark.dataset.excerpt; area = r.width*r.height }
+      }
+      const item = hit && state.items.find(row => row.id === hit)
+      if (!item) return
+      event.preventDefault()
+      event.stopPropagation()
+      state.selected = item.id
+      state.message = ""
+      state.menu = { item, x: Math.max(86,Math.min(window.innerWidth-86,event.clientX)), y: Math.min(window.innerHeight-42,event.clientY+7) }
+      redraw()
+    }
+    el.addEventListener("click", markMenu, opts)
+    el.addEventListener("contextmenu", markMenu, opts)
     signal.addEventListener("abort", () => { cancelAnimationFrame(selectionFrame); stopTranslation() }, { once: true })
     el.addEventListener("pointerdown", event => {
       if (!state.picking || drag || event.button !== 0) return
@@ -236,9 +327,11 @@ export function usePdfExcerpts(container, getViewer, attachment) {
     el.addEventListener("lostpointercapture", () => { if (drag) cancel() }, opts)
     document.addEventListener("keydown", event => {
       if (event.key === "Escape") {
-        if (state.picking) cancel()
-        if (state.selection) { state.selection = null; window.getSelection()?.removeAllRanges() }
+        state.menu = null
+        if (state.picking || state.relocating) cancel()
+        if (state.selection || pointerText.active) { pointerText.clear(); state.selection = null; window.getSelection()?.removeAllRanges() }
       }
+      if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(event.key) || (event.key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey))) pointerText.clear()
       if (event.key === "Tab" && !event.shiftKey && state.selection?.anchor && !event.target.closest(".selection-tools")) {
         const button = document.querySelector(".selection-tools button")
         if (button) { event.preventDefault(); button.focus({ preventScroll: true }) }
@@ -255,11 +348,13 @@ export function usePdfExcerpts(container, getViewer, attachment) {
     state.saving = true
     try {
       const { color, style, comment, translation, revision } = draft
+      const placement = state.replaced ? { page: draft.page, rects: draft.rects, quote: draft.quote, text_offset: draft.text_offset } : undefined
       const item = revision == null ? await apiPost(endpoint(), draft) : await apiPost(endpoint() + "/" + draft.id + "/update",
-        { color, style, comment, translation, revision })
+        { color, style, comment, translation, revision, placement })
       retain(item)
       if (item.kind === "text") { preferredColor = color; preferredStyle = style }
       state.draft = null
+      state.replaced = false
       state.selected = item.id
       state.message = "摘录已保存"
       redraw()
@@ -279,15 +374,17 @@ export function usePdfExcerpts(container, getViewer, attachment) {
   async function archive(item, archived) {
     if (!item || state.saving) return
     state.saving = true
+    state.menu = null
+    state.shown = true
     try {
       const saved = await apiPost(endpoint() + "/" + item.id + "/update", { revision: item.revision, archived })
       retain(saved)
       state.removed = archived ? saved : null
       state.selected = archived ? "" : saved.id
-      state.message = archived ? "摘录已移除，笔记中的出处仍可定位。" : "摘录已恢复"
+      state.message = archived ? "批注已删除" : "批注已恢复"
       redraw()
     } catch (err) { await load(item.id); state.message = err.message }
     finally { state.saving = false }
   }
-  return { state, load, draw, redraw, bind, focus, selectText, beginArea, cancel, saveDraft, edit, archive, reloadEdit, translate, stopTranslation }
+  return { state, load, draw, redraw, textRendered, bind, focus, selectText, beginArea, cancel, saveDraft, edit, relocate, archive, reloadEdit, translate, stopTranslation }
 }
