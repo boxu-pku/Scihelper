@@ -316,6 +316,32 @@ export function WritingWorkspace({
     setBoundAssetsDraft(document?.assets ?? []);
   }, [document?.id, documentAssetSignature]);
 
+  // 打开/切换文档后回到开头：@uiw/react-codemirror 在受控 value 被整体替换时，
+  // forceUpdate() 的 dispatch 不带 selection，CodeMirror 会把光标落到文档末尾并自动
+  // 滚动到底；上面的双向滚动同步又把预览一起带下去，表现为"点开后闪一下停在末尾"。
+  // 这里在文档切换后的下一帧把光标与两侧滚动位置一并复位到开头。
+  useEffect(() => {
+    if (!document?.id) return;
+    const schedule = typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame.bind(window)
+      : (cb: FrameRequestCallback) => window.setTimeout(cb, 0);
+    const cancel = typeof window.cancelAnimationFrame === 'function'
+      ? window.cancelAnimationFrame.bind(window)
+      : (id: number) => window.clearTimeout(id);
+    const frame = schedule(() => {
+      const editorScroller = editorPaneRef.current?.querySelector<HTMLElement>('.cm-scroller');
+      if (editorScroller) {
+        const view = EditorView.findFromDOM(editorScroller);
+        if (view) {
+          view.dispatch({ selection: { anchor: 0 }, scrollIntoView: false });
+        }
+        editorScroller.scrollTop = 0;
+      }
+      if (previewRef.current) previewRef.current.scrollTop = 0;
+    });
+    return () => cancel(frame);
+  }, [document?.id]);
+
   useEffect(() => {
     const editorScroller = editorPaneRef.current?.querySelector<HTMLElement>('.cm-scroller');
     const previewScroller = previewRef.current;
