@@ -41,7 +41,7 @@ const MENUS = [
   { key: "file", label: "文件", items: [
     { label: "导出（BibTeX/RIS/参考文献表）", go: "#/export" },
     { sep: true },
-    { label: "退出软件", act: () => { if (confirm("完全退出文献库软件？")) window.close() } },
+    { label: "退出软件", act: () => { if (confirm("退出科研通？")) window.close() } },
   ]},
   { key: "edit", label: "编辑", items: [
     { label: "全局搜索（Ctrl+K）", act: () => document.querySelector(".global-search")?.focus() },
@@ -81,7 +81,7 @@ const MENUS = [
   ]},
   { key: "help", label: "帮助", items: [
     { label: "使用说明（README）", go: "#/help" },
-    { label: "关于", go: "#/help" },
+    { label: "关于科研通", go: "#/help" },
   ]},
 ]
 

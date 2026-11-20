@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
-# litlib-macos.spec — 文献库桌面版 macOS 打包（onedir → .app）
+# litlib-macos.spec — 科研通桌面版 macOS 打包（onedir → .app）
 #   在 desktop/ 下：pyinstaller --noconfirm --clean _build/litlib-macos.spec
-#   产物：dist/文献库.app（由构建脚本再打成 DMG）
+#   产物：dist/科研通.app（由构建脚本再打成 DMG）
 import os
 from PyInstaller.utils.hooks import collect_submodules
 
@@ -35,7 +35,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="文献库",
+    name="科研通",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -46,19 +46,19 @@ exe = EXE(
 coll = COLLECT(
     exe, a.binaries, a.zipfiles, a.datas,
     strip=False, upx=False,
-    name="文献库",
+    name="科研通",
 )
 
 app = BUNDLE(
     coll,
-    name="文献库.app",
+    name="科研通.app",
     icon=os.path.join(DESKTOP, "_build", "app.icns"),
     bundle_identifier="com.rekang.litlib",
     info_plist={
-        "CFBundleName": "文献库",
-        "CFBundleDisplayName": "文献库",
-        "CFBundleShortVersionString": "0.2.0",
-        "CFBundleVersion": "0.2.0",
+        "CFBundleName": "科研通",
+        "CFBundleDisplayName": "科研通",
+        "CFBundleShortVersionString": "0.3.1",
+        "CFBundleVersion": "0.3.1",
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "11.0",
         "NSHumanReadableCopyright": "ReKang",

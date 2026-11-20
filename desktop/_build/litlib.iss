@@ -1,6 +1,6 @@
-; 文献库桌面版 — 每用户安装引导程序（只安装软件，不触碰文献数据）
-#define MyAppName "文献库"
-#define MyAppVersion "0.2.0"
+; 科研通桌面版 — 每用户安装引导程序（只安装软件，不触碰文献数据）
+#define MyAppName "科研通"
+#define MyAppVersion "0.3.1"
 #define MyAppPublisher "ReKang"
 #define MyAppExeName "文献库.exe"
 
@@ -10,14 +10,14 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=0.2.0.0
-VersionInfoDescription=文献库安装引导程序
-VersionInfoProductName=文献库
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoDescription=科研通安装引导程序
+VersionInfoProductName=科研通
 DefaultDirName={localappdata}\Programs\ReKang\LitLib
-DefaultGroupName=文献库
+DefaultGroupName=科研通
 AllowNoIcons=yes
 OutputDir=..\dist
-OutputBaseFilename=文献库_Setup
+OutputBaseFilename=科研通_Setup
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/ultra64
@@ -40,12 +40,12 @@ Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; GroupDescripti
 Source: "..\dist\文献库\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\文献库"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
-Name: "{autoprograms}\文献库待办"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--float"; WorkingDir: "{app}"
-Name: "{autodesktop}\文献库"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\科研通"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{autoprograms}\科研通待办"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--float"; WorkingDir: "{app}"
+Name: "{autodesktop}\科研通"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "启动文献库"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "启动科研通"; Flags: nowait postinstall skipifsilent
 
 [Code]
 function HasWebView2: Boolean;
@@ -76,7 +76,7 @@ begin
     Response := MsgBox(
       '未检测到 Microsoft WebView2 Runtime。主界面需要此 Windows 组件。' + #13#10#13#10 +
       '【是】打开微软官方下载页（下载后需自行运行安装）' + #13#10 +
-      '【否】继续安装文献库，稍后再安装该组件' + #13#10 +
+      '【否】继续安装科研通，稍后再安装该组件' + #13#10 +
       '【取消】退出安装',
       mbConfirmation, MB_YESNOCANCEL);
     if Response = IDCANCEL then

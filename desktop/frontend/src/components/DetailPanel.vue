@@ -1,12 +1,12 @@
 <script setup>
 import { computed } from "vue"
-import { state } from "../store"
-import { openPaper } from "../openPaper"
+import { state, nav } from "../store"
+import { openPaper, readerHref } from "../openPaper"
 
 const paper = computed(() => {
-  if (!state.selFile || !state.data) return null
+  if (!state.selPath || !state.data) return null
   for (const t of state.data.topics) {
-    const p = t.papers.find(x => x.file === state.selFile)
+    const p = t.papers.find(x => x.path === state.selPath)
     if (p) return { ...p, topicName: t.name }
   }
   return null
@@ -22,7 +22,7 @@ const refRows = computed(() => {
   ]
   return rows.filter(([_, v]) => v)
 })
-function close() { state.selFile = "" }
+function close() { state.selPath = "" }
 function openPdf() {
   openPaper(paper.value?.path)   // fetch 调用，不弹浏览器标签
 }
@@ -42,7 +42,8 @@ function preview() {
     <div class="dp-topic muted">{{ paper.topicName }}</div>
 
     <div class="dp-ops">
-      <button class="primary small" @click="openPdf">📕 打开 PDF</button>
+      <button class="primary small" @click="nav(readerHref(paper.path))">精读 PDF</button>
+      <button class="small" @click="openPdf">WPS 打开</button>
       <button class="small" @click="preview">浏览器预览</button>
     </div>
 

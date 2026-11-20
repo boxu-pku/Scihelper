@@ -21,7 +21,9 @@ router = APIRouter()
 @router.get("/open")
 def open_file(request: Request):
     rel = qp(request.query_params, "path")
-    full = safe_realpath(rel)
+    full = safe_realpath(rel, decoded=True)
+    if full and "%" in rel and not os.path.exists(full):
+        full = safe_realpath(rel)  # 兼容旧客户端的二次编码链接
     if not full:
         return lit_json({"ok": False, "error": "文件不存在或越界"}, 404)
     if os.path.isdir(full):   # 2026-10-27：待办结果链接支持文件夹（资源管理器打开）

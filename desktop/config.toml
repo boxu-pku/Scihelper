@@ -18,7 +18,7 @@ window_width = 1000
 window_height = 680
 window_min_width = 860
 window_min_height = 560
-title = "文献库"
+title = "科研通"
 
 [ai]
 # AI 梳理（OpenAI 兼容 API）：base_url 填到版本根（如 https://open.bigmodel.cn/api/paas/v4），

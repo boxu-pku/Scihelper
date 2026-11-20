@@ -1,17 +1,12 @@
-$ws = New-Object -ComObject WScript.Shell
-$s = $ws.CreateShortcut("C:\Users\24114\Desktop\ндов©Б.lnk")
-$s.TargetPath = "C:\Windows\System32\wscript.exe"
-$s.Arguments = "D:\Re-Kang\яп╬©ндов©Б\ндов©БД╞ююфВ\desktop\фТ╤╞хМ╪Ч.vbs"
-$s.WorkingDirectory = "D:\Re-Kang\яп╬©ндов©Б\ндов©БД╞ююфВ\desktop"
-$s.IconLocation = "D:\Re-Kang\яп╬©ндов©Б\ндов©БД╞ююфВ\desktop\_build\app.ico"
-$s.WindowStyle = 1
-$s.Save()
-$ws = New-Object -ComObject WScript.Shell
-$s = $ws.CreateShortcut("C:\Users\24114\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\ндов©Б.lnk")
-$s.TargetPath = "C:\Windows\System32\wscript.exe"
-$s.Arguments = "D:\Re-Kang\яп╬©ндов©Б\ндов©БД╞ююфВ\desktop\фТ╤╞хМ╪Ч.vbs"
-$s.WorkingDirectory = "D:\Re-Kang\яп╬©ндов©Б\ндов©БД╞ююфВ\desktop"
-$s.IconLocation = "D:\Re-Kang\яп╬©ндов©Б\ндов©БД╞ююфВ\desktop\_build\app.ico"
-$s.WindowStyle = 1
-$s.Save()
-'OK'
+О╩©$ErrorActionPreference = 'Stop'
+$shell = New-Object -ComObject WScript.Shell
+foreach ($folder in @('DesktopDirectory', 'Programs')) {
+    $destination = [Environment]::GetFolderPath($folder)
+    $shortcut = $shell.CreateShortcut((Join-Path $destination 'Г╖▒Г═■И─ .lnk'))
+    $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    $shortcut.Arguments = '"' + (Join-Path $PSScriptRoot 'Е░╞Е┼╗Х╫╞Д╩╤.vbs') + '"'
+    $shortcut.WorkingDirectory = $PSScriptRoot
+    $shortcut.IconLocation = Join-Path $PSScriptRoot '_build\app.ico'
+    $shortcut.Save()
+}
+Write-Host 'Г╖▒Г═■И─ Е©╚Ф█╥Ф√╧Е╪▐Е╥╡Е┬⌡Е╩╨Ц─┌'

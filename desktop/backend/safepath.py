@@ -11,8 +11,8 @@ from urllib.parse import unquote
 from backend.domain import data, scanner
 
 
-def safe_realpath(rel: str) -> str | None:
-    rel = unquote(rel or "").replace("\\", "/")
+def safe_realpath(rel: str, *, decoded: bool = False) -> str | None:
+    rel = (rel if decoded else unquote(rel or "")).replace("\\", "/")
     full = os.path.realpath(os.path.join(scanner.LIB_ROOT, rel))
     root = os.path.realpath(scanner.LIB_ROOT)
     if not (full == root or full.startswith(root + os.sep)):

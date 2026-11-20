@@ -69,6 +69,10 @@ finally {
     Pop-Location
 }
 
+Write-Host "[3/5] 验证程序启动、无控制台重启和数据持久化"
+& $Python (Join-Path $PSScriptRoot "smoke_packaged.py") (Join-Path $Dist "文献库\文献库.exe")
+if ($LASTEXITCODE -ne 0) { throw "打包程序启动测试失败" }
+
 if (-not $SkipInstaller) {
     Write-Host "[4/5] 编译中文安装向导"
     $Candidates = @(
@@ -86,10 +90,10 @@ if (-not $SkipInstaller) {
     & $ISCC "/Qp" (Join-Path $PSScriptRoot "litlib.iss")
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败" }
 
-    $Setup = Join-Path $Dist "文献库_Setup.exe"
+    $Setup = Join-Path $Dist "科研通_Setup.exe"
     $Hash = Get-FileHash $Setup -Algorithm SHA256
     $HashPath = "$Setup.sha256.txt"
-    [IO.File]::WriteAllText($HashPath, ($Hash.Hash + "  文献库_Setup.exe`r`n"))
+    [IO.File]::WriteAllText($HashPath, ($Hash.Hash + "  科研通_Setup.exe`r`n"))
     Write-Host "[5/5] 完成：$Setup"
     Write-Host "SHA-256：$($Hash.Hash)"
 }

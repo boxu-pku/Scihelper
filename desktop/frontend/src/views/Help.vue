@@ -7,7 +7,7 @@
     <div class="card pane">
       <div class="sec-title">基本</div>
       <ul>
-        <li>双击桌面「文献库」图标启动；点窗口 ✕ 即时完全退出。</li>
+        <li>双击桌面「科研通」启动。旧版用户可以直接打开原来的库。</li>
         <li>与老浏览器版（8765）相互独立、可同时运行：数据同源（文件系统 + refs/userdata JSON），两侧修改互见。</li>
         <li>软件私有缓存（PDF 全文索引、Crossref 缓存）在 文献库浏览器\data\desktop\，删除即自动重建。</li>
       </ul>
@@ -33,15 +33,16 @@
         <li>待办页支持手写待办：完成勾选、备注、紧急度、截止日期、两类分类（日常事务/科研任务）。</li>
         <li>任务完成后可挂<b>结果链接</b>（📎 指到库内文件或文件夹，点击直达）；到期待办在顶栏横幅与待办徽标提醒。</li>
         <li><b>📔 科研日记</b>（待办页右上页签）：按日期回顾完成的待办与读完的文献，每日自动汇总。</li>
-        <li>桌面「文献库待办」快捷方式（或 desktop\待办悬浮窗.bat）打开置顶小窗，随记随看；软件用着顺手时也可把它当便签常驻。</li>
+        <li>从开始菜单打开「科研通待办」，或运行 desktop\待办悬浮窗.bat，就能使用置顶小窗。</li>
       </ul>
-      <div class="sec-title">已知边界</div>
+      <div class="sec-title">PDF 精读</div>
       <ul>
-        <li>PDF 阅读使用系统默认程序（WPS）打开。</li>
-        <li>单文件 exe 打包待 PyInstaller 适配 Python 3.14（便携版 zip 可用）。</li>
+        <li>点击文献标题或工作台里的「精读 PDF」即可在窗口内阅读。点击全文检索结果中的页码可直达原页。</li>
+        <li>可翻页、输入页码、调整缩放并选择原文。再次打开会回到上次阅读的位置。扫描件可逐页查看，选字需要文件自带文本层。</li>
+        <li>阅读记录随库保存在 文献库浏览器\data\reading.sqlite3。工具栏的「外部打开（WPS）」可调用本机阅读软件。</li>
       </ul>
       <div class="sec-title">关于</div>
-      <p class="muted small">文献库桌面版（P4 形态）· FastAPI + Vue 3 + pywebview · 2026-10-26</p>
+      <p class="muted small">科研通 0.3.1 · PDF 阅读由 Mozilla PDF.js 提供</p>
     </div>
   </div>
 </template>

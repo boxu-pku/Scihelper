@@ -87,7 +87,7 @@ def prepare_library(root: str | os.PathLike[str] | Path, *, create: bool = False
 
 def _toml_dump(sections: dict) -> str:
     """扁平 section → TOML 文本（值仅 str/bool/int；字符串走 JSON 转义，兼容 Windows 路径）。"""
-    parts = ["# 文献库桌面版每用户配置；卸载不会删除此文件。\n"]
+    parts = ["# 科研通每用户配置；卸载不会删除此文件。\n"]
     for name, values in sections.items():
         if not isinstance(values, dict) or not values:
             continue
@@ -178,7 +178,7 @@ def ui_cfg() -> dict:
         "height": int(u.get("window_height", 900)),
         "min_width": int(u.get("window_min_width", 1100)),
         "min_height": int(u.get("window_min_height", 700)),
-        "title": u.get("title", "文献库"),
+        "title": "科研通" if u.get("title") in (None, "文献库") else u["title"],
     }
 
 

@@ -2,6 +2,7 @@
 // Docs.vue — 学习资料与其他文档（/api/study）
 import { ref, onMounted } from "vue"
 import { apiGet } from "../api"
+import { readerHref } from "../openPaper"
 
 const groups = ref([])
 const openDoc = ref(null)   // { path, text }
@@ -22,13 +23,14 @@ function isMd(p) { return /\.md$/i.test(p) }
 <template>
   <div>
     <h1 class="page-title">学习资料 · 其他文档</h1>
-    <p class="muted small">库根目录归集的学习资料（年报/论文副本/调研/书籍等，2026-10-26 归档）；文件由系统默认程序打开</p>
+    <p class="muted small">这里汇集库中的年报、论文副本、调研和书籍。点击 PDF 可在科研通内阅读。</p>
 
     <div v-for="g in groups" :key="g.name" class="card group">
       <div class="g-title">{{ g.name }} <span class="chip">{{ g.files.length }}</span></div>
       <div class="g-files">
         <template v-for="f in g.files" :key="f.path">
           <a v-if="isMd(f.path)" class="f-item md" :title="f.path" @click.prevent="view(f.path)">{{ f.file }}</a>
+          <a v-else-if="/\.pdf$/i.test(f.path)" class="f-item" :href="readerHref(f.path)" :title="f.path">{{ f.file }}</a>
           <a v-else class="f-item" :href="'/file/' + encodeURIComponent(f.path)" target="_blank" :title="f.path">{{ f.file }}</a>
         </template>
       </div>

@@ -6,6 +6,7 @@ data/userdata.json
 data/crossref_cache/
 data/pdftext/
 data/userdata.bak*
+data/reading.sqlite3*
 data/desktop/
 data/golden_*/
 导出/

@@ -271,7 +271,6 @@ async function mountEditor() {
       Markdown,
     ],
     content: mdToHtml(current.value?.text || ""),
-    autofocus: "end",
     editorProps: {
       handlePaste(_view, event) {
         const items = [...((event.clipboardData && event.clipboardData.items) || [])]
@@ -309,6 +308,9 @@ async function mountEditor() {
       saveTimer = setTimeout(doSave, 1000)
     },
   })
+  // 切换笔记时外层阅读区域会复用。先回到页首，再让新笔记可直接输入。
+  el.closest("main.content")?.scrollTo({ top: 0 })
+  ed.commands.focus("start", { scrollIntoView: false })
   // Ctrl+S 立即保存
   el.addEventListener("keydown", e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {

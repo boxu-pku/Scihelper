@@ -1,1 +1,5 @@
-CreateObject("WScript.Shell").Run "python ""D:\Re-Kang\研究文献库\文献库浏览器\desktop\launcher.py"" --bootstrap", 0, False
+Option Explicit
+Dim files, launcher
+Set files = CreateObject("Scripting.FileSystemObject")
+launcher = files.BuildPath(files.GetParentFolderName(WScript.ScriptFullName), "launcher.py")
+CreateObject("WScript.Shell").Run "python " & Chr(34) & launcher & Chr(34) & " --bootstrap", 0, False

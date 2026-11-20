@@ -128,7 +128,7 @@ def pick_files(description: str = "选择文件", *, multi: bool = False,
 def alert(msg: str) -> None:
     """无控制台场景的可见提示。"""
     _osascript('display dialog "' + _esc(msg) + '" buttons {"好"} default button 1 '
-               'with title "文献库" with icon caution')
+               'with title "科研通" with icon caution')
 
 
 def ask_library_choice() -> str:
@@ -137,7 +137,7 @@ def ask_library_choice() -> str:
               '选择已有文献库：其中已有“文献PDF”和“我的笔记”两个文件夹。\\n'
               '新建空白文献库：在一个空文件夹中创建。" '
               'buttons {"退出", "新建空白文献库", "选择已有文献库"} '
-              'default button 3 with title "文献库 · 首次设置"')
+              'default button 3 with title "科研通 · 首次设置"')
     out = _osascript(script)
     if "选择已有文献库" in out:
         return "yes"
@@ -160,7 +160,7 @@ def activate_window(title: str, pid: int | None = None) -> bool:
     return bool(out) or True
 
 
-def bring_float_to_front(title: str = "文献库待办", delay: float = 2.0) -> None:
+def bring_float_to_front(title: str = "科研通待办", delay: float = 2.0) -> None:
     """延时激活悬浮窗；置顶由 pywebview on_top 承担。"""
     import threading
     import time

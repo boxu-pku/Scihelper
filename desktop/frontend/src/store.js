@@ -22,7 +22,7 @@ export const state = reactive({
   loading: false,
   loadError: "",
   route: { view: "dashboard", id: "", q: "" },
-  selFile: "",         // 详情面板选中的论文（文件名）
+  selPath: "",         // 详情面板选中的 PDF 在库内的路径
   theme: localStorage.getItem("lit-theme") || "",
   palette: localStorage.getItem("lit-palette") || "blue",   // 2026-10-27：全局色调（PALETTES）
   cardView: localStorage.getItem("lit-card-view") || "cards",   // cards | compact | table
@@ -112,18 +112,26 @@ export async function syncUi() {
 
 function parseHash() {
   // #/topic/01_xxx | #/search?q=... | #/dashboard | #/all
-  const h = decodeURIComponent(location.hash.replace(/^#\/?/, ""))
-  const [head, tail] = [h.split("?")[0], h.split("?")[1] || ""]
-  const q = new URLSearchParams(tail)
+  const hash = location.hash.replace(/^#\/?/, "")
+  const head = hash.split("?", 1)[0]
+  const q = new URLSearchParams(hash.slice(head.length + 1))
   const seg = head.split("/").filter(Boolean)
   const view = seg[0] || "dashboard"
-  return { view, id: seg[1] ? decodeURIComponent(seg[1]) : "", q: q.get("q") || "" }
+  let id = seg[1] || ""
+  try { id = decodeURIComponent(id) } catch { /* 也允许手工输入的裸 % */ }
+  return { view, id, q: q.get("q") || "", path: q.get("path") || "", page: Number(q.get("page")) || 0 }
 }
 
 export function nav(hash) { location.hash = hash }
 
 export function initRouter(onChange) {
-  const emit = () => { state.route = parseHash(); onChange(state.route) }
+  let returnTo = ""
+  const emit = () => {
+    const route = parseHash()
+    if (route.view !== "reader") returnTo = location.hash || "#/dashboard"
+    state.route = { ...route, returnTo }
+    onChange(state.route)
+  }
   addEventListener("hashchange", emit)
   emit()
 }

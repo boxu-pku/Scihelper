@@ -1,16 +1,17 @@
 <script setup>
 import { computed, ref, watch, nextTick } from "vue"
 import { apiGet, apiPost } from "../api"
+import { openPaper, readerHref, workbenchHref } from "../openPaper"
 import { state, refreshData, nav, fetchCites } from "../store"
 import { mdToHtml, loadMarked, typeset } from "../mdview"
 import { CITE_STYLES, renderStyleBib, bibHtmlToMd, ensureCiteproc } from "../cite"
 import { deletePaperFlow } from "../deletePaper"
 
-const file = computed(() => decodeURIComponent(state.route.id))
+const file = computed(() => state.route.id)
 const paper = computed(() => {
   if (!state.data) return null
   for (const t of state.data.topics) {
-    const p = t.papers.find(x => x.file === file.value)
+    const p = t.papers.find(x => x.file === file.value && (!state.route.path || x.path === state.route.path))
     if (p) return { ...p, topicName: t.name }
   }
   return null
@@ -118,10 +119,10 @@ const renameOpen = ref(false)
 const newName = ref("")
 async function doRename() {
   try {
-    const r = await apiPost("/api/rename", { file: file.value, to: newName.value })
+    const r = await apiPost("/api/rename", { file: file.value, path: paper.value.path, to: newName.value })
     renameOpen.value = false
     await refreshData()
-    nav("/workbench/" + encodeURIComponent(r.file))
+    nav(workbenchHref(r))
     alert("改名完成：" + r.file + (r.detail_renamed?.length ? "（配套文件同步改名 " + r.detail_renamed.length + " 个）" : ""))
   } catch (e) { alert("改名失败：" + e.message) }
 }
@@ -174,7 +175,7 @@ watch(paper, p => {
   if (p.detail) { tab.value = "detail"; loadDetail() }
 }, { immediate: true })
 // 切换论文：详解/资料/笔记缓存失效（顺带修 noteText 不重置会显示上一篇笔记的潜伏问题）
-watch(file, () => {
+watch(() => paper.value?.path, () => {
   detailHtml.value = ""
   extraDoc.value = null
   noteText.value = null
@@ -229,7 +230,8 @@ async function citeAction(r, action) {
     </div>
 
     <div class="ops card">
-      <button class="primary small" @click="openPaper(paper.path)">📕 打开 PDF</button>
+      <button class="primary small" @click="nav(readerHref(paper.path))">精读 PDF</button>
+      <button class="small" @click="openPaper(paper.path)">WPS 打开</button>
       <button class="small" @click="paper.path && windowOpen('/file/' + encodeURIComponent(paper.path))">浏览器预览</button>
       <button class="small" @click="citeOpen = !citeOpen">❝ 复制引用</button>
       <button class="small" @click="startEdit">✎ 编辑题录</button>
@@ -289,7 +291,7 @@ async function citeAction(r, action) {
       <div class="muted small" style="margin-bottom:6px">📚 相关资料（本篇配套文档）</div>
       <div v-for="x in paper.extra" :key="x.file" class="extra-row">
         <span class="extra-name">{{ EXTRA_KIND[x.kind] || "📄 资料" }}　{{ x.file }}</span>
-        <button v-if="x.kind === 'pdf'" class="small" @click="windowOpen('/file/' + encodeURIComponent(extraRel(x)))">⬇ 打开 / 下载</button>
+        <button v-if="x.kind === 'pdf'" class="small" @click="nav(readerHref(extraRel(x)))">精读 PDF</button>
         <button v-else class="small" @click="openExtra(x)">查看</button>
       </div>
     </div>

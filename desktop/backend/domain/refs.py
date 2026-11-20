@@ -8,9 +8,11 @@
 citekey：Better BibTeX 风格 li2018continuous。方案见《功能升级方案_引用导出_2026-10-24.md》P1。
 """
 from backend import config
+from copy import deepcopy
 import json
 import os
 import re
+import shutil
 import threading
 import unicodedata
 import urllib.request
@@ -741,7 +743,7 @@ def update(filename, patch):
 
 # ---------------------------------------------------------------- 改名迁移（P5b）
 
-def rename_paper(old_fn, new_name):
+def rename_paper(old_fn, new_name, rel=None):
     """论文改名一站式迁移：PDF 文件 + refs 键 + userdata 键 + 我的笔记文件 +
     池 file 字段 + 配套详解/资料前缀（作者_年份 变化时同步改名）。
     返回迁移摘要 dict；任何一步失败抛异常（文件改名失败则全部不动）。"""
@@ -754,15 +756,10 @@ def rename_paper(old_fn, new_name):
     if old_fn == new_fn:
         raise ValueError("新文件名与当前相同")
     scan = scanner.scan_library()
-    phd_files, _ = scanner.scan_phd()
-    paper = None
-    for t in scan["topics"]:
-        for p in t["papers"]:
-            if p["file"] == old_fn:
-                paper = p
-                break
-        if paper:
-            break
+    papers = [p for topic in scan["topics"] for p in topic["papers"]]
+    copies = [p for p in papers if p["file"] == old_fn]
+    paper = next((p for p in copies if not rel or p["path"] == rel), None)
+    shared_name = len({p["path"] for p in copies}) > 1
     if paper is None:
         raise ValueError("库内未找到: " + old_fn)
     old_full = _lib_path(paper.get("path"))
@@ -770,7 +767,7 @@ def rename_paper(old_fn, new_name):
         raise ValueError("原文件不存在: " + str(paper.get("path")))
     folder = os.path.dirname(old_full)
     new_full = _confine(os.path.join(folder, new_fn), folder)
-    if os.path.exists(new_full):
+    if os.path.exists(new_full) or any(p["file"] == new_fn for p in papers):
         raise ValueError("目标文件名已存在: " + new_fn)
 
     old_stem = os.path.splitext(old_fn)[0]
@@ -805,21 +802,35 @@ def rename_paper(old_fn, new_name):
     with _lock:
         doc = load()
         if old_fn in doc["files"]:
-            doc["files"][new_fn] = doc["files"].pop(old_fn)
+            if shared_name:
+                # 旧版按文件名共用题录。另一份仍在原处，保留其题录及引用键。
+                rec = deepcopy(doc["files"][old_fn])
+                rec.pop("citekey_manual", None)
+                base = rec.get("citekey") or make_citekey(rec, new_fn)
+                used = {r.get("citekey") for r in doc["files"].values()}
+                key, suffix = base, 2
+                while key in used:
+                    key = base + str(suffix)
+                    suffix += 1
+                rec["citekey"] = key
+                doc["files"][new_fn] = rec
+            else:
+                doc["files"][new_fn] = doc["files"].pop(old_fn)
             _save_locked(doc)
 
     # userdata 键迁移
     with data._lock:
         u = data.load()
         if old_fn in u["papers"]:
-            u["papers"][new_fn] = u["papers"].pop(old_fn)
+            u["papers"][new_fn] = deepcopy(u["papers"][old_fn]) if shared_name else u["papers"].pop(old_fn)
             data._save_locked(u)
 
     # 我的笔记文件改名
     old_note = data.note_path(old_fn)
     new_note = data.note_path(new_fn)
     if os.path.isfile(old_note) and not os.path.exists(new_note):
-        os.replace(old_note, _confine(new_note, data.NOTES_DIR))
+        migrate_note = shutil.copy2 if shared_name else os.replace
+        migrate_note(old_note, _confine(new_note, data.NOTES_DIR))
         moved["note"] = True
 
     # 池 file 字段（含路径形式条目按 basename 匹配——审计 B3）
@@ -828,24 +839,28 @@ def rename_paper(old_fn, new_name):
         touched = False
         for e in u.get("pool", []):
             efile = str(e.get("file") or "")
-            if efile == old_fn or os.path.basename(efile.replace("\\", "/")) == old_fn:
+            if shared_name and efile.replace("\\", "/") == paper["path"]:
+                e["file"] = os.path.relpath(new_full, LIB_ROOT).replace("\\", "/")
+                touched = True
+            elif not shared_name and os.path.basename(efile.replace("\\", "/")) == old_fn:
                 e["file"] = new_fn
                 touched = True
         # 引用边端点随迁（审计 B2：citation_links/citation_ignored 键=文件名）
-        links = u.setdefault("citation_links", {})
-        if old_fn in links:
-            links[new_fn] = links.pop(old_fn)
-            touched = True
-        for k in list(links):
-            newv = [new_fn if x == old_fn else x for x in links[k] or []]
-            if newv != links[k]:
-                links[k] = newv
+        if not shared_name:
+            links = u.setdefault("citation_links", {})
+            if old_fn in links:
+                links[new_fn] = links.pop(old_fn)
                 touched = True
-        ig = u.setdefault("citation_ignored", [])
-        newig = [[new_fn if x == old_fn else x for x in pair] for pair in ig]
-        if newig != ig:
-            ig[:] = newig
-            touched = True
+            for k in list(links):
+                newv = [new_fn if x == old_fn else x for x in links[k] or []]
+                if newv != links[k]:
+                    links[k] = newv
+                    touched = True
+            ig = u.setdefault("citation_ignored", [])
+            newig = [[new_fn if x == old_fn else x for x in pair] for pair in ig]
+            if newig != ig:
+                ig[:] = newig
+                touched = True
         if touched:
             data._save_locked(u)
 
@@ -858,6 +873,8 @@ def rename_paper(old_fn, new_name):
             os.remove(old_cache)
     except Exception:
         pass
+    from backend.domain import reader
+    reader.track_rename(old_full, new_full)
     return {"file": new_fn, "path": os.path.relpath(new_full, LIB_ROOT).replace("\\", "/"),
             "refs": True, "detail_renamed": detail_renamed,
             "prefix_changed": prefix_changed}

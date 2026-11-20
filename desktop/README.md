@@ -1,4 +1,4 @@
-# 文献库桌面版（软件）
+# 科研通桌面版
 
 与老浏览器版（上级目录 `app.py` + `启动文献库浏览器.bat`）**相互独立、可同时运行**：
 - 端口错开（本软件 8790 起，老版 8765–8780），互不抢占；
@@ -8,8 +8,12 @@
 
 ## 使用
 
+打开文献标题或工作台的「精读 PDF」可在本地阅读原件。全局检索的命中页码可直接打开对应的 PDF 物理页，阅读器支持选择文字、翻页、缩放和续读。字体、字符映射及解码资源随安装包提供。需要外部阅读软件时可点击「外部打开（WPS）」。
+
+阅读位置位于 `<库根>/文献库浏览器/data/reading.sqlite3`，备份时请一并保存。首次打开一份 PDF 时才登记其身份。工作台改名后阅读位置随文件保留，同一路径换成内容不同的文件时会建立独立的阅读记录。
+
 - 开发机：双击 `启动软件.bat`（或 `python launcher.py`）；无窗口模式 `python launcher.py --headless`
-- **安装版（推荐分发）**：`desktop/dist/文献库_Setup.exe`（约 30MB，自包含 Python 3.12 运行时）。
+- **安装版（推荐分发）**：`desktop/dist/科研通_Setup.exe`（自带 Python 3.12 运行时）。
   双击后按中文向导安装，无需另装 Python；首次启动选择已有文献库或新建空库。
 - 旧 `文献库软件_便携版_P4.zip` 为历史产物，不再用于新分发。
 
@@ -22,7 +26,7 @@
 - 升级安装不覆盖文献库；卸载只移除程序，默认保留文献库和上述配置。
 - 主界面使用 WebView2；安装向导检测不到时会给出微软官方下载提示。
 - 安装包未做商业代码签名，首次运行可能出现 SmartScreen 提示；分发时请同时提供
-  `文献库_Setup.exe.sha256.txt` 中的校验值。
+  `科研通_Setup.exe.sha256.txt` 中的校验值。
 
 ## 功能（对齐老版全部）
 
@@ -80,7 +84,7 @@ frontend/       Vue 3 + Vite（views 11 页 + components + cite.js + store）
 frontend_dist/  构建产物（提交入库，无 Node 环境可跑）
 launcher.py     pywebview(WebView2) 窗口 + uvicorn 线程；首启选库；--headless；失败弹窗
 _build/         图标 + PyInstaller spec + Inno Setup 脚本 + 一键构建/隔离测试
-dist/           onedir、文献库_Setup.exe 与 SHA-256 文件（.gitignore 排除）
+dist/           onedir、科研通_Setup.exe 与 SHA-256 文件（.gitignore 排除）
 ```
 
 ## macOS 版（跨平台）
@@ -93,7 +97,7 @@ dist/           onedir、文献库_Setup.exe 与 SHA-256 文件（.gitignore 排
 
 ```bash
 cd desktop
-bash _build/build_macos.sh            # 产出 dist/文献库.app + dist/文献库_macOS.dmg
+bash _build/build_macos.sh            # 产出 dist/科研通.app + dist/科研通_macOS.dmg
 # 本地开发验证（源码运行）：
 .venv-build/bin/python launcher.py --headless
 ```

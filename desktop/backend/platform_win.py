@@ -153,7 +153,7 @@ def alert(msg: str) -> None:
     """无控制台场景的可见提示。"""
     import ctypes
     try:
-        ctypes.windll.user32.MessageBoxW(0, msg, "文献库", 0x10)
+        ctypes.windll.user32.MessageBoxW(0, msg, "科研通", 0x10)
     except Exception:
         pass
 
@@ -168,7 +168,7 @@ def ask_library_choice() -> str:
             "【是】选择已有文献库（其中已有“文献PDF”和“我的笔记”）\n"
             "【否】在一个空文件夹中新建空白文献库\n"
             "【取消】退出软件",
-            "文献库 · 首次设置", 0x03 | 0x40,
+            "科研通 · 首次设置", 0x03 | 0x40,
         )
     except Exception:
         return "cancel"
@@ -217,7 +217,7 @@ def activate_window(title: str, pid: int | None = None) -> bool:
         return False
 
 
-def bring_float_to_front(title: str = "文献库待办", delay: float = 2.0) -> None:
+def bring_float_to_front(title: str = "科研通待办", delay: float = 2.0) -> None:
     """Win32 延时置顶悬浮窗（沿用原 launcher._topmost_window 逻辑）。"""
     import ctypes
     import threading

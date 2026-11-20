@@ -46,15 +46,15 @@ jobs:
       - name: Verify app launches (headless smoke test)
         working-directory: desktop
         run: |
-          .venv-build/bin/python _build/smoke_packaged.py "dist/文献库.app/Contents/MacOS/文献库"
+          .venv-build/bin/python _build/smoke_packaged.py "dist/科研通.app/Contents/MacOS/科研通"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: 文献库_macOS
+          name: 科研通_macOS
           path: |
-            desktop/dist/文献库_macOS.dmg
-            desktop/dist/文献库_macOS.dmg.sha256.txt
+            desktop/dist/科研通_macOS.dmg
+            desktop/dist/科研通_macOS.dmg.sha256.txt
           if-no-files-found: error
 
       - name: Publish release
@@ -62,5 +62,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            desktop/dist/文献库_macOS.dmg
-            desktop/dist/文献库_macOS.dmg.sha256.txt
+            desktop/dist/科研通_macOS.dmg
+            desktop/dist/科研通_macOS.dmg.sha256.txt

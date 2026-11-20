@@ -315,7 +315,7 @@ async def api_intake(request: Request):
 async def api_rename(request: Request):
     try:
         body = await _body(request)
-        return lit_json(refs.rename_paper(str(body.get("file") or ""), str(body.get("to") or "")))
+        return lit_json(refs.rename_paper(str(body.get("file") or ""), str(body.get("to") or ""), body.get("path")))
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
 

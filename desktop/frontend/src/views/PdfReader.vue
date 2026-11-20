@@ -1,0 +1,189 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import engineUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url"
+import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"
+import viewerUrl from "pdfjs-dist/legacy/web/pdf_viewer.mjs?url"
+import "pdfjs-dist/legacy/web/pdf_viewer.css"
+import { openPaper } from "../openPaper"
+
+const props = defineProps({ attachmentId: String, path: String, requestedPage: Number, returnTo: String })
+const resourceRoot = import.meta.env.DEV ? "/node_modules/pdfjs-dist/" : "/pdfjs/"
+const zoomOptions = [["page-width", "适合宽度"], ["page-fit", "整页"], ...[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map(n => [String(n), n * 100 + "%"])]
+const viewport = ref(null)
+const attachment = ref(null)
+const pageNumber = ref(1)
+const pageCount = ref(0)
+const zoom = ref("page-width")
+const ready = ref(false)
+const error = ref("")
+const saveError = ref("")
+const title = computed(() => (attachment.value?.path || props.path || "").split(/[\\/]/).pop())
+const lifetime = new AbortController()
+let viewer, loadingTask, observer, saveTimer, pendingPosition, lastPosition
+let lastWrite = -Infinity
+
+function remember({ location }) {
+  if (!ready.value || !location) return
+  const page = viewer.currentPageNumber
+  const position = { page, zoom: zoom.value,
+    x: page === location.pageNumber ? location.left : null, y: page === location.pageNumber ? location.top : null }
+  const signature = JSON.stringify(position)
+  if (signature === lastPosition) return
+  lastPosition = signature
+  pendingPosition = { ...position, saved_at: Math.round((performance.timeOrigin + performance.now()) * 1000) }
+  clearTimeout(saveTimer)
+  const delay = 200 - (performance.now() - lastWrite)
+  if (delay <= 0) save()
+  else saveTimer = setTimeout(save, delay)
+}
+
+function save() {
+  clearTimeout(saveTimer)
+  const position = pendingPosition
+  if (!position) return
+  lastWrite = performance.now()
+  pendingPosition = null
+  fetch("/api/reader/" + attachment.value.id + "/position", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(position), keepalive: true,
+  }).then(response => {
+    if (!response.ok) throw new Error()
+    saveError.value = ""
+  }).catch(() => {
+    if (lastPosition === JSON.stringify({ page: position.page, zoom: position.zoom, x: position.x, y: position.y })) {
+      pendingPosition = position
+      saveError.value = "续读位置保存失败"
+    }
+  })
+}
+
+function flush() {
+  if (ready.value) viewer.update()
+  save()
+}
+
+function goToPage(value) {
+  const page = Math.trunc(Number(value))
+  if (!ready.value || !Number.isFinite(page)) return
+  viewer.currentPageNumber = Math.max(1, Math.min(page, pageCount.value))
+  flush()
+}
+
+function changeZoom(event) {
+  viewer.update()
+  zoom.value = event.target.value
+  viewer.currentScaleValue = zoom.value
+  flush()
+}
+
+onMounted(async () => {
+  const signal = lifetime.signal
+  try {
+    const endpoint = props.attachmentId ? "/api/reader/" + encodeURIComponent(props.attachmentId)
+      : "/api/reader/open?path=" + encodeURIComponent(props.path || "")
+    const response = await fetch(endpoint, { signal })
+    const doc = await response.json()
+    if (!response.ok) throw new Error(doc.detail || "找不到这份 PDF")
+    if (signal.aborted) return
+    attachment.value = doc
+    zoom.value = doc.zoom
+    // 使用发行包中的浏览器模块。viewer 在初始化时读取引擎导出的全局对象。
+    const { AnnotationMode, AnnotationEditorType, getDocument, GlobalWorkerOptions } = await import(/* @vite-ignore */ engineUrl)
+    const { EventBus, PDFLinkService, PDFViewer } = await import(/* @vite-ignore */ viewerUrl)
+    if (signal.aborted) return
+    GlobalWorkerOptions.workerSrc = workerUrl
+    const eventBus = new EventBus()
+    const linkService = new PDFLinkService({ eventBus, externalLinkTarget: 2 })
+    viewer = new PDFViewer({
+      container: viewport.value, eventBus, linkService, abortSignal: signal,
+      annotationMode: AnnotationMode.ENABLE, annotationEditorMode: AnnotationEditorType.DISABLE,
+      imageResourcesPath: resourceRoot + "web/images/",
+    })
+    linkService.setViewer(viewer)
+    eventBus.on("pagechanging", e => { pageNumber.value = e.pageNumber }, { signal })
+    eventBus.on("updateviewarea", remember, { signal })
+    eventBus.on("pagesinit", () => {
+      const explicit = props.requestedPage > 0
+      const page = Math.max(1, Math.min(Math.trunc(explicit ? props.requestedPage : doc.page), pageCount.value))
+      viewer.currentScaleValue = zoom.value
+      if (!explicit && doc.x != null && doc.y != null) {
+        viewer.scrollPageIntoView({ pageNumber: page, destArray: [null, { name: "XYZ" }, doc.x, doc.y, null] })
+      } else {
+        viewer.currentPageNumber = page
+      }
+      ready.value = true
+      viewer.update()
+      // 直达页只应用一次，刷新和从文献卡再次打开时沿用最新阅读位置。
+      history.replaceState(history.state, "", "#/reader/" + doc.id)
+      observer = new ResizeObserver(() => {
+        if (zoom.value.startsWith("page-")) viewer.currentScaleValue = zoom.value
+      })
+      observer.observe(viewport.value)
+    }, { signal })
+    loadingTask = getDocument({
+      url: "/api/reader/" + doc.id + "/file", cMapUrl: resourceRoot + "cmaps/", cMapPacked: true,
+      standardFontDataUrl: resourceRoot + "standard_fonts/", wasmUrl: resourceRoot + "wasm/",
+      iccUrl: resourceRoot + "iccs/", isEvalSupported: false,
+    })
+    const pdf = await loadingTask.promise
+    if (signal.aborted) return
+    pageCount.value = pdf.numPages
+    linkService.setDocument(pdf)
+    viewer.setDocument(pdf)
+    window.addEventListener("pagehide", flush, { signal })
+    document.addEventListener("visibilitychange", () => { if (document.hidden) flush() }, { signal })
+  } catch (err) {
+    if (!signal.aborted) error.value = err.name === "PasswordException" ? "PDF 有密码保护，请用外部阅读器打开。" : err.message
+  }
+})
+
+onBeforeUnmount(() => {
+  flush()
+  ready.value = false
+  observer?.disconnect()
+  lifetime.abort()
+  viewer?.setDocument(null)
+  loadingTask?.destroy().catch(() => {})
+})
+</script>
+
+<template>
+  <section class="reader" aria-label="PDF 精读">
+    <header class="reader-bar">
+      <a class="reader-home" :href="returnTo || '#/all'">{{ returnTo?.startsWith('#/search') ? '返回检索结果' : '返回' }}</a>
+      <strong class="reader-title" :title="title">{{ title || 'PDF 精读' }}</strong>
+      <div v-if="ready" class="reader-controls">
+        <button aria-label="上一页" :disabled="pageNumber <= 1" @click="goToPage(pageNumber - 1)">上一页</button>
+        <label class="reader-page">
+          <input aria-label="PDF 页码" type="number" min="1" :max="pageCount" :value="pageNumber"
+                 @change="goToPage($event.target.value); $event.target.value = pageNumber" @keydown.enter="$event.target.blur()" />
+          / {{ pageCount }}
+        </label>
+        <button aria-label="下一页" :disabled="pageNumber >= pageCount" @click="goToPage(pageNumber + 1)">下一页</button>
+        <select aria-label="PDF 缩放" :value="zoom" @change="changeZoom">
+          <option v-for="[value, label] in zoomOptions" :key="value" :value="value">{{ label }}</option>
+        </select>
+      </div>
+      <button v-if="attachment || path" @click="openPaper(attachment?.path || path)">外部打开（WPS）</button>
+    </header>
+    <div class="reader-body">
+      <div ref="viewport" class="reader-viewport" tabindex="0" aria-label="PDF 正文"><div class="pdfViewer"></div></div>
+      <div v-if="error || !ready" class="reader-status" :role="error ? 'alert' : 'status'">{{ error || '正在打开 PDF…' }}</div>
+      <button v-if="saveError" class="reader-status" @click="save">{{ saveError }} · 重试</button>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.reader { height: 100%; display: flex; flex-direction: column; }
+.reader-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 9px 18px; background: var(--bg-card); border-bottom: 1px solid var(--border); }
+.reader-home { color: var(--primary); white-space: nowrap; }
+.reader-title { flex: 1 1 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader-controls, .reader-page { display: flex; align-items: center; gap: 7px; }
+.reader-page { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.reader-page input { width: 64px; text-align: center; }
+.reader-controls select { width: auto; }
+.reader-body { position: relative; flex: 1; min-height: 0; background: var(--bg-soft); }
+.reader-viewport { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
+.reader-status { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 8px 14px; }
+</style>

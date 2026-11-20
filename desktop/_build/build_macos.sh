@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build_macos.sh — 文献库桌面版 macOS 一键构建（.app + DMG）
+# build_macos.sh — 科研通桌面版 macOS 一键构建（.app + DMG）
 # 必须在 macOS 上运行（PyInstaller 不支持交叉编译）。
 #
 # 用法：
@@ -11,8 +11,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 DESKTOP="$(pwd)"
 DIST="$DESKTOP/dist"
-APP="$DIST/文献库.app"
-DMG="$DIST/文献库_macOS.dmg"
+APP="$DIST/科研通.app"
+DMG="$DIST/科研通_macOS.dmg"
 PYTHON="${PYTHON:-$DESKTOP/.venv-build/bin/python}"
 
 echo "[1/6] 准备 Python 3.12 构建环境"
@@ -57,13 +57,13 @@ fi
 echo "[6/6] 生成 DMG"
 rm -f "$DMG"
 if command -v create-dmg >/dev/null 2>&1 && \
-   create-dmg --volname "文献库" --window-size 500 320 \
+   create-dmg --volname "科研通" --window-size 500 320 \
      --icon-size 80 --app-drop-link 380 150 "$DMG" "$APP"; then
   echo "  使用 create-dmg"
 else
   echo "  回退到 hdiutil"
   rm -f "$DMG"
-  hdiutil create -volname "文献库" -srcfolder "$APP" -ov -format UDZO "$DMG"
+  hdiutil create -volname "科研通" -srcfolder "$APP" -ov -format UDZO "$DMG"
 fi
 
 echo "完成："

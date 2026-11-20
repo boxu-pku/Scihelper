@@ -3,7 +3,7 @@ import { computed } from "vue"
 import { apiPost } from "../api"
 import { state, STATUS, refreshData, nav } from "../store"
 import { deletePaperFlow } from "../deletePaper"
-import { openPaper } from "../openPaper"
+import { openPaper, readerHref, workbenchHref } from "../openPaper"
 
 const props = defineProps({
   paper: { type: Object, required: true },
@@ -56,16 +56,16 @@ function openPdf() {
 function preview() {
   if (props.paper.path) window.open("/file/" + encodeURIComponent(props.paper.path), "_blank")
 }
-function select() { state.selFile = props.paper.file }
+function select() { state.selPath = props.paper.path }
 async function del() { await deletePaperFlow(props.paper) }
 </script>
 
 <template>
   <!-- 卡片 / 紧凑视图 -->
-  <article v-if="view !== 'table-row'" class="paper-card card" :class="{ compact: view === 'compact', selected: state.selFile === paper.file }"
+  <article v-if="view !== 'table-row'" class="paper-card card" :class="{ compact: view === 'compact', selected: state.selPath === paper.path }"
            @click="select">
     <div class="pc-head">
-      <a class="pc-title" :title="title" @click.stop.prevent="openPdf">{{ title }}</a>
+      <a class="pc-title" :href="readerHref(paper.path)" :title="title" @click.stop>{{ title }}</a>
       <span class="pc-year muted">{{ paper.ref?.year || paper.author_year?.match(/\d{4}/)?.[0] || "" }}</span>
     </div>
     <div v-if="view === 'cards' && journal" class="pc-journal muted">{{ journal }}</div>
@@ -86,9 +86,10 @@ async function del() { await deletePaperFlow(props.paper) }
     <p v-if="paper.comment" class="pc-comment">💬 {{ paper.comment }}</p>
 
     <div class="pc-foot" @click.stop>
-      <button class="primary small" @click="openPdf">📕 打开 PDF</button>
+      <button class="primary small" @click="nav(readerHref(paper.path))">精读 PDF</button>
+      <button class="small" @click="openPdf">WPS 打开</button>
       <button class="small" @click="preview">预览</button>
-      <button class="ghost small" @click="nav('/workbench/' + encodeURIComponent(paper.file))">工作台</button>
+      <button class="ghost small" @click="nav(workbenchHref(paper))">工作台</button>
       <button v-if="!paper.queued" class="ghost small" title="加入阅读队列（左侧智能集合）" @click="toggleQueue">📥 加队列</button>
       <button v-else class="small q-on" title="点击移出阅读队列" @click="toggleQueue">📥 在队列</button>
       <button v-if="paper.queued" class="ghost small" title="标记读完：移出队列并记入阅读记录" @click="doneReading">✅ 读完</button>
@@ -99,8 +100,8 @@ async function del() { await deletePaperFlow(props.paper) }
   </article>
 
   <!-- 表格行视图 -->
-  <tr v-else class="paper-row" :class="{ selected: state.selFile === paper.file }" @click="select">
-    <td class="pr-title" :title="title"><a @click.stop.prevent="openPdf">{{ title }}</a></td>
+  <tr v-else class="paper-row" :class="{ selected: state.selPath === paper.path }" @click="select">
+    <td class="pr-title" :title="title"><a :href="readerHref(paper.path)" @click.stop>{{ title }}</a></td>
     <td class="muted">{{ paper.ref?.year || "" }}</td>
     <td class="muted pr-jr">{{ journal }}</td>
     <td><span class="st-row">{{ "★".repeat(paper.rating || 0) || "—" }}</span></td>

@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, computed, ref } from "vue"
+import { onMounted, computed, defineAsyncComponent, ref } from "vue"
 import SideNav from "./components/SideNav.vue"
 import DetailPanel from "./components/DetailPanel.vue"
 import Dashboard from "./views/Dashboard.vue"
@@ -30,6 +30,7 @@ import { apiPost } from "./api"
 import { state, initRouter, refreshData, refreshTasks, syncUi, applyTheme, toggleTheme, nav } from "./store"
 
 const searchQ = ref("")
+const PdfReader = defineAsyncComponent(() => import("./views/PdfReader.vue"))
 const view = computed(() => state.route.view)
 const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "notes", "feedback", "todofloat", "todoball", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash", "inbox"]
 const active = computed(() => known.includes(view.value) ? view.value : "")
@@ -141,6 +142,7 @@ onMounted(() => {
     </div>
     <header class="topbar">
       <div class="tb-row">
+        <a class="brand" href="#/dashboard">科研通</a>
         <MenuBar @action="m => menuMsg = m" />
         <span class="tb-flex"></span>
         <button class="ghost icon-btn" :title="state.theme === 'dark' ? '切换亮色' : '切换暗色'"
@@ -169,8 +171,8 @@ onMounted(() => {
     </header>
 
     <div class="layout">
-      <SideNav v-show="!state.hideNav" :active="active" />
-      <main class="content fade-in">
+      <SideNav v-show="!state.hideNav && view !== 'reader'" :active="active" />
+      <main class="content fade-in" :class="{ 'reader-content': view === 'reader' }">
         <div v-if="state.loadError" class="empty-box">数据加载失败：{{ state.loadError }}<br />
           <button class="primary" style="margin-top:10px" @click="refreshData">重试</button></div>
         <template v-else-if="state.data">
@@ -178,6 +180,8 @@ onMounted(() => {
           <TopicView v-else-if="view === 'topic'" />
           <AllPapers v-else-if="view === 'all'" />
           <Search v-else-if="view === 'search'" />
+          <PdfReader v-else-if="view === 'reader'" :key="JSON.stringify([state.route.id, state.route.path, state.route.page])"
+                     :attachment-id="state.route.id" :path="state.route.path" :requested-page="state.route.page" :return-to="state.route.returnTo" />
           <Pool v-else-if="view === 'pool'" />
           <Workbench v-else-if="view === 'workbench'" />
           <Todos v-else-if="view === 'todos'" />
@@ -198,7 +202,7 @@ onMounted(() => {
         <div v-else class="empty-box">正在加载文献库数据…</div>
       </main>
       <!-- 探索笔记右侧无文献详情可言（2026-10-27 用户反馈白占地方），仅论文相关页显示 -->
-      <DetailPanel v-show="!state.hideNav && !['journal', 'todos', 'notes', 'feedback', 'help', 'inbox'].includes(view)" />
+      <DetailPanel v-show="!state.hideNav && !['reader', 'journal', 'todos', 'notes', 'feedback', 'help', 'inbox'].includes(view)" />
     </div>
     <!-- 2026-11-10：全局 AI 对话抽屉（fixed 右侧，不占布局流） -->
     <AIChat />
@@ -268,6 +272,7 @@ onMounted(() => {
 .due-x:hover { opacity: 1; }
 .layout { flex: 1; display: flex; min-height: 0; }
 .content { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px; }
+.content.reader-content { padding: 0; overflow: hidden; }
 /* 整页沉浸（探索笔记 RN 模式）：去掉内容内边距，页面即工作台 */
 .layout.fullpage .content { padding: 0; overflow: hidden; }
 </style>

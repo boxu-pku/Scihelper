@@ -125,12 +125,18 @@ def main() -> None:
         stop(process)
         process = None
 
-        # 第二次启动验证配置与数据持久化。
+        # Windows 快捷方式没有控制台或重定向的日志句柄。NUL 也是有效句柄，
+        # 不能覆盖 PyInstaller 此时把 sys.stdout 和 sys.stderr 设为 None 的情形。
         with log_path.open("ab") as log:
+            stdio = {"stdout": log, "stderr": subprocess.STDOUT}
+            if os.name == "nt":
+                startup = subprocess.STARTUPINFO()
+                startup.dwFlags = subprocess.STARTF_USESTDHANDLES
+                startup.hStdInput = startup.hStdOutput = startup.hStdError = 0
+                stdio = {"startupinfo": startup, "creationflags": subprocess.DETACHED_PROCESS}
             process = subprocess.Popen(
                 [str(exe), "--headless", "--port", str(port)],
-                cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                cwd=work, env=env, **stdio,
             )
             deadline = time.time() + 60
             while True:
@@ -151,6 +157,7 @@ def main() -> None:
             "frontend": True,
             "metadata_write": True,
             "restart_persistence": True,
+            "restart_without_console_handles": os.name == "nt",
             "isolated_test_dir": str(root),
         }, ensure_ascii=False, indent=2))
     except Exception:

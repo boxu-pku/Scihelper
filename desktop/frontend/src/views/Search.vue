@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue"
 import { state, allPapers, nav } from "../store"
 import { apiGet, apiPost } from "../api"
-import { openPaper } from "../openPaper"
+import { openPaper, readerHref, workbenchHref } from "../openPaper"
 
 const q = ref(state.route.q)
 const withPdf = ref(localStorage.getItem("lit-search-pdf") !== "0")
@@ -36,14 +36,16 @@ function fmtSize(n) {
 
 // 篇目归属映射（自老版 paperLookups 移植）
 const lk = computed(() => {
-  const byDetail = {}, byNote = {}, byExtra = {}, byFile = {}
+  const byDetail = {}, byNote = {}, byExtra = {}, byPath = new Map()
+  for (const topic of state.data?.topics || []) {
+    for (const p of topic.papers) byPath.set(p.path, p)
+  }
   for (const p of allPapers()) {
     if (p.detail) byDetail[p.detail] = p
     byNote[p.file.replace(/\.pdf$/i, "") + ".md"] = p
     for (const x of (p.extra || [])) byExtra[x.file] = p
-    if (!byFile[p.file]) byFile[p.file] = p
   }
-  return { byDetail, byNote, byExtra, byFile }
+  return { byDetail, byNote, byExtra, byPath }
 })
 
 function ownsPaper(h) {
@@ -63,8 +65,8 @@ const merged = computed(() => {
   const pdfRes = result.value.pdf_results || []
   const papers = new Map()
   const addHit = (p, src, h) => {
-    let e = papers.get(p.file)
-    if (!e) { e = { p, src: {} }; papers.set(p.file, e) }
+    let e = papers.get(p.path)
+    if (!e) { e = { p, src: {} }; papers.set(p.path, e) }
     (e.src[src] ||= []).push(h)
   }
   for (const h of res) {
@@ -72,7 +74,7 @@ const merged = computed(() => {
     if (own) addHit(own[0], own[1], h)
   }
   for (const h of pdfRes) {
-    const p = lk.value.byFile[h.file]
+    const p = lk.value.byPath.get(h.path)
     if (p) addHit(p, "pdf", h)
   }
   const docs = []
@@ -87,7 +89,7 @@ const merged = computed(() => {
     files.set(f.path, { ...f, pages: [] })
   }
   for (const h of pdfRes) {
-    if (lk.value.byFile[h.file]) continue   // 归属文献正本的已在文献卡合并
+    if (lk.value.byPath.has(h.path)) continue
     let e = files.get(h.path)
     if (!e) {
       const name = h.path.split("/").pop()
@@ -124,10 +126,12 @@ async function run() {
     nav("/search?q=" + encodeURIComponent(query))
   loading.value = true
   try {
-    result.value = await apiGet("/api/search?q=" + encodeURIComponent(query) + (withPdf.value ? "&pdf=1" : ""))
+    const matches = await apiGet("/api/search?q=" + encodeURIComponent(query) + (withPdf.value ? "&pdf=1" : ""))
+    if (lastQ !== query) return
+    result.value = matches
     localStorage.setItem("lit-search-pdf", withPdf.value ? "1" : "0")
   } finally {
-    loading.value = false
+    if (lastQ === query) loading.value = false
   }
 }
 let lastQ = ""
@@ -208,12 +212,13 @@ async function buildIndex() {
         <span v-if="buildMsg" class="muted small">{{ buildMsg }}</span>
       </div>
 
-      <div v-for="e in merged.papers" :key="e.p.file" class="card paper-hit" @click="state.selFile = e.p.file">
+      <div v-for="e in merged.papers" :key="e.p.path" class="card paper-hit" @click="state.selPath = e.p.path">
         <div class="ph-head">
-          <a class="ph-title" :title="paperTitle(e.p)" @click.stop.prevent="openPdf(e.p)">{{ paperTitle(e.p) }}</a>
+          <a class="ph-title" :title="paperTitle(e.p)" :href="readerHref(e.p.path)" @click.stop>{{ paperTitle(e.p) }}</a>
           <span class="muted small">{{ e.p.ref?.year || "" }}</span>
         </div>
         <div class="ph-badges">
+          <span class="muted small">{{ e.p.path.split('/').slice(0, -1).join('/') }}</span>
           <span v-for="(m, k) in SRC_META" :key="k" v-show="e.src[k]?.length"
                 class="src-badge" :class="'sb-' + k">{{ m.tag }} {{ e.src[k]?.length || 0 }}</span>
           <span v-if="e.p.rating" class="muted small">★{{ e.p.rating }}</span>
@@ -221,15 +226,15 @@ async function buildIndex() {
         <div v-for="(c, i) in ctxOf(e)" :key="i" class="s-hit muted">
           <span class="src-mini" :class="'sb-' + c.k">{{ SRC_META[c.k].tag }}</span>
           <template v-if="c.k === 'pdf'">
-            <a class="pdf-page" target="_blank"
-               :href="'/file/' + encodeURIComponent(c.h.path) + '#page=' + c.h.page">第 {{ c.h.page }} 页</a>
+            <a class="pdf-page" :href="readerHref(c.h.path, c.h.page)" @click.stop>第 {{ c.h.page }} 页</a>
           </template>
           <span class="ctx">…<span v-html="hl(c.h.context)"></span>…</span>
         </div>
         <div class="ph-foot" @click.stop>
-          <button class="primary small" @click="openPdf(e.p)">📕 打开 PDF</button>
+          <button class="primary small" @click="nav(readerHref(e.p.path))">精读 PDF</button>
+          <button class="small" @click="openPdf(e.p)">WPS 打开</button>
           <button class="small" @click="previewPdf(e.p)">浏览器预览</button>
-          <button class="ghost small" @click="nav('/workbench/' + encodeURIComponent(e.p.file))">工作台</button>
+          <button class="ghost small" @click="nav(workbenchHref(e.p))">工作台</button>
         </div>
       </div>
 
@@ -243,7 +248,7 @@ async function buildIndex() {
       <div v-for="f in merged.files" :key="f.path" class="card file-hit">
         <div class="fh-head">
           <span class="f-icon">{{ fileIcon(f) }}</span>
-          <a class="fh-title" target="_blank" :href="'/file/' + encodeURIComponent(f.path)"
+          <a class="fh-title" :target="f.ext === 'pdf' ? undefined : '_blank'" :href="f.ext === 'pdf' ? readerHref(f.path) : '/file/' + encodeURIComponent(f.path)"
              :title="f.path"><span v-html="hl(f.name)"></span></a>
           <span class="muted small">{{ fmtSize(f.size) }}<template v-if="f.mtime"> · {{ f.mtime }}</template></span>
         </div>
@@ -251,13 +256,13 @@ async function buildIndex() {
         <div v-if="f.pages && f.pages.length" class="s-hit muted">
           <span class="src-mini sb-pdf">📕 PDF 正文</span>
           <template v-for="(p, i) in f.pages.slice(0, 4)" :key="i">
-            <a class="pdf-page" target="_blank"
-               :href="'/file/' + encodeURIComponent(f.path) + '#page=' + p.page">第 {{ p.page }} 页</a>
+            <a class="pdf-page" :href="readerHref(f.path, p.page)">第 {{ p.page }} 页</a>
           </template>
           <span class="ctx" v-html="hl(f.pages[0].context)"></span>
         </div>
         <div class="fh-foot">
-          <button class="primary small" @click="sysOpen(f)">打开（系统默认程序）</button>
+          <button v-if="f.ext === 'pdf'" class="primary small" @click="nav(readerHref(f.path))">精读 PDF</button>
+          <button class="small" @click="sysOpen(f)">打开（系统默认程序）</button>
           <button class="small" @click="filePreview(f)">{{ PREVIEWABLE.has(f.ext) ? "预览" : "下载" }}</button>
         </div>
       </div>

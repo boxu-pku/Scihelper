@@ -33,6 +33,18 @@ def _log(message: str, *, error: bool = False) -> None:
         pass
 
 
+def _create_server(host: str, port: int) -> uvicorn.Server:
+    # Windows 快捷方式和 pythonw 启动时可能没有标准流，Uvicorn 的控制台
+    # formatter 会在初始化时调用 stdout.isatty()。
+    options = {}
+    if any(stream is None or getattr(stream, "closed", False) for stream in (sys.stdout, sys.stderr)):
+        options["log_config"] = None
+    return uvicorn.Server(uvicorn.Config(
+        "backend.main:app", host=host, port=port, timeout_keep_alive=65,
+        log_level="warning", **options,
+    ))
+
+
 def _alert(msg: str) -> None:
     """无控制台场景（pythonw/.app）的可见错误提示（平台无关）。"""
     platform.alert(msg)
@@ -108,12 +120,12 @@ def _activate_running(host: str, port: int) -> bool:
             "probe-fail: " + traceback.format_exc(), encoding="utf-8")
         return False
     try:
-        # 主窗口标题（config [ui] title，默认「文献库」）。平台抽象以应用名/窗口标题
+        # 主窗口标题（config [ui] title，默认「科研通」）。平台抽象以应用名/窗口标题
         # 精确激活；macOS 上按进程名，Windows 上按 HWND 精确标题，避免误命中悬浮窗。
         try:
-            main_title = str(config.ui_cfg().get("title", "文献库"))
+            main_title = str(config.ui_cfg().get("title", "科研通"))
         except Exception:
-            main_title = "文献库"
+            main_title = "科研通"
 
         if platform.activate_window(main_title, server_pid):
             Path(config.desktop_data_dir() / "activate.log").write_text(
@@ -176,7 +188,7 @@ class _FloatApi:
             if n > 0 and u32.IsWindowVisible(hwnd):
                 buf = ctypes.create_unicode_buffer(n + 1)
                 u32.GetWindowTextW(hwnd, buf, n + 1)
-                if buf.value == "文献库待办":
+                if buf.value == "科研通待办":
                     hit.value = hwnd
                     return False
             return True
@@ -280,14 +292,12 @@ def _run_float(host: str, port: int) -> None:
     无边框自绘标题栏；可收成 78×78 悬浮球；置顶可切换；关窗即整进程退出。"""
     server = None
     if not _probe_desktop(host, port):
-        uconf = uvicorn.Config("backend.main:app", host=host, port=port,
-                               timeout_keep_alive=65, log_level="warning")
-        server = uvicorn.Server(uconf)
+        server = _create_server(host, port)
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         while not server.started:
             if not t.is_alive():
-                _alert("待办悬浮窗启动失败：端口 %d 被其他程序占用。\n\n请先启动文献库软件，再打开悬浮窗。" % port)
+                _alert("待办悬浮窗启动失败：端口 %d 被其他程序占用。\n\n请先启动科研通软件，再打开悬浮窗。" % port)
                 raise SystemExit(1)
             time.sleep(0.05)
     url = "http://%s:%d/" % (host, port)
@@ -296,12 +306,12 @@ def _run_float(host: str, port: int) -> None:
         # 独立 AppUserModelID：与主窗口分开分组（仅 Windows 有意义）
         platform.set_app_id("ReKang.LitLib.Float")
         api = _FloatApi(url)
-        window = webview.create_window("文献库待办", url + "#/todofloat", js_api=api,
+        window = webview.create_window("科研通待办", url + "#/todofloat", js_api=api,
                                        width=400, height=640, min_size=(78, 78),
                                        frameless=True, on_top=True)
         api._win = window
         window.events.closed += lambda: os._exit(0)
-        _topmost_window("文献库待办")
+        _topmost_window("科研通待办")
         webview.start(icon=_app_icon())
     except Exception:
         import traceback
@@ -316,7 +326,7 @@ def _run_float(host: str, port: int) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="文献库桌面版启动器")
+    ap = argparse.ArgumentParser(description="科研通桌面版启动器")
     ap.add_argument("--headless", action="store_true", help="不弹窗口，只起 HTTP 服务")
     ap.add_argument("--webview", action="store_true", help="用 pywebview 原生窗口（默认即此；点 ✕ 即时退出）")
     ap.add_argument("--browser", action="store_true", help="改用 Edge --app 应用窗口（关窗数秒后自动退出）")
@@ -330,7 +340,7 @@ def main() -> None:
         lib = _ensure_library(headless=args.headless)
     except Exception as e:
         _log("[launcher] 错误: %s" % e, error=True)
-        _alert("文献库启动失败：\n\n%s" % e)
+        _alert("科研通启动失败：\n\n%s" % e)
         raise SystemExit(1)
 
     if args.bootstrap and not args.headless:
@@ -367,9 +377,7 @@ def main() -> None:
         _run_float(host, port)
         return
 
-    uconf = uvicorn.Config("backend.main:app", host=host, port=port,
-                           timeout_keep_alive=65, log_level="warning")
-    server = uvicorn.Server(uconf)
+    server = _create_server(host, port)
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     # bind 失败（端口被占/重复启动）时 uvicorn 线程会直接退出——给等待循环加失败出口，
@@ -379,7 +387,7 @@ def main() -> None:
         if not t.is_alive():
             if _activate_running(host, port):
                 raise SystemExit(0)   # 已把现有窗口带到前台，本次启动静默退场
-            _alert("文献库启动失败：端口 %d 被其他程序占用。\n\n"
+            _alert("科研通启动失败：端口 %d 被其他程序占用。\n\n"
                    "可换端口启动：命令行加 --port 8791" % port)
             raise SystemExit("[launcher] 服务启动失败：端口 %d 被占用（试试 --port 换端口）" % port)
         time.sleep(0.05)
