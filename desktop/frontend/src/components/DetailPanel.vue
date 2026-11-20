@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from "vue"
 import { state, nav } from "../store"
-import { openPaper, readerHref } from "../openPaper"
+import { openPaper, readerHref, workbenchHref } from "../openPaper"
 
 const paper = computed(() => {
   if (!state.selPath || !state.data) return null
@@ -43,6 +43,7 @@ function preview() {
 
     <div class="dp-ops">
       <button class="primary small" @click="nav(readerHref(paper.path))">精读 PDF</button>
+      <button class="small" @click="nav(workbenchHref(paper) + '&tab=matrix')">阅读矩阵</button>
       <button class="small" @click="openPdf">WPS 打开</button>
       <button class="small" @click="preview">浏览器预览</button>
     </div>

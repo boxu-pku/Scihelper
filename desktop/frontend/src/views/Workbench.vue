@@ -4,6 +4,8 @@ import { apiGet, apiPost } from "../api"
 import { openPaper, readerHref, workbenchHref } from "../openPaper"
 import { state, refreshData, nav, fetchCites } from "../store"
 import { mdToHtml, loadMarked, typeset } from "../mdview"
+import DOMPurify from "dompurify"
+import { matrixFields, sourceLink } from "../pdfExcerpts"
 import { CITE_STYLES, renderStyleBib, bibHtmlToMd, ensureCiteproc } from "../cite"
 import { deletePaperFlow } from "../deletePaper"
 
@@ -152,34 +154,81 @@ async function openExtra(x) {
 }
 
 const noteText = ref(null)
+const noteBase = ref(null), notePreview = ref(false), noteError = ref(""), noteConflict = ref(false), latestNote = ref(null)
 const noteSaving = ref(false)
+const noteHtml = computed(() => DOMPurify.sanitize(mdToHtml(noteText.value || "")))
 async function loadNote() {
-  const d = await apiGet("/api/note?file=" + encodeURIComponent(file.value))
-  noteText.value = d.text
+  const path = paper.value?.path
+  try {
+    const [d] = await Promise.all([apiGet("/api/note?file=" + encodeURIComponent(file.value)), loadMarked()])
+    if (paper.value?.path !== path) return
+    noteBase.value = noteText.value = d.text
+    notePreview.value = d.text.includes("](#/reader/")
+    noteError.value = ""
+  } catch (err) { if (paper.value?.path === path) noteError.value = err.message }
 }
 async function saveNote() {
   noteSaving.value = true
+  const path = paper.value.path, text = noteText.value
   try {
-    await apiPost("/api/note", { file: file.value, text: noteText.value })
+    await apiPost("/api/note", { file: file.value, text, base_text: noteBase.value })
+    if (paper.value?.path !== path) return
+    noteBase.value = text
+    noteError.value = ""
+    latestNote.value = null
+    noteConflict.value = false
     await refreshData()
+  } catch (err) {
+    if (paper.value?.path === path) { noteError.value = err.message; noteConflict.value = !!err.payload?.conflict }
   } finally { noteSaving.value = false }
 }
+async function compareNote() {
+  const path = paper.value.path
+  const { text } = await apiGet("/api/note?file=" + encodeURIComponent(file.value))
+  if (paper.value?.path !== path) return
+  latestNote.value = text
+  noteBase.value = text
+  noteConflict.value = false
+  noteError.value = "请将要保留的内容合并到草稿后保存。"
+}
+async function followNoteSource(event) {
+  const href = event.target.closest("a")?.getAttribute("href") || ""
+  if (!sourceLink.test(href)) return
+  event.preventDefault()
+  if (noteText.value !== noteBase.value) await saveNote()
+  if (noteText.value === noteBase.value) nav(href)
+}
+const matrixSources = ref([]), matrixError = ref("")
+async function loadMatrix() {
+  const path = paper.value.path
+  try {
+    const doc = await apiGet("/api/reader/open?path=" + encodeURIComponent(path))
+    const items = await apiGet("/api/reader/" + doc.id + "/excerpts")
+    if (paper.value?.path === path) { matrixSources.value = items.filter(item => item.fields.length); matrixError.value = "" }
+  } catch (err) { if (paper.value?.path === path) matrixError.value = err.message }
+}
 const tab = ref("intro")
-// 有配套详解的论文首次打开默认落在「📖 详解」（老版工作台主内容即详解）
-// immediate:true——整页刷新时 App 先等 /api/data 再挂视图，paper 注册时已非空；
-// 用标志位而非停止句柄（immediate 回调先于 const 赋值，句柄法会踩 TDZ）
-let tabInited = false
-watch(paper, p => {
-  if (tabInited || !p) return
-  tabInited = true
-  if (p.detail) { tab.value = "detail"; loadDetail() }
-}, { immediate: true })
-// 切换论文：详解/资料/笔记缓存失效（顺带修 noteText 不重置会显示上一篇笔记的潜伏问题）
-watch(() => paper.value?.path, () => {
+const tabs = [["intro","内容简介"],["detail","📖 详解"],["note","我的笔记"],["matrix","阅读矩阵"],["citation","引用行"],["cites","🔗 引用关系"]]
+function showTab(value, updateUrl = true) {
+  tab.value = value
+  if (value === "detail" && !detailHtml.value) loadDetail()
+  if (value === "note" && noteText.value === null) loadNote()
+  if (value === "matrix") loadMatrix()
+  if (value === "cites") fetchCites()
+  if (updateUrl) history.replaceState(history.state, "", workbenchHref(paper.value) + "&tab=" + value)
+}
+watch(() => paper.value?.path, path => {
+  if (!path) return
   detailHtml.value = ""
   extraDoc.value = null
-  noteText.value = null
-  if (tab.value === "detail") loadDetail()
+  noteText.value = noteBase.value = latestNote.value = null
+  noteError.value = matrixError.value = ""
+  notePreview.value = noteConflict.value = false
+  matrixSources.value = []
+  showTab(tabs.some(([key]) => key === state.route.tab) ? state.route.tab : (paper.value.detail ? "detail" : "intro"), false)
+}, { immediate: true })
+watch(() => state.route.tab, value => {
+  if (paper.value && value !== tab.value && tabs.some(([key]) => key === value)) showTab(value, false)
 })
 function windowOpen(url) { window.open(url, "_blank") }
 
@@ -297,8 +346,7 @@ async function citeAction(r, action) {
     </div>
 
     <div class="tabs">
-      <button v-for="t in [['intro','内容简介'],['detail','📖 详解'],['note','我的笔记'],['citation','引用行'],['cites','🔗 引用关系']]" :key="t[0]"
-              :class="{ small: true, primary: tab === t[0] }" @click="tab = t[0]; t[0]==='note' && noteText===null && loadNote(); t[0]==='cites' && fetchCites(); t[0]==='detail' && !detailHtml && loadDetail()">{{ t[1] }}</button>
+      <button v-for="t in tabs" :key="t[0]" :class="{ small: true, primary: tab === t[0] }" @click="showTab(t[0])">{{ t[1] }}</button>
     </div>
 
     <div v-if="tab === 'intro'" class="card pane">
@@ -310,9 +358,30 @@ async function citeAction(r, action) {
       <div v-else ref="detailEl" class="md-view" v-html="detailHtml"></div>
     </div>
     <div v-else-if="tab === 'note'" class="card pane">
-      <textarea v-model="noteText" class="note-editor" placeholder="这篇文献的笔记…（自动保存到 我的笔记/）"></textarea>
-      <div style="margin-top:8px">
-        <button class="primary small" :disabled="noteSaving" @click="saveNote">{{ noteSaving ? "保存中…" : "保存笔记" }}</button>
+      <p v-if="noteError" role="alert">{{ noteError }}
+        <button v-if="noteConflict" class="small" @click="compareNote">对照最新笔记</button>
+        <button v-else-if="noteText === null" class="small" @click="loadNote">重试</button>
+      </p>
+      <template v-if="noteText !== null">
+        <div v-if="notePreview" class="md-view" @click="followNoteSource" v-html="noteHtml"></div>
+        <template v-else>
+          <label v-if="latestNote !== null">磁盘上的最新笔记<textarea readonly class="note-editor" :value="latestNote"></textarea></label>
+          <textarea v-model="noteText" aria-label="笔记草稿" class="note-editor" placeholder="这篇文献的 Markdown 笔记…"></textarea>
+        </template>
+        <div style="margin-top:8px">
+          <button class="small" @click="notePreview = !notePreview">{{ notePreview ? "编辑 Markdown" : "预览笔记" }}</button>
+          <button v-if="!notePreview" class="primary small" :disabled="noteSaving || noteConflict" @click="saveNote">{{ noteSaving ? "保存中…" : "保存笔记" }}</button>
+        </div>
+      </template>
+    </div>
+    <div v-else-if="tab === 'matrix'" class="card pane">
+      <p v-if="matrixError" role="alert">{{ matrixError }} <button class="small" @click="loadMatrix">重试</button></p>
+      <div v-for="(label, field) in matrixFields" :key="field" class="matrix-row">
+        <strong>{{ label }}</strong><div>{{ paper.matrix?.[field] || "—" }}
+          <a v-for="source in matrixSources.filter(item => item.fields.includes(field))" :key="source.id" :href="source.href">
+            第 {{ source.page }} 页 · {{ source.quote || '图表选区' }}
+          </a>
+        </div>
       </div>
     </div>
     <div v-else-if="tab === 'citation'" class="card pane">
@@ -367,6 +436,8 @@ async function citeAction(r, action) {
 .pane { padding: 16px 18px; }
 .intro-text { white-space: pre-wrap; font-size: 13.5px; line-height: 1.75; }
 .note-editor { width: 100%; min-height: 320px; font-family: var(--font-mono); font-size: 13px; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-s); background: var(--bg-inset); color: var(--text); resize: vertical; }
+.matrix-row { display: grid; grid-template-columns: 6em 1fr; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+.matrix-row a { display: block; color: var(--primary); margin-top: 4px; overflow-wrap: anywhere; }
 .cite-rel-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; font-size: 13px; }
 .cite-rel-row a { color: var(--primary); text-decoration: none; }
 .cite-rel-row a:hover { text-decoration: underline; }

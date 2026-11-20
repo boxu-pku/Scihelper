@@ -48,8 +48,10 @@ async def api_note_post(request: Request):
         fn = os.path.basename(str(body.get("file") or ""))
         if not fn:
             raise ValueError("缺少 file 参数")
-        data.save_note(fn, body.get("text") or "")
+        data.save_note(fn, body.get("text") or "", base_text=body.get("base_text"))
         return lit_json({"ok": True})
+    except data.NoteChanged as e:
+        return lit_json({"ok": False, "error": str(e), "conflict": True}, 409)
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
 

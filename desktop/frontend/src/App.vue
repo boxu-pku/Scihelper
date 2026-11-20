@@ -180,8 +180,8 @@ onMounted(() => {
           <TopicView v-else-if="view === 'topic'" />
           <AllPapers v-else-if="view === 'all'" />
           <Search v-else-if="view === 'search'" />
-          <PdfReader v-else-if="view === 'reader'" :key="JSON.stringify([state.route.id, state.route.path, state.route.page])"
-                     :attachment-id="state.route.id" :path="state.route.path" :requested-page="state.route.page" :return-to="state.route.returnTo" />
+          <PdfReader v-else-if="view === 'reader'" :key="JSON.stringify([state.route.id, state.route.path, state.route.page, state.route.excerpt])"
+                     :attachment-id="state.route.id" :path="state.route.path" :requested-page="state.route.page" :excerpt-id="state.route.excerpt" :return-to="state.route.returnTo" />
           <Pool v-else-if="view === 'pool'" />
           <Workbench v-else-if="view === 'workbench'" />
           <Todos v-else-if="view === 'todos'" />

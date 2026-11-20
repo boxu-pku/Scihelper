@@ -3,14 +3,18 @@
 // loadMarked 同 Journal.vue 的 /static 资产复用模式；公式由 MathJax 换成已有的 KaTeX 依赖。
 import renderMathInElement from "katex/contrib/auto-render"
 import "katex/dist/katex.min.css"
+import markedUrl from "../../../static/marked.min.js?url"
 
-export async function loadMarked() {
+let markedLoading
+export function loadMarked() {
   if (window.marked) return
-  await new Promise((ok, no) => {
+  if (!markedLoading) markedLoading = new Promise((ok, no) => {
     const s = document.createElement("script")
-    s.src = "/static/marked.min.js"; s.onload = ok; s.onerror = () => no(new Error("marked 加载失败"))
+    s.src = markedUrl; s.onload = ok
+    s.onerror = () => { markedLoading = null; s.remove(); no(new Error("Markdown 组件加载失败")) }
     document.head.appendChild(s)
   })
+  return markedLoading
 }
 
 function esc(s) {

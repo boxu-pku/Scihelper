@@ -1,4 +1,5 @@
 """科研通内置阅读器。文件由 Starlette 按需返回字节范围。"""
+from datetime import datetime
 from math import isfinite
 from typing import Annotated, Literal
 
@@ -6,7 +7,8 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from backend.domain import reader
+from backend.domain import excerpts, reader
+from backend.domain.export import write_text
 
 
 router = APIRouter(prefix="/api/reader")
@@ -64,3 +66,67 @@ def set_position(key: str, position: Position):
     except FileNotFoundError:
         raise HTTPException(404, "找不到这份 PDF 的阅读记录")
     return {"ok": True}
+
+
+Unit = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+Rect = tuple[Unit, Unit, Unit, Unit]
+
+
+class Excerpt(BaseModel):
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    page: int = Field(ge=1, le=10_000_000)
+    kind: Literal["text", "area"]
+    rects: list[Rect] = Field(min_length=1, max_length=1024)
+    quote: str = Field(default="", max_length=16000)
+    comment: str = Field(default="", max_length=4000)
+
+
+class Destination(BaseModel):
+    target: Literal["paper", "journal", "matrix"]
+    field: str = Field(default="", max_length=32)
+    topic_file: str = Field(default="", max_length=255)
+    topic: str = Field(default="", max_length=100)
+
+
+@router.get("/{key}/excerpts")
+def list_excerpts(key: str):
+    _resolve(key)
+    return excerpts.list_for(key)
+
+
+@router.post("/{key}/excerpts")
+def save_excerpt(key: str, body: Excerpt):
+    _, path = _resolve(key, verify=True)
+    if any(x1 >= x2 or y1 >= y2 for x1, y1, x2, y2 in body.rects):
+        raise HTTPException(422, "选区必须位于页面内且具有宽度和高度")
+    if body.kind == "text" and not body.quote.strip():
+        raise HTTPException(422, "请选择需要高亮的原文")
+    if body.kind == "area" and len(body.rects) != 1:
+        raise HTTPException(422, "每次框选一个图表区域")
+    try:
+        return excerpts.create(key, path, body.model_dump())
+    except (ValueError, RuntimeError) as err:
+        raise HTTPException(422, str(err))
+
+
+@router.post("/{key}/excerpts/{excerpt_id}/insert")
+def insert_excerpt(key: str, excerpt_id: str, dest: Destination):
+    _, path = _resolve(key, verify=True)
+    try:
+        return excerpts.insert(key, excerpt_id, path.name, **dest.model_dump())
+    except KeyError:
+        raise HTTPException(404, "找不到该附件的这条摘录")
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+
+
+@router.post("/{key}/export")
+def export_excerpts(key: str):
+    _, path = _resolve(key)
+    items = excerpts.list_for(key)
+    if not items:
+        raise HTTPException(422, "请先保存一条摘录")
+    content = "\n\n---\n\n".join(excerpts.markdown(item) for item in items) + "\n"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    _, name, _ = write_text(f"{path.stem[:50]}_摘录_{stamp}.md", content)
+    return {"file": name}

@@ -11,6 +11,7 @@
 - 条目只追加不改动（改写旧条目是人工编辑的权力）。
 """
 from backend import config
+from backend.domain.note_files import write_markdown
 import os
 import re
 import base64
@@ -69,8 +70,7 @@ def _read(fp):
 
 
 def _write(fp, text):
-    """写入已过 _confined 白名单校验的路径；统一 \\n 换行（write_bytes 不做平台转换）。"""
-    Path(fp).write_bytes(text.encode("utf-8"))
+    write_markdown(fp, text)
 
 
 def topic_file(topic):
@@ -138,7 +138,7 @@ def list_topics():
     return out
 
 
-_TAG_INLINE_RE = re.compile(r"(?<![\w/])[#＃]([^\s#＃，,；;、。：:\[\](){}]{1,24})")
+_TAG_INLINE_RE = re.compile(r"(?<![\w/])[#＃](?!/)([^\s#＃，,；;、。：:\[\](){}]{1,24})")
 _TAG_LINE_RE = re.compile(r"^[-*>]?\s*标签[：:]\s*(.+)$", re.M)
 
 
@@ -196,7 +196,7 @@ def read_topic(fn):
     return _read(fp)
 
 
-def append_entry(topic, title, body, source="ai", fn=None):
+def append_entry(topic, title, body, source="ai", fn=None, unique_link=None):
     """追加条目到主题文件末尾；主题不存在则新建（首行 # 主题名）。
 
     返回条目时间戳字符串。source="ai" 时条目头带 〔AI〕 角标。
@@ -223,7 +223,9 @@ def append_entry(topic, title, body, source="ai", fn=None):
             fp = _confined(stem + ".md")
             if not fp:
                 raise ValueError("非法主题名")
-        text = _read(fp) if os.path.isfile(fp) else ""
+        text = Path(fp).read_text(encoding="utf-8") if os.path.isfile(fp) else ""
+        if unique_link and unique_link in text:
+            return ts
         block = head + "\n" + body + "\n"
         if not text:
             text = f"# {str(topic).strip()}\n\n" + block
@@ -314,6 +316,11 @@ def topic_mtime(fn):
     return os.path.getmtime(fp)
 
 
+def topic_snapshot(fn):
+    with _lock:
+        return {"name": fn, "text": read_topic(fn), "mtime": topic_mtime(fn)}
+
+
 BAK_DIR = os.path.join(JOURNAL_DIR, ".备份")   # 覆盖写前自动快照（2026-11-02）
 
 
@@ -348,18 +355,18 @@ def save_topic(fn, text, base_mtime=None, force=False):
     if not fp or not os.path.isfile(fp):
         raise ValueError("主题不存在")
     text = str(text or "").replace("\r\n", "\n")
-    if base_mtime is not None and not force:
-        try:
-            base = float(base_mtime)
-        except (TypeError, ValueError):
-            base = None
-        if base is not None and abs(os.path.getmtime(fp) - base) > 0.001:
-            return {"ok": False, "conflict": True,
-                    "mtime": os.path.getmtime(fp), "text": _read(fp)}
     with _lock:
+        if base_mtime is not None and not force:
+            try:
+                base = float(base_mtime)
+            except (TypeError, ValueError):
+                base = None
+            if base is not None and os.path.getmtime(fp) != base:
+                return {"ok": False, "conflict": True,
+                        "mtime": os.path.getmtime(fp), "text": _read(fp)}
         _backup(fp)
         _write(fp, text)
-    return {"ok": True, "mtime": os.path.getmtime(fp)}
+        return {"ok": True, "mtime": os.path.getmtime(fp)}
 
 
 def rename_title(fn, new_title):

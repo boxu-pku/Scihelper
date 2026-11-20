@@ -282,10 +282,10 @@ def api_journal_timeline():
 @router.get("/api/journal/file")
 def api_journal_file(request: Request):
     fn = os.path.basename(qp(request.query_params, "name"))
-    text = journal.read_topic(fn)
-    if text is None:
+    snapshot = journal.topic_snapshot(fn)
+    if snapshot["text"] is None:
         return lit_json({"error": "主题不存在"}, 404)
-    return lit_json({"name": fn, "text": text, "mtime": journal.topic_mtime(fn)})
+    return lit_json(snapshot)
 
 
 @router.get("/api/journal/search")

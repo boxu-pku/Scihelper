@@ -21,11 +21,12 @@ def _database():
 
 
 @contextmanager
-def _connection():
+def connection():
     path = _database()
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=15)) as db, db:
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
         db.execute("""CREATE TABLE IF NOT EXISTS attachments (
             id TEXT PRIMARY KEY, path TEXT NOT NULL, digest TEXT NOT NULL,
             size INTEGER NOT NULL, mtime INTEGER NOT NULL,
@@ -74,7 +75,7 @@ def open_path(rel):
         raise FileNotFoundError(rel)
     rel = _relative(path)
     digest = _digest(path)
-    with _connection() as db:
+    with connection() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM attachments WHERE path=? AND digest=?", (rel, digest)).fetchone()
         if row is None:
@@ -91,7 +92,7 @@ def open_path(rel):
 
 
 def resolve(key, *, verify=False):
-    with _connection() as db:
+    with connection() as db:
         row = db.execute("SELECT * FROM attachments WHERE id=?", (key,)).fetchone()
         if row is None:
             raise FileNotFoundError(key)
@@ -125,7 +126,7 @@ def track_rename(old_path, new_path):
             return
         old_rel = _relative(Path(old_path))
         new_path = Path(new_path)
-        with _connection() as db:
+        with connection() as db:
             if db.execute("SELECT 1 FROM attachments WHERE path=?", (old_rel,)).fetchone():
                 db.execute("UPDATE OR IGNORE attachments SET path=?,mtime=? WHERE path=? AND digest=?",
                            (_relative(new_path), new_path.stat().st_mtime_ns, old_rel, _digest(new_path)))
@@ -135,7 +136,7 @@ def track_rename(old_path, new_path):
 
 
 def save_position(key, page, zoom, x, y, saved_at):
-    with _connection() as db:
+    with connection() as db:
         if not db.execute("SELECT 1 FROM attachments WHERE id=?", (key,)).fetchone():
             raise FileNotFoundError(key)
         # 多窗口或离开页面时的 keepalive 请求可能乱序到达。

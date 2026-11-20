@@ -15,6 +15,8 @@ import { Markdown } from "tiptap-markdown"
 import "katex/dist/katex.min.css"
 import { apiGet, apiPost } from "../api"
 import { state } from "../store"
+import { loadMarked } from "../mdview"
+import { sourceLink } from "../pdfExcerpts"
 
 // ---- 列表 ----
 const topics = ref([])
@@ -161,6 +163,9 @@ async function drawGraph() {
 let ed = null
 let saveTimer = null
 let dirty = false
+let saving = null
+let opening = 0
+const conflict = ref(false)
 const wordCount = ref(0)
 const charCount = ref(0)
 
@@ -182,8 +187,9 @@ function currentMd() {
     })
 }
 
-async function doSave(force = false) {
+async function persistEdit(force = false) {
   if (!ed || !current.value) return
+  const docAtSave = ed.state.doc
   const text = currentMd()
   const nameAtSave = current.value.name      // 快照：响应到达时可能已切走（子agent校验P2）
   try {
@@ -193,8 +199,10 @@ async function doSave(force = false) {
     current.value.mtime = r.mtime
     current.value.text = text
     baseMtime.value = r.mtime
-    dirty = false
-    estatus.value = "✓ 已保存 " + new Date().toLocaleTimeString()
+    dirty = !!ed && ed.state.doc !== docAtSave
+    conflict.value = false
+    estatus.value = dirty ? "未保存…" : "✓ 已保存 " + new Date().toLocaleTimeString()
+    if (dirty) { clearTimeout(saveTimer); saveTimer = setTimeout(doSave, 1000) }
     // 未命名首存：按首个 H1 自动落名（附件目录随迁）
     if (nameAtSave.startsWith("未命名_")) {
       const h1 = text.split("\n").map(l => l.trim()).find(l => l.startsWith("# "))
@@ -204,6 +212,7 @@ async function doSave(force = false) {
           const rr = await apiPost("/api/journal/rename-file", { name: nameAtSave, title })
           if (rr.ok && rr.file && rr.file !== nameAtSave) {
             current.value.name = rr.file
+            history.replaceState(history.state, "", "#/journal/" + encodeURIComponent(rr.file))
             await loadList()
           }
         }
@@ -212,20 +221,27 @@ async function doSave(force = false) {
   } catch (e) {
     const d = e.payload || {}
     if (d.conflict) {
-      dirty = false
       if (confirm("内容已在别处被修改。确定覆盖保存？（原文已自动备份到 探索笔记/.备份/）")) {
         baseMtime.value = d.mtime
-        return doSave(true)
+        return persistEdit(true)
       }
+      estatus.value = "草稿已保留，磁盘上的笔记有更新。"
+      conflict.value = true
       return
     }
     estatus.value = "保存失败：" + e.message + "（将重试）"
     saveTimer = setTimeout(doSave, 3000)
   }
 }
+function doSave() {
+  if (!saving) saving = persistEdit().finally(() => { saving = null })
+  return saving
+}
 async function flushSave() {
   clearTimeout(saveTimer)
+  if (saving) await saving
   if (dirty && ed) await doSave()
+  return !dirty
 }
 
 // 图片引用路径：画布内走 /jimg 代理显示；存盘还原原文路径（老机制）
@@ -243,25 +259,17 @@ function mdToHtml(md) {
   return html
 }
 
-async function loadMarked() {
-  if (window.marked) return
-  await new Promise((ok, no) => {
-    const s = document.createElement("script")
-    s.src = "/static/marked.min.js"; s.onload = ok; s.onerror = () => no(new Error("marked 加载失败"))
-    document.head.appendChild(s)
-  })
-}
-
 async function mountEditor() {
   await nextTick()
   const el = document.getElementById("jr-editor")
   if (!el) return
   destroyEditor()
   await loadMarked()
+  if (!el.isConnected) return
   ed = new Editor({
     element: el,
     extensions: [
-      StarterKit,
+      StarterKit.configure({ link: false }),
       Image,
       Table.configure({ resizable: true }),
       TableRow, TableHeader, TableCell,
@@ -272,6 +280,15 @@ async function mountEditor() {
     ],
     content: mdToHtml(current.value?.text || ""),
     editorProps: {
+      handleDOMEvents: {
+        click(_view, event) {
+          const href = event.target.closest?.("a")?.getAttribute("href") || ""
+          if (!sourceLink.test(href)) return false
+          event.preventDefault()
+          flushSave().then(saved => { if (saved) location.hash = href })
+          return true
+        },
+      },
       handlePaste(_view, event) {
         const items = [...((event.clipboardData && event.clipboardData.items) || [])]
         const imgItem = items.find(i => i.type && i.type.startsWith("image/"))
@@ -324,13 +341,23 @@ async function mountEditor() {
 }
 
 async function open(t) {
-  await flushSave()
-  destroyEditor()
+  const token = ++opening
+  if (!await flushSave()) return
   const d = await apiGet("/api/journal/file?name=" + encodeURIComponent(t.file || t.name || t))
+  if (token !== opening) return
   if (d.error) { estatus.value = d.error; return }
+  destroyEditor()
+  conflict.value = false
   current.value = d
   baseMtime.value = d.mtime
+  history.replaceState(history.state, "", "#/journal/" + encodeURIComponent(d.name))
   await mountEditor()
+}
+function reloadConflict() {
+  if (confirm("重新加载会放弃当前草稿。是否加载磁盘上的最新笔记？")) {
+    dirty = false
+    open(current.value.name)
+  }
 }
 
 // 一键新建免标题：未命名文件直开编辑，用户自己写标题（首存按 H1 落名）
@@ -394,10 +421,10 @@ function cmd(name) {
 onMounted(async () => {
   state.hideNav = true     // 本页隐藏库侧栏（顶栏保留）
   await loadList()
-  const t = topics.value[0]
+  const t = topics.value.find(item => item.file === state.route.id) || topics.value[0]
   if (t) await open(t)
 })
-onUnmounted(() => { flushSave(); destroyEditor(); state.hideNav = false })
+onUnmounted(() => { opening++; flushSave(); destroyEditor(); state.hideNav = false })
 </script>
 
 <template>
@@ -473,6 +500,7 @@ onUnmounted(() => { flushSave(); destroyEditor(); state.hideNav = false })
           <span class="muted small">{{ wordCount }} 词 · {{ charCount }} 字符</span>
           <span class="muted small">更新 {{ current.mtime }}</span>
           <span v-if="estatus" class="jn-status muted small">{{ estatus }}</span>
+          <button v-if="conflict" class="ghost small" @click="reloadConflict">加载磁盘版本</button>
           <span style="flex:1"></span>
           <button class="ghost small" @click="remove">🗑 删除</button>
         </div>

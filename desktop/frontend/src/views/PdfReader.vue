@@ -5,8 +5,10 @@ import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"
 import viewerUrl from "pdfjs-dist/legacy/web/pdf_viewer.mjs?url"
 import "pdfjs-dist/legacy/web/pdf_viewer.css"
 import { openPaper } from "../openPaper"
+import ExcerptPanel from "../components/ExcerptPanel.vue"
+import { usePdfExcerpts } from "../pdfExcerpts"
 
-const props = defineProps({ attachmentId: String, path: String, requestedPage: Number, returnTo: String })
+const props = defineProps({ attachmentId: String, path: String, requestedPage: Number, excerptId: String, returnTo: String })
 const resourceRoot = import.meta.env.DEV ? "/node_modules/pdfjs-dist/" : "/pdfjs/"
 const zoomOptions = [["page-width", "适合宽度"], ["page-fit", "整页"], ...[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map(n => [String(n), n * 100 + "%"])]
 const viewport = ref(null)
@@ -21,6 +23,8 @@ const title = computed(() => (attachment.value?.path || props.path || "").split(
 const lifetime = new AbortController()
 let viewer, loadingTask, observer, saveTimer, pendingPosition, lastPosition
 let lastWrite = -Infinity
+const excerpts = usePdfExcerpts(viewport, () => viewer, attachment)
+const marks = excerpts.state
 
 function remember({ location }) {
   if (!ready.value || !location) return
@@ -102,6 +106,8 @@ onMounted(async () => {
     linkService.setViewer(viewer)
     eventBus.on("pagechanging", e => { pageNumber.value = e.pageNumber }, { signal })
     eventBus.on("updateviewarea", remember, { signal })
+    eventBus.on("pagerendered", e => excerpts.draw(e.source), { signal })
+    excerpts.bind(signal)
     eventBus.on("pagesinit", () => {
       const explicit = props.requestedPage > 0
       const page = Math.max(1, Math.min(Math.trunc(explicit ? props.requestedPage : doc.page), pageCount.value))
@@ -114,7 +120,8 @@ onMounted(async () => {
       ready.value = true
       viewer.update()
       // 直达页只应用一次，刷新和从文献卡再次打开时沿用最新阅读位置。
-      history.replaceState(history.state, "", "#/reader/" + doc.id)
+      history.replaceState(history.state, "", "#/reader/" + doc.id + (props.excerptId ? "?excerpt=" + encodeURIComponent(props.excerptId) : ""))
+      excerpts.load(props.excerptId)
       observer = new ResizeObserver(() => {
         if (zoom.value.startsWith("page-")) viewer.currentScaleValue = zoom.value
       })
@@ -164,12 +171,21 @@ onBeforeUnmount(() => {
           <option v-for="[value, label] in zoomOptions" :key="value" :value="value">{{ label }}</option>
         </select>
       </div>
+      <div v-if="ready" class="reader-controls">
+        <button :disabled="!!marks.draft || marks.picking" @mousedown.prevent @click="excerpts.selectText">高亮选文</button>
+        <button :disabled="!!marks.draft || marks.picking" @click="excerpts.beginArea">框选图表</button>
+        <button :aria-expanded="marks.shown" @mousedown.prevent @click="marks.shown = !marks.shown">摘录 ({{ marks.items.length }})</button>
+      </div>
       <button v-if="attachment || path" @click="openPaper(attachment?.path || path)">外部打开（WPS）</button>
     </header>
-    <div class="reader-body">
-      <div ref="viewport" class="reader-viewport" tabindex="0" aria-label="PDF 正文"><div class="pdfViewer"></div></div>
-      <div v-if="error || !ready" class="reader-status" :role="error ? 'alert' : 'status'">{{ error || '正在打开 PDF…' }}</div>
-      <button v-if="saveError" class="reader-status" @click="save">{{ saveError }} · 重试</button>
+    <div class="reader-workspace">
+      <div class="reader-body">
+        <div ref="viewport" class="reader-viewport" :class="{ picking: marks.picking }" tabindex="0" aria-label="PDF 正文"><div class="pdfViewer"></div></div>
+        <div v-if="error || !ready" class="reader-status" :role="error ? 'alert' : 'status'">{{ error || '正在打开 PDF…' }}</div>
+        <button v-if="saveError" class="reader-status" @click="save">{{ saveError }} · 重试</button>
+      </div>
+      <ExcerptPanel v-if="ready && marks.shown" :marks="marks" :attachment="attachment"
+                    @close="marks.shown = false" @focus="excerpts.focus" @save="excerpts.saveDraft" @cancel="excerpts.cancel" />
     </div>
   </section>
 </template>
@@ -183,7 +199,15 @@ onBeforeUnmount(() => {
 .reader-page { color: var(--text-2); font-variant-numeric: tabular-nums; }
 .reader-page input { width: 64px; text-align: center; }
 .reader-controls select { width: auto; }
-.reader-body { position: relative; flex: 1; min-height: 0; background: var(--bg-soft); }
+.reader-workspace { flex: 1; display: flex; min-height: 0; }
+.reader-body { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--bg-soft); }
 .reader-viewport { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
+.reader-viewport.picking, .reader-viewport.picking :deep(*) { cursor: crosshair; user-select: none; touch-action: none; }
+.reader-viewport :deep(.excerpt-layer) { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.reader-viewport :deep(.excerpt-mark) { position: absolute; box-sizing: border-box; pointer-events: none; }
+.reader-viewport :deep(.excerpt-mark.text) { background: rgb(255 210 35 / 34%); }
+.reader-viewport :deep(.excerpt-mark.area) { border: 2px solid #177968; background: rgb(46 190 151 / 13%); }
+.reader-viewport :deep(.excerpt-mark.current) { outline: 1.5px solid #ad6400; outline-offset: -1px; }
+@media (max-width: 650px) { .reader-workspace { flex-direction: column; } }
 .reader-status { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 8px 14px; }
 </style>

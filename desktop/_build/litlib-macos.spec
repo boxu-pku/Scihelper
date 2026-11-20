@@ -57,8 +57,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "科研通",
         "CFBundleDisplayName": "科研通",
-        "CFBundleShortVersionString": "0.3.1",
-        "CFBundleVersion": "0.3.1",
+        "CFBundleShortVersionString": "0.4.0",
+        "CFBundleVersion": "0.4.0",
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "11.0",
         "NSHumanReadableCopyright": "ReKang",

@@ -119,16 +119,21 @@ function parseHash() {
   const view = seg[0] || "dashboard"
   let id = seg[1] || ""
   try { id = decodeURIComponent(id) } catch { /* 也允许手工输入的裸 % */ }
-  return { view, id, q: q.get("q") || "", path: q.get("path") || "", page: Number(q.get("page")) || 0 }
+  return { view, id, q: q.get("q") || "", path: q.get("path") || "", page: Number(q.get("page")) || 0,
+    excerpt: q.get("excerpt") || "", tab: q.get("tab") || "" }
 }
 
 export function nav(hash) { location.hash = hash }
 
 export function initRouter(onChange) {
   let returnTo = ""
-  const emit = () => {
+  const emit = event => {
     const route = parseHash()
     if (route.view !== "reader") returnTo = location.hash || "#/dashboard"
+    else if (event?.oldURL) {
+      const prior = new URL(event.oldURL).hash
+      if (prior && !prior.startsWith("#/reader")) returnTo = prior
+    }
     state.route = { ...route, returnTo }
     onChange(state.route)
   }
