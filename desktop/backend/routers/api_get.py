@@ -13,7 +13,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Request, Response
 
 from backend import watchdog
-from backend.domain import citedoi, data, export as export_mod, journal, pdftext, refs, scanner, trash
+from backend.domain import citedoi, data, excerpts, export as export_mod, journal, pdftext, refs, scanner, trash
 from backend.litjson import lit_json, qp
 from backend.safepath import safe_any_path
 
@@ -128,7 +128,7 @@ def api_search(request: Request):
     # 2026-11-07：file_results 全库文件名检索（学习资料等任意类型文件可搜）；
     # PDF 全文（pdf=1）范围同步扩到全库已缓存 PDF
     out = {"query": q, "results": scanner.search(q),
-           "file_results": scanner.filename_search(q)}
+           "file_results": scanner.filename_search(q), "excerpt_results": excerpts.search(q)}
     if qp(request.query_params, "pdf") == "1":
         pdf_hits, uncached = pdftext.search(q)
         out["pdf_results"] = pdf_hits

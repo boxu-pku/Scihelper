@@ -26,6 +26,8 @@ if ($LASTEXITCODE -ne 0) { throw "隔离配置测试失败" }
 $Index = Join-Path $Desktop "frontend_dist\index.html"
 $SourceFiles = @()
 $SourceFiles += Get-ChildItem (Join-Path $Desktop "frontend\src") -Recurse -File
+$SourceFiles += Get-ChildItem (Join-Path $Desktop "..\static\csl") -File
+$SourceFiles += Get-Item (Join-Path $Desktop "..\static\vendor\citeproc.js")
 $SourceFiles += Get-ChildItem (Join-Path $Desktop "frontend\public") -Recurse -File -ErrorAction SilentlyContinue
 $SourceFiles += Get-Item -Path @(
     (Join-Path $Desktop "frontend\package.json")

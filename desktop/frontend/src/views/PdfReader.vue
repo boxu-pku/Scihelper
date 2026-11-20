@@ -7,6 +7,7 @@ import "pdfjs-dist/legacy/web/pdf_viewer.css"
 import { openPaper } from "../openPaper"
 import ExcerptPanel from "../components/ExcerptPanel.vue"
 import { usePdfExcerpts } from "../pdfExcerpts"
+import { usePdfNavigation } from "../pdfNavigation"
 
 const props = defineProps({ attachmentId: String, path: String, requestedPage: Number, excerptId: String, returnTo: String })
 const resourceRoot = import.meta.env.DEV ? "/node_modules/pdfjs-dist/" : "/pdfjs/"
@@ -25,6 +26,8 @@ let viewer, loadingTask, observer, saveTimer, pendingPosition, lastPosition
 let lastWrite = -Infinity
 const excerpts = usePdfExcerpts(viewport, () => viewer, attachment)
 const marks = excerpts.state
+const navigation = usePdfNavigation(viewport, () => viewer, zoom, () => !marks.picking && !marks.draft)
+const links = navigation.state
 
 function remember({ location }) {
   if (!ready.value || !location) return
@@ -97,7 +100,7 @@ onMounted(async () => {
     if (signal.aborted) return
     GlobalWorkerOptions.workerSrc = workerUrl
     const eventBus = new EventBus()
-    const linkService = new PDFLinkService({ eventBus, externalLinkTarget: 2 })
+    const linkService = navigation.createService(PDFLinkService, eventBus, signal)
     viewer = new PDFViewer({
       container: viewport.value, eventBus, linkService, abortSignal: signal,
       annotationMode: AnnotationMode.ENABLE, annotationEditorMode: AnnotationEditorType.DISABLE,
@@ -160,6 +163,8 @@ onBeforeUnmount(() => {
       <a class="reader-home" :href="returnTo || '#/all'">{{ returnTo?.startsWith('#/search') ? '返回检索结果' : '返回' }}</a>
       <strong class="reader-title" :title="title">{{ title || 'PDF 精读' }}</strong>
       <div v-if="ready" class="reader-controls">
+        <button :aria-expanded="links.outlineOpen" aria-controls="reader-outline" @click="navigation.toggleOutline">目录</button>
+        <button v-if="links.history.length" @click="navigation.back">返回阅读位置</button>
         <button aria-label="上一页" :disabled="pageNumber <= 1" @click="goToPage(pageNumber - 1)">上一页</button>
         <label class="reader-page">
           <input aria-label="PDF 页码" type="number" min="1" :max="pageCount" :value="pageNumber"
@@ -179,15 +184,28 @@ onBeforeUnmount(() => {
       <button v-if="attachment || path" @click="openPaper(attachment?.path || path)">外部打开（WPS）</button>
     </header>
     <div class="reader-workspace">
+      <nav v-if="links.outlineOpen" id="reader-outline" class="reader-outline" aria-label="PDF 目录">
+        <div class="outline-head"><strong>PDF 目录</strong><button class="ghost small" @click="links.outlineOpen = false">收起目录</button></div>
+        <p v-if="!links.outline?.length" role="status">{{ links.outlineError || (links.outline ? "本篇 PDF 没有内嵌目录" : "正在读取目录…") }}</p>
+        <button v-for="(entry, i) in links.outline" :key="i" class="outline-entry" :disabled="!entry.dest"
+                :style="{ paddingInlineStart: (8 + Math.min(entry.depth, 6) * 13) + 'px' }" @click="navigation.jump(entry.dest)">{{ entry.title }}</button>
+      </nav>
       <div class="reader-body">
         <div ref="viewport" class="reader-viewport" :class="{ picking: marks.picking }" tabindex="0" aria-label="PDF 正文"><div class="pdfViewer"></div></div>
         <div v-if="error || !ready" class="reader-status" :role="error ? 'alert' : 'status'">{{ error || '正在打开 PDF…' }}</div>
+        <button v-if="links.linkError" class="reader-status" @click="links.linkError = ''">{{ links.linkError }} · 关闭</button>
         <button v-if="saveError" class="reader-status" @click="save">{{ saveError }} · 重试</button>
       </div>
       <ExcerptPanel v-if="ready && marks.shown" :marks="marks" :attachment="attachment"
                     @close="marks.shown = false" @focus="excerpts.focus" @save="excerpts.saveDraft" @cancel="excerpts.cancel" />
     </div>
   </section>
+  <Teleport to="body">
+    <aside v-if="links.preview" id="pdf-link-preview" role="tooltip" class="link-preview" :style="{ left: links.preview.x + 'px', top: links.preview.y + 'px' }">
+      <span>引文预览 · 第 {{ links.preview.page }} 页</span>
+      <img :src="links.preview.src" :width="links.preview.w" alt="PDF 链接所指的原文区域" />
+    </aside>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -199,7 +217,13 @@ onBeforeUnmount(() => {
 .reader-page { color: var(--text-2); font-variant-numeric: tabular-nums; }
 .reader-page input { width: 64px; text-align: center; }
 .reader-controls select { width: auto; }
-.reader-workspace { flex: 1; display: flex; min-height: 0; }
+.reader-workspace { position: relative; flex: 1; display: flex; min-height: 0; }
+.reader-outline { position: absolute; top: 6px; left: 12px; z-index: 6; width: min(320px, 90%); max-height: 85%; overflow: auto; padding: 10px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-s); box-shadow: 0 4px 16px #0002; }
+.outline-head { display: flex; align-items: center; justify-content: space-between; }
+.outline-entry { display: block; width: 100%; text-align: left; border: 0; margin-top: 3px; }
+.link-preview { position: fixed; z-index: 100; pointer-events: none; padding: 5px; background: var(--bg-card); border: 1px solid var(--border); box-shadow: 0 4px 16px #0003; border-radius: var(--radius-s); }
+.link-preview span { display: block; color: var(--text-2); font-size: 12px; margin: 1px 4px 4px; }
+.link-preview img { display: block; }
 .reader-body { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--bg-soft); }
 .reader-viewport { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
 .reader-viewport.picking, .reader-viewport.picking :deep(*) { cursor: crosshair; user-select: none; touch-action: none; }

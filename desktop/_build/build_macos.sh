@@ -26,7 +26,8 @@ PYTHONPATH="$DESKTOP" "$PYTHON" "$DESKTOP/_build/test_install_config.py"
 
 echo "[3/6] 构建前端（如源码较新）"
 INDEX="$DESKTOP/frontend_dist/index.html"
-NEWEST=$(find "$DESKTOP/frontend/src" -type f \( -name '*.vue' -o -name '*.js' -o -name '*.css' \) -newer "$INDEX" 2>/dev/null | head -1 || true)
+NEWEST=$(find "$DESKTOP/frontend/src" "$DESKTOP/../static/csl" "$DESKTOP/../static/vendor/citeproc.js" \
+  -type f -newer "$INDEX" 2>/dev/null | head -1 || true)
 if [ -n "$NEWEST" ] || [ ! -f "$INDEX" ]; then
   (cd "$DESKTOP/frontend" && { [ -d node_modules ] || npm ci; } && npm run build)
 else

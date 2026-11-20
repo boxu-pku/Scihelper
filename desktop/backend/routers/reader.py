@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from backend.domain import excerpts, reader
+from backend.domain import excerpts, note_bundle, reader
 from backend.domain.export import write_text
 
 
@@ -121,12 +121,17 @@ def insert_excerpt(key: str, excerpt_id: str, dest: Destination):
 
 
 @router.post("/{key}/export")
-def export_excerpts(key: str):
+def export_excerpts(key: str, format: Literal["md", "zip"] = "md"):
     _, path = _resolve(key)
     items = excerpts.list_for(key)
     if not items:
         raise HTTPException(422, "请先保存一条摘录")
     content = "\n\n---\n\n".join(excerpts.markdown(item) for item in items) + "\n"
+    if format == "zip":
+        try:
+            return note_bundle.write_bundle(path.stem, content, items)
+        except (OSError, ValueError, RuntimeError, reader.AttachmentUnavailable) as err:
+            raise HTTPException(409, str(err))
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     _, name, _ = write_text(f"{path.stem[:50]}_摘录_{stamp}.md", content)
     return {"file": name}

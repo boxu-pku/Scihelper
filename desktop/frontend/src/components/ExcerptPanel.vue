@@ -46,10 +46,10 @@ async function insert(target) {
   } catch (err) { result.value = err.message }
   finally { busy.value = false }
 }
-async function exportMarkdown() {
+async function exportMarkdown(format) {
   busy.value = true; destination.value = ""
   try {
-    const out = await apiPost("/api/reader/" + props.attachment.id + "/export")
+    const out = await apiPost("/api/reader/" + props.attachment.id + "/export?format=" + format)
     result.value = "已保存到 文献库浏览器/导出/" + out.file
   } catch (err) { result.value = err.message }
   finally { busy.value = false }
@@ -80,15 +80,18 @@ async function exportMarkdown() {
             <p v-if="item.comment" class="comment">{{ item.comment }}</p>
             <p class="citation">{{ item.citation }}</p>
             <button class="small" :disabled="busy" @click="insert('paper')">加入我的笔记</button>
-            <label>探索笔记<select v-model="topic"><option v-for="t in topics" :key="t.file" :value="t.file">{{ t.title }}</option><option value="">新建探索笔记…</option></select></label>
+            <label>探索笔记<select v-model="topic" aria-label="探索笔记"><option v-for="t in topics" :key="t.file" :value="t.file">{{ t.title }}</option><option value="">新建探索笔记…</option></select></label>
             <input v-if="!topic" v-model="newTopic" aria-label="新笔记名称" placeholder="新笔记名称" maxlength="100" />
             <button class="small" :disabled="busy || (!topic && !newTopic.trim())" @click="insert('journal')">加入探索笔记</button>
-            <label>阅读矩阵<select v-model="field"><option v-for="(label, key) in matrixFields" :key="key" :value="key">{{ label }}</option></select></label>
+            <label>阅读矩阵<select v-model="field" aria-label="阅读矩阵字段"><option v-for="(label, key) in matrixFields" :key="key" :value="key">{{ label }}</option></select></label>
             <button class="small" :disabled="busy || item.fields.includes(field)" @click="insert('matrix')">{{ item.fields.includes(field) ? '已关联此字段' : '关联矩阵字段' }}</button>
           </div>
         </li>
       </ol>
-      <button v-if="marks.items.length" class="small" :disabled="busy" @click="exportMarkdown">导出 Markdown</button>
+      <div v-if="marks.items.length" class="export-actions">
+        <button class="small" :disabled="busy" @click="exportMarkdown('md')">导出 Markdown</button>
+        <button class="small" :disabled="busy" @click="exportMarkdown('zip')">导出带图笔记 ZIP</button>
+      </div>
     </template>
     <p v-if="result" class="notice" role="status">{{ result }} <a v-if="destination" :href="destination">查看</a></p>
   </aside>
@@ -100,6 +103,7 @@ header, .actions { display: flex; align-items: center; justify-content: space-be
 h2 { margin: 0; font-size: 17px; }
 h2 small, .citation, .excerpt-list small { color: var(--text-2); font-size: 12px; }
 .draft, .source-actions, label { display: grid; gap: 7px; }
+.export-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .draft { margin-top: 14px; }
 textarea, input, select { width: 100%; min-width: 0; }
 blockquote, .comment { margin: 4px 0; padding-left: 9px; border-left: 3px solid var(--primary); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -6,7 +6,7 @@ import { state, refreshData, nav, fetchCites } from "../store"
 import { mdToHtml, loadMarked, typeset } from "../mdview"
 import DOMPurify from "dompurify"
 import { matrixFields, sourceLink } from "../pdfExcerpts"
-import { CITE_STYLES, renderStyleBib, bibHtmlToMd, ensureCiteproc } from "../cite"
+import { CITE_STYLES, renderStyleBib, bibHtmlToMd } from "../cite"
 import { deletePaperFlow } from "../deletePaper"
 
 const file = computed(() => state.route.id)

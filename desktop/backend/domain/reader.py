@@ -20,6 +20,10 @@ def _database():
     return config.data_dir() / "reading.sqlite3"
 
 
+def has_reading_data():
+    return _database().is_file()
+
+
 @contextmanager
 def connection():
     path = _database()

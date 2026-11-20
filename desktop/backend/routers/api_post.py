@@ -9,7 +9,7 @@ import os
 
 from fastapi import APIRouter, Request
 
-from backend.domain import data, intake, journal, pdftext, refs, scanner, trash
+from backend.domain import data, intake, journal, note_bundle, pdftext, reader, refs, scanner, trash
 from backend.domain.export import write_text as export_write_text
 from backend.litjson import lit_json
 
@@ -179,6 +179,17 @@ async def api_journal_append(request: Request):
         return lit_json({"ok": True})
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
+
+
+@router.post("/api/journal/export")
+def api_journal_export(name: str):
+    snapshot = journal.topic_snapshot(name)
+    if snapshot["text"] is None:
+        return lit_json({"error": "找不到这篇探索笔记"}, 404)
+    try:
+        return lit_json(note_bundle.write_bundle(os.path.splitext(snapshot["name"])[0], snapshot["text"]))
+    except (OSError, ValueError, RuntimeError, reader.AttachmentUnavailable) as err:
+        return lit_json({"error": str(err)}, 409)
 
 
 @router.post("/api/journal/create")

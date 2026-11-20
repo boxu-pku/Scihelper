@@ -8,6 +8,7 @@ const q = ref(state.route.q)
 const withPdf = ref(localStorage.getItem("lit-search-pdf") !== "0")
 const loading = ref(false)
 const result = ref(null)
+const excerptHits = computed(() => result.value?.excerpt_results || [])
 const building = ref(false)
 
 const SRC_META = {
@@ -60,7 +61,7 @@ function ownsPaper(h) {
 
 // 合并条目：file -> { p, src: {detail|note|trans|extra|pdf: [hit]} }
 const merged = computed(() => {
-  if (!result.value) return { papers: [], docs: [] }
+  if (!result.value) return { papers: [], docs: [], files: [] }
   const res = result.value.results || []
   const pdfRes = result.value.pdf_results || []
   const papers = new Map()
@@ -108,33 +109,36 @@ const merged = computed(() => {
   return { papers: paperList, docs, files: fileList }
 })
 
+const highlightPattern = computed(() => {
+  const terms = (result.value?.query || "").trim().split(/\s+/).filter(Boolean)
+  const pattern = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+  return pattern ? new RegExp("(" + pattern + ")", "gi") : null
+})
 function hl(s) {
-  // 先转义 & 与 <（> 随之无害），再按分词加 <mark>——自造 HTML 仅含 mark 标签，可安全 v-html
-  let out = String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
-  const query = q.value || ""
-  for (const t of query.trim().split(/\s+/).filter(Boolean)) {
-    out = out.replace(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), m => "<mark>" + m + "</mark>")
-  }
-  return out
+  const escape = part => part.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+  const parts = highlightPattern.value ? String(s).split(highlightPattern.value) : [String(s)]
+  return parts.map((part, i) => i % 2 ? "<mark>" + escape(part) + "</mark>" : escape(part)).join("")
 }
 
 async function run() {
   const query = (q.value || "").trim()
   if (!query) return
+  const requestId = ++latestRequest
   lastQ = query
   if (location.hash !== "#/search?q=" + encodeURIComponent(query))
     nav("/search?q=" + encodeURIComponent(query))
   loading.value = true
   try {
     const matches = await apiGet("/api/search?q=" + encodeURIComponent(query) + (withPdf.value ? "&pdf=1" : ""))
-    if (lastQ !== query) return
+    if (requestId !== latestRequest) return
     result.value = matches
     localStorage.setItem("lit-search-pdf", withPdf.value ? "1" : "0")
   } finally {
-    if (lastQ === query) loading.value = false
+    if (requestId === latestRequest) loading.value = false
   }
 }
 let lastQ = ""
+let latestRequest = 0
 watch(() => state.route.q, v => {
   if (v && v !== lastQ) { q.value = v; run() }
 }, { immediate: true })
@@ -190,20 +194,19 @@ async function buildIndex() {
       </label>
     </div>
     <div class="search-bar card">
-      <input v-model="q" class="big-input" placeholder="关键词（空格分词，中文/英文/DOI/文件名，覆盖全库文档与文件）…"
+      <input v-model="q" class="big-input" placeholder="搜索文献、摘录原文、批注或文件名…"
              @keydown.enter="run" />
       <button class="primary" @click="run">检索</button>
     </div>
 
     <div v-if="loading" class="muted" style="padding:24px;text-align:center">检索中…</div>
-    <div v-else-if="result && !merged.papers.length && !merged.docs.length && !merged.files.length" class="empty-box">
-      没有匹配「{{ q }}」的内容
+    <div v-else-if="result && !excerptHits.length && !merged.papers.length && !merged.docs.length && !merged.files.length" class="empty-box">
+      没有匹配「{{ result.query }}」的内容
     </div>
 
-    <template v-if="result && (merged.papers.length || merged.docs.length || merged.files.length)">
+    <template v-if="result && (excerptHits.length || merged.papers.length || merged.docs.length || merged.files.length)">
       <div class="muted small" style="margin:10px 2px">
-        命中 <b>{{ merged.papers.length }}</b> 篇文献（已按文献合并：详解/笔记/翻译/资料/PDF 正文归并）
-        ＋ <b>{{ merged.docs.length }}</b> 个文档 ＋ <b>{{ merged.files.length }}</b> 个文件（全库文件名/学习资料等），文献在前
+        找到 <b>{{ excerptHits.length }}</b> 条摘录、<b>{{ merged.papers.length }}</b> 篇文献、<b>{{ merged.docs.length }}</b> 个文档和 <b>{{ merged.files.length }}</b> 个文件
       </div>
       <div v-if="result.pdf_uncached > 0" class="card uncached-hint">
         另有 <b>{{ result.pdf_uncached }}</b> 个 PDF 尚未建全文索引（新增范围：学习资料/课程/图表库等）
@@ -212,6 +215,14 @@ async function buildIndex() {
         <span v-if="buildMsg" class="muted small">{{ buildMsg }}</span>
       </div>
 
+      <section v-if="excerptHits.length" aria-label="我的摘录">
+        <h2 class="doc-sec-title">我的摘录 · {{ excerptHits.length }}</h2>
+        <article v-for="item in excerptHits" :key="item.id" class="card doc-hit">
+          <a class="dh-title" :href="item.href" :title="item.path">{{ item.citation }} · 第 {{ item.page }} 页</a>
+          <div v-if="item.quote" class="s-hit"><span class="src-mini">{{ item.kind === "area" ? "图表说明" : "原文" }}</span><span v-html="hl(item.quote)"></span></div>
+          <div v-if="item.comment" class="s-hit"><span class="src-mini">我的批注</span><span v-html="hl(item.comment)"></span></div>
+        </article>
+      </section>
       <div v-for="e in merged.papers" :key="e.p.path" class="card paper-hit" @click="state.selPath = e.p.path">
         <div class="ph-head">
           <a class="ph-title" :title="paperTitle(e.p)" :href="readerHref(e.p.path)" @click.stop>{{ paperTitle(e.p) }}</a>

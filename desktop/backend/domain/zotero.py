@@ -91,17 +91,18 @@ def _mk_rec(title, authors, year, journal, doi, arxiv, rtype) -> dict | None:
 # ================================================================ CSL JSON
 
 def _csl_creators(item) -> str:
-    aus = [c for c in (item.get("creators") or [])
-           if isinstance(c, dict) and c.get("creatorType", "author") == "author"]
-    if not aus:
-        aus = [c for c in (item.get("creators") or []) if isinstance(c, dict)]
+    authors = [c for c in (item.get("author") or []) if isinstance(c, dict)]
+    if not authors:
+        creators = [c for c in (item.get("creators") or []) if isinstance(c, dict)]
+        authors = [c for c in creators if c.get("creatorType", "author") == "author"] or creators
     parts = []
-    for c in aus:
-        fam, giv = _clean(c.get("family")), _clean(c.get("given"))
+    for c in authors:
+        fam = _clean(c.get("family") or c.get("lastName"))
+        giv = _clean(c.get("given") or c.get("firstName"))
         if fam or giv:
             parts.append(("%s, %s" % (fam, giv)).strip(", "))
-        elif c.get("name"):
-            parts.append(_clean(c["name"]))
+        elif c.get("literal") or c.get("name"):
+            parts.append(_clean(c.get("literal") or c["name"]))
     return "; ".join(p for p in parts if p)
 
 

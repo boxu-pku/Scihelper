@@ -1,4 +1,8 @@
-// cite.js — citeproc-js 样式化引用（自老版 app.js P2 段移植，资产复用 /static/csl + /static/vendor）
+import citeprocUrl from "../../../static/vendor/citeproc.js?url"
+import english from "../../../static/csl/locales-en-US.xml?raw"
+import chinese from "../../../static/csl/locales-zh-CN.xml?raw"
+
+const styleFiles = import.meta.glob("../../../static/csl/*.csl", { query: "?raw", import: "default" })
 export const CITE_STYLES = [
   { id: "gbt-numeric", file: "gbt-7714-2015-numeric.csl", label: "GB/T 7714（顺序编码）", locale: "zh-CN" },
   { id: "gbt-ad", file: "gbt-7714-2015-author-date.csl", label: "GB/T 7714（著者-出版年）", locale: "zh-CN" },
@@ -12,44 +16,25 @@ const CSL_TYPE_MAP = {
   book: "book", chapter: "chapter", "paper-conference": "paper-conference",
   manuscript: "manuscript", dataset: "dataset", webpage: "webpage",
 }
-const citeAssets = { ready: null, locales: {}, styles: {} }
-
-function loadScriptOnce(src) {
-  if (loadScriptOnce.done?.has(src)) return Promise.resolve()
-  return new Promise((ok, no) => {
-    const s = document.createElement("script")
-    s.src = src
-    s.onload = () => { (loadScriptOnce.done ||= new Set()).add(src); ok() }
-    s.onerror = () => no(new Error("脚本加载失败: " + src))
-    document.head.appendChild(s)
-  })
-}
+let loadingEngine
 
 export function ensureCiteproc() {
-  if (!citeAssets.ready) {
-    citeAssets.ready = (async () => {
-      await loadScriptOnce("/static/vendor/citeproc.js")
-      const [en, zh] = await Promise.all([
-        fetch("/static/csl/locales-en-US.xml").then(r => r.text()),
-        fetch("/static/csl/locales-zh-CN.xml").then(r => r.text()),
-      ])
-      citeAssets.locales["en-US"] = en
-      citeAssets.locales["zh-CN"] = zh
-      citeAssets.locales["zh"] = zh
-    })()
-  }
-  return citeAssets.ready
-}
-
-async function cslXml(styleId) {
-  const st = CITE_STYLES.find(s => s.id === styleId)
-  if (!citeAssets.styles[styleId]) {
-    citeAssets.styles[styleId] = await fetch("/static/csl/" + st.file).then(r => {
-      if (!r.ok) throw new Error("样式文件缺失: " + st.file)
-      return r.text()
+  if (window.CSL?.Engine) return Promise.resolve()
+  if (!loadingEngine) {
+    loadingEngine = new Promise((resolve, reject) => {
+      const script = document.createElement("script")
+      script.src = citeprocUrl
+      const failed = () => {
+        script.remove()
+        loadingEngine = null
+        reject(new Error("引用引擎加载失败，请重试"))
+      }
+      script.onload = () => window.CSL?.Engine ? resolve() : failed()
+      script.onerror = failed
+      document.head.appendChild(script)
     })
   }
-  return citeAssets.styles[styleId]
+  return loadingEngine
 }
 
 export function cslItemFromPaper(p) {
@@ -82,8 +67,9 @@ export function cslItemFromPaper(p) {
 }
 
 export async function renderStyleBib(styleId, papers) {
-  await ensureCiteproc()
   const st = CITE_STYLES.find(s => s.id === styleId)
+  if (!st) throw new Error("未知的引用样式")
+  const [xml] = await Promise.all([styleFiles["../../../static/csl/" + st.file](), ensureCiteproc()])
   const registry = {}
   const ids = []
   for (const p of papers) {
@@ -94,10 +80,10 @@ export async function renderStyleBib(styleId, papers) {
   }
   if (!ids.length) throw new Error("所选文献均无结构化题录（先在工作台补全题录）")
   const sys = {
-    retrieveLocale: lang => citeAssets.locales[lang] || citeAssets.locales["en-US"],
+    retrieveLocale: lang => /^zh\b/i.test(lang) ? chinese : english,
     retrieveItem: id => registry[id],
   }
-  const engine = new CSL.Engine(sys, await cslXml(styleId), st.locale)
+  const engine = new window.CSL.Engine(sys, xml, st.locale)
   engine.updateItems(ids)
   const [meta, entries] = engine.makeBibliography()
   return { entries, meta, ids }

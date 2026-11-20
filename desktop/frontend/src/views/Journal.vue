@@ -23,6 +23,8 @@ const topics = ref([])
 const current = ref(null)          // { name, text, mtime }
 const baseMtime = ref("")
 const estatus = ref("")
+const exporting = ref(false)
+const exportStatus = ref("")
 const searchQ = ref("")
 const searchRes = ref(null)
 
@@ -244,6 +246,22 @@ async function flushSave() {
   return !dirty
 }
 
+async function exportBundle() {
+  if (exporting.value || !current.value) return
+  const note = current.value
+  exporting.value = true
+  exportStatus.value = ""
+  try {
+    if (!await flushSave() || current.value !== note) return
+    const out = await apiPost("/api/journal/export?name=" + encodeURIComponent(note.name))
+    if (current.value === note) {
+      exportStatus.value = "已保存到 文献库浏览器/导出/" + out.file + "（" + out.images + " 张本机图片）"
+      if (out.remote_images) exportStatus.value += "，另有 " + out.remote_images + " 张网络图片沿用原链接"
+    }
+  } catch (err) { if (current.value === note) exportStatus.value = err.message }
+  finally { exporting.value = false }
+}
+
 // 图片引用路径：画布内走 /jimg 代理显示；存盘还原原文路径（老机制）
 const jImgUrl = p => "/jimg/?path=" + encodeURIComponent(p)
 function mdToHtml(md) {
@@ -349,6 +367,7 @@ async function open(t) {
   destroyEditor()
   conflict.value = false
   current.value = d
+  exportStatus.value = ""
   baseMtime.value = d.mtime
   history.replaceState(history.state, "", "#/journal/" + encodeURIComponent(d.name))
   await mountEditor()
@@ -502,8 +521,10 @@ onUnmounted(() => { opening++; flushSave(); destroyEditor(); state.hideNav = fal
           <span v-if="estatus" class="jn-status muted small">{{ estatus }}</span>
           <button v-if="conflict" class="ghost small" @click="reloadConflict">加载磁盘版本</button>
           <span style="flex:1"></span>
+          <button class="small" :disabled="exporting" @click="exportBundle">{{ exporting ? '正在导出…' : '导出带图笔记 ZIP' }}</button>
           <button class="ghost small" @click="remove">🗑 删除</button>
         </div>
+        <p v-if="exportStatus" class="muted small" role="status">{{ exportStatus }}</p>
         <div class="jn-toolbar card">
           <button title="撤销" @click="cmd('undo')">↶</button>
           <button title="重做" @click="cmd('redo')">↷</button>
