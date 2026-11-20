@@ -1251,7 +1251,7 @@ export function WritingWorkspace({
                 <button className="v2-button v2-button--quiet" disabled={saveState === 'saving'} onClick={() => void exportMarkdown()}><Download />导出 Markdown</button>
               </div>
               <div className="v2-editor-split" style={{ gridTemplateColumns: `minmax(0, ${splitPercent}fr) minmax(0, ${100 - splitPercent}fr)` }}>
-                <div ref={editorPaneRef} id="v2-writing-editor" className="v2-editor-pane" role="tabpanel" aria-labelledby="v2-writing-tab-editor" aria-label="Markdown 编辑"><Editor value={content} onChange={setContent} onSelectionChange={setSelection} ariaLabel="Markdown 源码" /></div>
+                <div ref={editorPaneRef} id="v2-writing-editor" className="v2-editor-pane" role="tabpanel" aria-labelledby="v2-writing-tab-editor" aria-label="Markdown 编辑"><Editor key={document?.id} value={content} onChange={setContent} onSelectionChange={setSelection} ariaLabel="Markdown 源码" /></div>
                 <article ref={previewRef} id="v2-writing-preview" className="v2-preview markdown-body" role="tabpanel" aria-labelledby="v2-writing-tab-preview" aria-label="Markdown 安全预览" tabIndex={0}><SafeMarkdown>{content}</SafeMarkdown></article>
               </div>
             </>

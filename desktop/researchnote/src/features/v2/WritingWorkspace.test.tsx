@@ -124,8 +124,8 @@ describe('WritingWorkspace AI proposals', () => {
       content: '文档二正文'
     };
 
-    // 用带 .cm-scroller 的假编辑器复现 CodeMirror 的滚动容器；findFromDOM 返回 null，
-    // 因此这里专门覆盖"DOM 滚动位置复位"这一半行为。
+    // 用带 .cm-scroller 的假编辑器复现 CodeMirror 的滚动容器。切换文档时组件因 key
+    // 重建，新实例的滚动容器应为全新的（scrollTop=0）；预览容器不重建，由归零 effect 复位。
     const ScrollerEditor = ({ value, onChange, ariaLabel }: MarkdownEditorAdapterProps) => (
       <div className="cm-scroller" data-testid="editor-scroller">
         <textarea aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)} />
@@ -143,17 +143,21 @@ describe('WritingWorkspace AI proposals', () => {
     render(<WritingWorkspace api={api} Editor={ScrollerEditor} initialDocumentId={first.id} />);
     await screen.findByDisplayValue('文档一正文');
 
-    const scroller = screen.getByTestId('editor-scroller');
+    const firstScroller = screen.getByTestId('editor-scroller');
     const preview = document.getElementById('v2-writing-preview') as HTMLElement;
-    scroller.scrollTop = 420;
+    firstScroller.scrollTop = 420;
     preview.scrollTop = 320;
-    expect(scroller.scrollTop).toBe(420);
+    expect(firstScroller.scrollTop).toBe(420);
     expect(preview.scrollTop).toBe(320);
 
     fireEvent.click(screen.getByRole('button', { name: /第二篇文稿/ }));
     await screen.findByDisplayValue('文档二正文');
     await waitFor(() => {
-      expect(scroller.scrollTop).toBe(0);
+      // 编辑器因 key 重建，拿到的是全新 DOM，天然位于顶部
+      const newScroller = screen.getByTestId('editor-scroller');
+      expect(newScroller).not.toBe(firstScroller);
+      expect(newScroller.scrollTop).toBe(0);
+      // 预览区不重建，靠归零 effect 复位
       expect(preview.scrollTop).toBe(0);
     });
   });
