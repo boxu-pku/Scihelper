@@ -85,7 +85,7 @@ def _api_err(ex: urllib.error.HTTPError) -> str:
     return "HTTP %s" % getattr(ex, "code", "?")
 
 
-def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None, thinking=None) -> str:
+def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None, thinking=None, require_complete=False) -> str:
     """OpenAI 兼容 chat/completions → 助手回复文本。失败抛 RuntimeError/ValueError。
 
     thinking：None=默认；False=关闭思考（智谱域网关加 thinking.type=disabled，
@@ -113,9 +113,12 @@ def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None, thinking=N
     except urllib.error.URLError as ex:
         raise RuntimeError("连接失败：%s（检查 Base URL / 网络 / 代理）" % ex.reason) from ex
     try:
-        content = doc["choices"][0]["message"]["content"]
+        choice = doc["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as ex:
         raise RuntimeError("API 响应格式异常（缺少 choices[0].message.content）") from ex
+    if require_complete and (not isinstance(content, str) or choice.get("finish_reason") in ("length", "content_filter")):
+        raise RuntimeError("模型没有返回完整译文，请缩短选段或更换模型后重试")
     if not str(content or "").strip():
         # 思考型模型（glm-5.3 等）思考也计入 max_tokens：预算太小会被思考占满、content 为空
         raise RuntimeError("API 返回了空内容（若模型为思考型，请把该调用点 max_tokens 调大；"

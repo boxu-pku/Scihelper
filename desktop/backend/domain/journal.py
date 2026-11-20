@@ -11,7 +11,7 @@
 - 条目只追加不改动（改写旧条目是人工编辑的权力）。
 """
 from backend import config
-from backend.domain.note_files import write_markdown
+from backend.domain.note_files import refresh_excerpt, write_markdown
 import os
 import re
 import base64
@@ -196,7 +196,7 @@ def read_topic(fn):
     return _read(fp)
 
 
-def append_entry(topic, title, body, source="ai", fn=None, unique_link=None):
+def append_entry(topic, title, body, source="ai", fn=None, unique_link=None, earlier=()):
     """追加条目到主题文件末尾；主题不存在则新建（首行 # 主题名）。
 
     返回条目时间戳字符串。source="ai" 时条目头带 〔AI〕 角标。
@@ -225,6 +225,9 @@ def append_entry(topic, title, body, source="ai", fn=None, unique_link=None):
                 raise ValueError("非法主题名")
         text = Path(fp).read_text(encoding="utf-8") if os.path.isfile(fp) else ""
         if unique_link and unique_link in text:
+            updated = refresh_excerpt(text, body, earlier)
+            if updated != text:
+                _write(fp, updated)
             return ts
         block = head + "\n" + body + "\n"
         if not text:

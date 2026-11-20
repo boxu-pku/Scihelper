@@ -203,7 +203,7 @@ async function loadMatrix() {
   const path = paper.value.path
   try {
     const doc = await apiGet("/api/reader/open?path=" + encodeURIComponent(path))
-    const items = await apiGet("/api/reader/" + doc.id + "/excerpts")
+    const items = await apiGet("/api/reader/" + doc.id + "/excerpts?matrix=true")
     if (paper.value?.path === path) { matrixSources.value = items.filter(item => item.fields.length); matrixError.value = "" }
   } catch (err) { if (paper.value?.path === path) matrixError.value = err.message }
 }

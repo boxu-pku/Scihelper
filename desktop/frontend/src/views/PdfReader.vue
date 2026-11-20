@@ -177,7 +177,7 @@ onBeforeUnmount(() => {
         </select>
       </div>
       <div v-if="ready" class="reader-controls">
-        <button :disabled="!!marks.draft || marks.picking" @mousedown.prevent @click="excerpts.selectText">高亮选文</button>
+        <button :disabled="!!marks.draft || marks.picking" @mousedown.prevent @click="excerpts.selectText('note')">高亮选文</button>
         <button :disabled="!!marks.draft || marks.picking" @click="excerpts.beginArea">框选图表</button>
         <button :aria-expanded="marks.shown" @mousedown.prevent @click="marks.shown = !marks.shown">摘录 ({{ marks.items.length }})</button>
       </div>
@@ -193,14 +193,21 @@ onBeforeUnmount(() => {
       <div class="reader-body">
         <div ref="viewport" class="reader-viewport" :class="{ picking: marks.picking }" tabindex="0" aria-label="PDF 正文"><div class="pdfViewer"></div></div>
         <div v-if="error || !ready" class="reader-status" :role="error ? 'alert' : 'status'">{{ error || '正在打开 PDF…' }}</div>
+        <div v-else-if="marks.selection?.error" class="reader-status selection-hint" role="status">{{ marks.selection.error }}</div>
         <button v-if="links.linkError" class="reader-status" @click="links.linkError = ''">{{ links.linkError }} · 关闭</button>
         <button v-if="saveError" class="reader-status" @click="save">{{ saveError }} · 重试</button>
       </div>
-      <ExcerptPanel v-if="ready && marks.shown" :marks="marks" :attachment="attachment"
+      <ExcerptPanel v-if="ready && marks.shown" :marks="marks" :attachment="attachment" :actions="excerpts"
                     @close="marks.shown = false" @focus="excerpts.focus" @save="excerpts.saveDraft" @cancel="excerpts.cancel" />
     </div>
   </section>
   <Teleport to="body">
+    <div v-if="marks.selection?.anchor && !marks.draft && !marks.picking" class="selection-tools" role="toolbar" aria-label="选中文字操作"
+         :style="{ left: marks.selection.anchor.x + 'px', top: marks.selection.anchor.y + 'px' }" @mousedown.prevent>
+      <button @click="excerpts.selectText('highlight')">高亮</button>
+      <button @click="excerpts.selectText('note')">批注</button>
+      <button title="将这段原文发送给已配置的模型，译为简体中文" @click="excerpts.selectText('translate')">翻译</button>
+    </div>
     <aside v-if="links.preview" id="pdf-link-preview" role="tooltip" class="link-preview" :style="{ left: links.preview.x + 'px', top: links.preview.y + 'px' }">
       <span>引文预览 · 第 {{ links.preview.page }} 页</span>
       <img :src="links.preview.src" :width="links.preview.w" alt="PDF 链接所指的原文区域" />
@@ -229,9 +236,17 @@ onBeforeUnmount(() => {
 .reader-viewport.picking, .reader-viewport.picking :deep(*) { cursor: crosshair; user-select: none; touch-action: none; }
 .reader-viewport :deep(.excerpt-layer) { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
 .reader-viewport :deep(.excerpt-mark) { position: absolute; box-sizing: border-box; pointer-events: none; }
-.reader-viewport :deep(.excerpt-mark.text) { background: rgb(255 210 35 / 34%); }
+.reader-viewport :deep(.excerpt-mark.text) { --ink: #c18b00; --tint: #ffcf285f; background: var(--tint); }
+.reader-viewport :deep(.excerpt-mark[data-color=green]) { --ink: #087c50; --tint: #44bf8970; }
+.reader-viewport :deep(.excerpt-mark[data-color=blue]) { --ink: #2364a5; --tint: #5da9eb66; }
+.reader-viewport :deep(.excerpt-mark[data-color=pink]) { --ink: #ae396e; --tint: #f282af66; }
+.reader-viewport :deep(.excerpt-mark.text[data-style=underline]) { background: transparent; border-bottom: 2px solid var(--ink); }
+.selection-tools { position: fixed; z-index: 101; display: flex; width: 162px; max-width: calc(100vw - 8px); transform: translateX(-50%); background: var(--bg-card); border: 1px solid var(--border); padding: 3px; border-radius: 7px; box-shadow: 0 3px 14px #0003; }
+.selection-tools button { flex: 1; padding: 5px 4px; border: 0; background: transparent; color: var(--text); }
+.selection-tools button:hover, .selection-tools button:focus-visible { background: var(--primary-soft); color: var(--primary); }
 .reader-viewport :deep(.excerpt-mark.area) { border: 2px solid #177968; background: rgb(46 190 151 / 13%); }
 .reader-viewport :deep(.excerpt-mark.current) { outline: 1.5px solid #ad6400; outline-offset: -1px; }
 @media (max-width: 650px) { .reader-workspace { flex-direction: column; } }
 .reader-status { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 8px 14px; }
+.selection-hint { top: auto; bottom: 16px; pointer-events: none; }
 </style>

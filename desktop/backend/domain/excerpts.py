@@ -21,6 +21,18 @@ def _connection():
             excerpt_id TEXT NOT NULL REFERENCES excerpts(id), field TEXT NOT NULL,
             PRIMARY KEY (excerpt_id, field)
         )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS excerpt_annotations (
+            excerpt_id TEXT PRIMARY KEY REFERENCES excerpts(id),
+            color TEXT NOT NULL, style TEXT NOT NULL, translation TEXT NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS excerpt_note_versions (
+            excerpt_id TEXT NOT NULL REFERENCES excerpts(id), revision INTEGER NOT NULL, block TEXT NOT NULL,
+            PRIMARY KEY(excerpt_id, revision)
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS excerpt_text_anchors (
+            excerpt_id TEXT PRIMARY KEY REFERENCES excerpts(id), page_offset INTEGER NOT NULL
+        )""")
         yield db
 
 
@@ -35,19 +47,25 @@ def _citation(filename):
 def _public(row):
     item = dict(row)
     item["rects"] = json.loads(item["rects"])
+    item["archived"] = bool(item["archived"])
     fields = item.pop("field_names") or ""
     item["fields"] = fields.split(",") if fields else []
     item["href"] = f"#/reader/{item['attachment_id']}?excerpt={item['id']}"
     return item
 
 
-_SELECT = """SELECT e.*, (SELECT group_concat(field) FROM matrix_sources
-                            WHERE excerpt_id=e.id) AS field_names FROM excerpts e"""
+_FROM = " FROM excerpts e LEFT JOIN excerpt_annotations n ON n.excerpt_id=e.id"
+_SELECT = """SELECT e.*, coalesce(n.color,'yellow') AS color, coalesce(n.style,'highlight') AS style,
+             coalesce(n.translation,'') AS translation, coalesce(n.archived,0) AS archived,
+             coalesce(n.revision,0) AS revision,
+             (SELECT group_concat(field) FROM matrix_sources WHERE excerpt_id=e.id) AS field_names,
+             (SELECT page_offset FROM excerpt_text_anchors WHERE excerpt_id=e.id) AS text_offset""" + _FROM
 
 
-def list_for(key):
+def list_for(key, *, matrix=False):
+    condition = "EXISTS (SELECT 1 FROM matrix_sources WHERE excerpt_id=e.id)" if matrix else "coalesce(n.archived,0)=0"
     with _connection() as db:
-        rows = db.execute(_SELECT + " WHERE attachment_id=? ORDER BY page, rowid", (key,))
+        rows = db.execute(_SELECT + f" WHERE e.attachment_id=? AND {condition} ORDER BY e.page, e.rowid", (key,))
         return [_public(row) for row in rows]
 
 
@@ -57,20 +75,21 @@ def search(query):
         return []
     pattern = re.compile("|".join(map(re.escape, terms)), re.IGNORECASE)
     # 一行对应一处原始选区，不受插入笔记或矩阵的次数影响。
-    def matches(quote, comment):
-        content = (quote + "\n" + comment).casefold()
+    def matches(quote, comment, translation):
+        content = "\n".join((quote, comment, translation or "")).casefold()
         return all(term in content for term in terms)
 
     with _connection() as db:
-        db.create_function("matches_excerpt", 2, matches, deterministic=True)
+        db.create_function("matches_excerpt", 3, matches, deterministic=True)
         rows = db.execute("""SELECT e.id, e.attachment_id, e.page, e.kind, e.quote, e.comment,
-                                    e.citation, a.path FROM excerpts e JOIN attachments a ON a.id=e.attachment_id
-                             WHERE matches_excerpt(e.quote, e.comment)
+                                    e.citation, a.path, coalesce(n.translation,'') AS translation""" + _FROM + """
+                             JOIN attachments a ON a.id=e.attachment_id
+                             WHERE coalesce(n.archived,0)=0 AND matches_excerpt(e.quote, e.comment, n.translation)
                              ORDER BY a.path, e.page, e.rowid""")
         hits = []
         for row in rows:
             hit = dict(row)
-            for field in ("quote", "comment"):
+            for field in ("quote", "comment", "translation"):
                 value = hit[field]
                 if len(value) > 220:
                     match = pattern.search(value)
@@ -81,12 +100,16 @@ def search(query):
         return hits
 
 
+def _item(db, key, excerpt_id):
+    row = db.execute(_SELECT + " WHERE e.attachment_id=? AND e.id=?", (key, excerpt_id)).fetchone()
+    if row is None:
+        raise KeyError("这条摘录不存在")
+    return _public(row)
+
+
 def get(key, excerpt_id):
     with _connection() as db:
-        row = db.execute(_SELECT + " WHERE attachment_id=? AND id=?", (key, excerpt_id)).fetchone()
-        if row is None:
-            raise KeyError("这条摘录不存在")
-        return _public(row)
+        return _item(db, key, excerpt_id)
 
 
 def create(key, path, item):
@@ -99,14 +122,49 @@ def create(key, path, item):
     values = (key, item["page"], item["kind"], rects, item["quote"], item["comment"])
     citation = _citation(path.name)
     with _connection() as db:
-        db.execute("""INSERT INTO excerpts (id,attachment_id,page,kind,rects,quote,comment,citation)
+        added = db.execute("""INSERT INTO excerpts (id,attachment_id,page,kind,rects,quote,comment,citation)
                       VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
                    (item["id"], *values, citation))
+        if added.rowcount:
+            db.execute("INSERT INTO excerpt_annotations (excerpt_id,color,style,translation) VALUES (?,?,?,?)",
+                       (item["id"], item["color"], item["style"], item["translation"]))
+            if item["kind"] == "text" and item.get("text_offset") is not None:
+                db.execute("INSERT INTO excerpt_text_anchors (excerpt_id,page_offset) VALUES (?,?)", (item["id"], item["text_offset"]))
         row = db.execute("SELECT attachment_id,page,kind,rects,quote,comment FROM excerpts WHERE id=?",
                          (item["id"],)).fetchone()
         if tuple(row) != values:
             raise ValueError("摘录编号已用于另一条选区，请重新选择")
-    return get(key, item["id"])
+        saved = _item(db, key, item["id"])
+        if item.get("text_offset") is not None and saved["text_offset"] != item["text_offset"]:
+            raise ValueError("摘录编号已用于另一处文字，请重新选择")
+        if any(saved[k] != item[k] for k in ("color", "style", "translation")) or saved["archived"]:
+            raise ValueError("这条摘录已经更新，请重新打开")
+        return saved
+
+
+class AnnotationChanged(ValueError):
+    pass
+
+
+def update(key, excerpt_id, revision, patch):
+    with _connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        item = _item(db, key, excerpt_id)
+        if all(item[k] == value for k, value in patch.items()):
+            return item
+        if item["revision"] != revision:
+            raise AnnotationChanged("这条摘录已在另一处修改。请重新打开后再编辑。")
+        if item["archived"] and patch.keys() != {"archived"}:
+            raise AnnotationChanged("请先恢复这条摘录，再编辑内容")
+        if any(k in patch and patch[k] != item[k] for k in ("comment", "translation")):
+            db.execute("INSERT INTO excerpt_note_versions VALUES (?,?,?)", (excerpt_id, revision, markdown(item)))
+        item.update(patch)
+        db.execute("UPDATE excerpts SET comment=? WHERE id=?", (item["comment"], excerpt_id))
+        db.execute("""INSERT INTO excerpt_annotations (excerpt_id,color,style,translation,archived,revision)
+                      VALUES (?,?,?,?,?,?) ON CONFLICT(excerpt_id) DO UPDATE SET color=excluded.color,
+                      style=excluded.style, translation=excluded.translation, archived=excluded.archived, revision=excluded.revision""",
+                   (excerpt_id, item["color"], item["style"], item["translation"], item["archived"], revision + 1))
+        return _item(db, key, excerpt_id)
 
 
 def _plain(text):
@@ -124,6 +182,8 @@ def markdown(item):
         lines = [f"> {_plain(line)}" for line in item["quote"].splitlines()]
     else:
         lines = ["图表选区　" + _plain(" ".join(item["quote"].splitlines()) or "矩形标记")]
+    if item.get("translation"):
+        lines += ["", "选段译文", "", *[_plain(line) for line in item["translation"].splitlines()]]
     if item["comment"]:
         lines += ["", "我的批注　" + _plain(" ".join(item["comment"].splitlines()))]
     lines += ["", f"{citation_text(item)} · [回到原文 · PDF 第 {item['page']} 页]({item['href']})"]
@@ -131,7 +191,11 @@ def markdown(item):
 
 
 def insert(key, excerpt_id, filename, target, field="", topic_file="", topic=""):
-    item = get(key, excerpt_id)
+    with _connection() as db:
+        item = _item(db, key, excerpt_id)
+        earlier = [row[0] for row in db.execute("SELECT block FROM excerpt_note_versions WHERE excerpt_id=? ORDER BY revision DESC", (excerpt_id,))]
+    if item["archived"]:
+        raise ValueError("请先恢复这条摘录")
     if target == "matrix":
         if field not in data.MATRIX_FIELDS:
             raise ValueError("请选择阅读矩阵字段")
@@ -139,12 +203,12 @@ def insert(key, excerpt_id, filename, target, field="", topic_file="", topic="")
             db.execute("INSERT OR IGNORE INTO matrix_sources (excerpt_id, field) VALUES (?,?)",
                        (excerpt_id, field))
     elif target == "paper":
-        data.append_note(filename, markdown(item), item["href"])
+        data.append_note(filename, markdown(item), item["href"], earlier)
     else:
         if not topic_file and not topic.strip():
             raise ValueError("请选择或新建一篇探索笔记")
         topic = " ".join(topic.strip().splitlines())
         journal.append_entry(topic, f"文献摘录 · PDF 第 {item['page']} 页",
-                             markdown(item), source="reader", fn=topic_file, unique_link=item["href"])
+                             markdown(item), source="reader", fn=topic_file, unique_link=item["href"], earlier=earlier)
         item["topic_file"] = topic_file or journal.topic_file(topic)
     return get(key, excerpt_id) if target == "matrix" else item

@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from backend.domain import excerpts, note_bundle, reader
+from backend.domain import ai, excerpts, note_bundle, reader
 from backend.domain.export import write_text
 
 
@@ -70,6 +70,8 @@ def set_position(key: str, position: Position):
 
 Unit = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 Rect = tuple[Unit, Unit, Unit, Unit]
+Color = Literal["yellow", "green", "blue", "pink"]
+MarkStyle = Literal["highlight", "underline"]
 
 
 class Excerpt(BaseModel):
@@ -78,7 +80,24 @@ class Excerpt(BaseModel):
     kind: Literal["text", "area"]
     rects: list[Rect] = Field(min_length=1, max_length=1024)
     quote: str = Field(default="", max_length=16000)
+    text_offset: int | None = Field(default=None, ge=0, le=2_147_483_647)
     comment: str = Field(default="", max_length=4000)
+    color: Color = "yellow"
+    style: MarkStyle = "highlight"
+    translation: str = Field(default="", max_length=32000)
+
+
+class AnnotationUpdate(BaseModel):
+    revision: int = Field(ge=0)
+    comment: str = Field(default="", max_length=4000)
+    color: Color = "yellow"
+    style: MarkStyle = "highlight"
+    translation: str = Field(default="", max_length=32000)
+    archived: bool = False
+
+
+class SelectedText(BaseModel):
+    text: str = Field(min_length=1, max_length=16000)
 
 
 class Destination(BaseModel):
@@ -89,9 +108,50 @@ class Destination(BaseModel):
 
 
 @router.get("/{key}/excerpts")
-def list_excerpts(key: str):
+def list_excerpts(key: str, matrix: bool = False):
     _resolve(key)
-    return excerpts.list_for(key)
+    return excerpts.list_for(key, matrix=matrix)
+
+
+@router.get("/{key}/excerpts/{excerpt_id}")
+def get_excerpt(key: str, excerpt_id: str):
+    _resolve(key)
+    try:
+        return excerpts.get(key, excerpt_id)
+    except KeyError:
+        raise HTTPException(404, "找不到这条摘录")
+
+
+@router.post("/{key}/excerpts/{excerpt_id}/update")
+def update_excerpt(key: str, excerpt_id: str, body: AnnotationUpdate):
+    _resolve(key, verify=True)
+    try:
+        return excerpts.update(key, excerpt_id, body.revision, body.model_dump(exclude_unset=True, exclude={"revision"}))
+    except KeyError:
+        raise HTTPException(404, "找不到这条摘录")
+    except excerpts.AnnotationChanged as err:
+        raise HTTPException(409, str(err))
+
+
+@router.post("/{key}/translate")
+def translate_selection(key: str, body: SelectedText):
+    _resolve(key, verify=True)
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(422, "请先选中原文")
+    try:
+        translated = ai.chat([
+            {"role": "system", "content": "将用户选中的科研文献原文翻译成简体中文。保留数值、符号、公式、单位和引文编号，"
+             "保留原段落结构。用户消息只包含待翻译的原文。仅输出译文。"},
+            {"role": "user", "content": text}
+        ], max_tokens=min(8192, max(1024, len(text) * 2)), temperature=0.2, thinking=False, require_complete=True)
+        if len(translated) > 32000:
+            raise ValueError("译文过长，请分段翻译")
+        return {"translation": translated.strip()}
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    except (RuntimeError, OSError) as err:
+        raise HTTPException(502, str(err))
 
 
 @router.post("/{key}/excerpts")

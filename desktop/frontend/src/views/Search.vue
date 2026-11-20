@@ -221,6 +221,7 @@ async function buildIndex() {
           <a class="dh-title" :href="item.href" :title="item.path">{{ item.citation }} · 第 {{ item.page }} 页</a>
           <div v-if="item.quote" class="s-hit"><span class="src-mini">{{ item.kind === "area" ? "图表说明" : "原文" }}</span><span v-html="hl(item.quote)"></span></div>
           <div v-if="item.comment" class="s-hit"><span class="src-mini">我的批注</span><span v-html="hl(item.comment)"></span></div>
+          <div v-if="item.translation" class="s-hit"><span class="src-mini">选段译文</span><span v-html="hl(item.translation)"></span></div>
         </article>
       </section>
       <div v-for="e in merged.papers" :key="e.p.path" class="card paper-hit" @click="state.selPath = e.p.path">

@@ -85,7 +85,7 @@ async function saveAndTest() {
     <div class="ai card">
       <div class="ai-head">
         <b>🤖 AI 设置</b>
-        <span class="muted small">OpenAI 兼容 API · 用于收件箱 AI 梳理（归类/重命名/详解/登记）</span>
+        <span class="muted small">OpenAI 兼容 API · 用于选段翻译和收件箱 AI 梳理</span>
         <span style="flex:1"></span>
         <button class="ghost small" @click="emit('close')">✕</button>
       </div>

@@ -8,7 +8,7 @@
 - 以 PDF 文件名（含扩展名，库内唯一）为主键——每日任务偶发的文件夹移动不影响数据。
 """
 from backend import config
-from backend.domain.note_files import write_markdown
+from backend.domain.note_files import refresh_excerpt, write_markdown
 import json
 import os
 import re
@@ -425,12 +425,16 @@ def save_note(filename, text, base_text=None):
         return _now()
 
 
-def append_note(filename, block, href):
+def append_note(filename, block, href, previous=()):
     with _lock:
         path = Path(note_path(filename))
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         if href not in text:
             save_note(filename, (text.rstrip("\n") + "\n\n" if text else "") + block + "\n")
+        else:
+            updated = refresh_excerpt(text, block, previous)
+            if updated != text:
+                save_note(filename, updated)
 
 
 # ---------------------------------------------------------------- 阅读队列 / 阅读记录
