@@ -33,11 +33,16 @@ strong { color: var(--ink); }
 .part { color: var(--accent); font-size: .84rem; font-weight: 700; letter-spacing: .1em; margin: 0 0 6px; }
 .lead { color: var(--muted); font-size: 1.05rem; margin: 0 0 18px; }
 .cover { border-top: 7px solid var(--accent); }
-.cover h1 { margin: 15px 0 12px; }
+.cover-heading { display: flex; align-items: center; gap: 20px; margin-bottom: 18px; }
+.cover-logo { flex: none; display: block; width: 76px; height: 76px; }
+.cover-heading .part { margin: 0 0 3px; }
+.cover h1 { margin: 0; }
 .cover .lead { font-size: 1.25rem; color: var(--ink); }
-.cover .meta { margin: 18px 0 25px; font-size: .93rem; color: var(--muted); }
+.cover-credit { display: flex; flex-wrap: wrap; gap: 3px 22px; font-style: normal; }
+.cover-credit span { white-space: nowrap; }
+.cover .meta { margin: 5px 0 20px; font-size: .93rem; color: var(--muted); }
 .cover figure { margin: 20px 0 18px; }
-.cover img { width: 83%; }
+.cover figure img { width: 83%; }
 .opening { padding-top: 13px; border-top: 1px solid var(--line); }
 figure { margin: 14px 0 17px; break-inside: avoid; }
 figure img { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 4px; }
@@ -71,7 +76,10 @@ kbd { background: #f2f5f4; color: var(--ink); padding: 0 .23em; border: 1px soli
   .sheet { padding: 25px 19px; margin: 8px auto; scroll-margin-top: 84px; }
   .split { grid-template-columns: 1fr; gap: 5px; }
   .split figure { max-width: 390px; }
-  .cover img { width: 100%; }
+  .cover-heading { gap: 12px; }
+  .cover-logo { width: 52px; height: 52px; }
+  .cover figure img { width: 100%; }
+  .cover h1 { font-size: clamp(1.55rem, 7vw, 2.45rem); }
   h1 { font-size: 2.45rem; }
   h2 { font-size: 1.75rem; }
 }
@@ -88,9 +96,11 @@ kbd { background: #f2f5f4; color: var(--ink); padding: 0 .23em; border: 1px soli
   .sheet { max-width: none; margin: 0; padding: 0; break-before: page; }
   .sheet:first-of-type { break-before: auto; }
   .cover { padding-top: 12mm; border-top-width: 1.4mm; }
-  .cover h1 { font-size: 39pt; margin: 4mm 0; }
+  .cover-heading { gap: 5mm; margin-bottom: 5mm; }
+  .cover-logo { width: 21mm; height: 21mm; }
+  .cover h1 { font-size: 39pt; }
   .cover .lead { font-size: 16pt; }
-  .cover img { max-height: 103mm; width: auto; max-width: 100%; }
+  .cover figure img { max-height: 103mm; width: auto; max-width: 100%; }
   h2 { font-size: 24pt; }
   h3 { margin-top: 4mm; break-after: avoid; }
   .lead { margin-bottom: 4mm; }

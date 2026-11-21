@@ -4,6 +4,7 @@
 python _build/build_user_manual.py。普通安装与阅读无需构建工具。
 """
 from pathlib import Path
+from shutil import copyfile
 import sys
 
 import fitz
@@ -16,6 +17,7 @@ OUTPUT = MANUAL / "科研通用户手册.pdf"
 
 
 def main():
+    copyfile(MANUAL.parent / "_build" / "app-256.png", MANUAL / "images" / "keyantong.png")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
         page = browser.new_page()
@@ -27,7 +29,10 @@ def main():
         )
         if missing:
             raise ValueError(f"手册插图无法读取 {missing}")
-        titles = page.locator(".sheet > :is(h1, h2)").all_text_contents()
+        titles = page.locator(".sheet").evaluate_all(
+            "sheets => sheets.map(sheet => sheet.querySelector('h1, h2').textContent)"
+        )
+        developer = page.locator("#manual-developer").inner_text()
         contents = page.locator(".toc a").evaluate_all(
             "links => links.map(a => [document.querySelector(a.hash).id, Number(a.lastElementChild.textContent)])"
         )
@@ -49,7 +54,7 @@ def main():
         document.embfile_add("temperature-sampling.pdf", EXERCISE.read_bytes(),
                              filename="temperature-sampling.pdf", ufilename=EXERCISE.name,
                              desc="温度采样练习（两页）")
-        document.set_metadata({**document.metadata, "title": "科研通用户手册", "author": "科研通",
+        document.set_metadata({**document.metadata, "title": "科研通用户手册", "author": developer,
                                "subject": "Windows 桌面版中文操作指南"})
         rendered = document.tobytes(garbage=3, deflate=True)
     OUTPUT.write_bytes(rendered)
