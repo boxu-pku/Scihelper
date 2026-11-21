@@ -80,6 +80,7 @@ const MENUS = [
     { label: "学习资料", go: "#/docs" },
   ]},
   { key: "help", label: "帮助", items: [
+    { label: "中文用户手册", go: "#/manual" },
     { label: "使用说明（README）", go: "#/help" },
     { label: "关于科研通", go: "#/help" },
   ]},

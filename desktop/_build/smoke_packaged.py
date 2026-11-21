@@ -14,6 +14,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from urllib.parse import quote
 
 
 def request(port: int, route: str, *, payload: dict | None = None) -> tuple[int, dict | str]:
@@ -111,6 +112,16 @@ def main() -> None:
         assert health.get("library_root_ok") is True, health
         status, home = request(port, "/")
         assert status == 200 and "<html" in str(home).lower(), "前端首页不可用"
+        status, manual = request(port, "/manual/index.html")
+        assert status == 200 and "<title>科研通用户手册</title>" in manual, "离线手册不可用"
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            for name in ("科研通用户手册.pdf", "练习-温度采样.pdf"):
+                conn.request("GET", "/manual/" + quote(name))
+                response = conn.getresponse()
+                assert response.status == 200 and response.read().startswith(b"%PDF-"), name
+        finally:
+            conn.close()
         status, _ = request(port, "/api/data")
         assert status == 200, "/api/data 不可用"
         status, _ = request(port, "/api/refs")

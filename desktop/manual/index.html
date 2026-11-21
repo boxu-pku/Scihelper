@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>科研通用户手册</title>
+  <link rel="stylesheet" href="manual.css">
+</head>
+<body>
+<nav class="utility" aria-label="手册导航">
+  <a href="#contents">目录</a>
+  <a href="科研通用户手册.pdf" target="_blank" rel="noopener">打开手册 PDF</a>
+  <a href="练习-温度采样.pdf" target="_blank" rel="noopener">打开练习 PDF</a>
+</nav>
+<main>
+<section class="sheet cover" id="cover">
+  <p class="part">Windows 桌面版</p>
+  <h1>科研通用户手册</h1>
+  <p class="lead">从第一篇 PDF 到一条可以回查原文的笔记</p>
+  <p class="meta">适用版本 0.6.2　｜　2026 年 11 月</p>
+  <figure>
+    <img src="images/paper.png" alt="练习 PDF 的第一页。第二行有黄色高亮，下方是按等时间间隔绘制的温度曲线。">
+    <figcaption>本手册的练习页。下次写到采样间隔时，你可以从笔记直接回到这行高亮。</figcaption>
+  </figure>
+  <div class="opening">
+    <p><strong>第一次使用</strong>　先读<a href="#start">第 3 页</a>。准备一篇可以选中文字的 PDF，或在软件「帮助 → 中文用户手册」顶部打开随附的两页练习 PDF，另存到电脑上。</p>
+    <p><strong>已经在读论文</strong>　用<a href="#contents">目录</a>直接找到手头的操作。PDF 版可以点击目录、使用书签，也可以按 A4 纸打印。支持附件的 PDF 阅读器也可从附件列表取出练习文档。文中的题录、图表和批注均为练习示例。</p>
+  </div>
+</section>
+
+<section class="sheet" id="contents">
+  <p class="part">使用前</p>
+  <h2>按任务查找</h2>
+  <p class="lead">点击标题进入对应页。右侧数字也是打印版页码。</p>
+  <ol class="toc">
+    <li><a href="#start"><span>安装、选库，完成第一次精读</span><span class="folio">03</span></a></li>
+    <li><a href="#intake"><span>导入 PDF、DOI 和 Zotero 文献</span><span class="folio">04</span></a></li>
+    <li><a href="#read"><span>在 PDF 中选字、高亮和翻译</span><span class="folio">05</span></a></li>
+    <li><a href="#correct"><span>修正选错的原文，编辑或删除批注</span><span class="folio">06</span></a></li>
+    <li><a href="#evidence"><span>把文字和图表加入笔记或阅读矩阵</span><span class="folio">07</span></a></li>
+    <li><a href="#journal"><span>汇集多篇论文，分享带图笔记</span><span class="folio">08</span></a></li>
+    <li><a href="#find"><span>用关键词找回摘录和原页</span><span class="folio">09</span></a></li>
+    <li><a href="#cite"><span>核对题录，生成引用和参考文献表</span><span class="folio">10</span></a></li>
+    <li><a href="#plan"><span>安排阅读、待办与科研日记</span><span class="folio">11</span></a></li>
+    <li><a href="#data"><span>备份、换机和还原误删文献</span><span class="folio">12</span></a></li>
+    <li><a href="#help"><span>常见问题与快捷操作</span><span class="folio">13</span></a></li>
+  </ol>
+  <h3>界面上的三个常用位置</h3>
+  <p><strong>全部文献</strong>列出已经入库的论文。<strong>工作台</strong>集中显示一篇论文的题录、笔记与阅读矩阵。<strong>摘录</strong>位于 PDF 阅读器右侧，保存选中的原文、图框、批注和译文。</p>
+  <figure class="short-shot"><img src="images/window.png" alt="科研通主窗口。顶部有全部文献、探索笔记和待办，左侧有阅读队列及我的主题。"><figcaption>主窗口　从左栏找主题，从文献卡进入精读 PDF 或工作台。</figcaption></figure>
+</section>
+
+<section class="sheet" id="start">
+  <p class="part">开始使用</p>
+  <h2>安装、选库，完成第一次精读</h2>
+  <p class="lead">准备一个可写的文献库文件夹和一篇 PDF。使用随附的温度采样练习时，全程可以离线完成。</p>
+  <h3>安装并打开自己的库</h3>
+  <ol>
+    <li>在 Windows 10 或更新版本的 64 位系统上，双击 <code>科研通_Setup.exe</code>。在附加任务中选中「创建桌面快捷方式」，完成后双击桌面「科研通」。</li>
+    <li>若出现「科研通 · 首次设置」，有旧库就点<strong>「是」</strong>，选择同时包含「文献PDF」和「我的笔记」的上一级文件夹。第一次建库点<strong>「否」</strong>，选择一个空文件夹。进入「总览」后可看到文献总数。</li>
+  </ol>
+  <div class="split">
+    <div>
+      <h3>把练习放入主题</h3>
+      <ol>
+        <li>点左栏「＋ 新建主题」，输入「温度记录」。</li>
+        <li>把鼠标移到这个主题上，点右侧「⋯ → 导入 PDF」，选中已另存的练习文件。</li>
+        <li>点「温度记录」，在文献卡上点「精读 PDF」。刚导入时可按文件名找，截图中的中文题名由示例库手工填写。</li>
+      </ol>
+    </div>
+    <figure><img src="images/import.png" alt="科研通主题行的更多操作菜单，其中有导入 PDF。"><figcaption>图 1　从主题行的「⋯」直接导入文件。</figcaption></figure>
+  </div>
+  <h3>留下一条能点回原文的笔记</h3>
+  <p>在第 1 页拖选 <span lang="en">Keep the sampling interval fixed.</span>，点浮动栏「批注」。在「我的批注」写下“比较两条曲线前，先核对采样间隔”，点<strong>「保存并加入我的笔记」</strong>。</p>
+  <div class="sample"><p><strong>核对结果</strong>　返回文献卡，点「工作台 → 我的笔记」。点击笔记中的「回到原文 · PDF 第 1 页」，应能重新看到刚选中的句子。如果显示的是编辑框，先点「预览笔记」。</p></div>
+</section>
+
+<section class="sheet" id="intake">
+  <p class="part">建立文献库</p>
+  <h2>导入 PDF、DOI 和 Zotero 文献</h2>
+  <p class="lead">已确定主题的论文可以一步归档。仍需辨认、补附件或批量迁移的材料，先放进「文献收件箱」。</p>
+  <table><thead><tr><th class="stub">手里有什么</th><th>在哪里操作，导入后去哪里找</th></tr></thead><tbody>
+    <tr><td>已知主题的 PDF</td><td>主题行「⋯ → 导入 PDF」，可多选。完成后点击主题名查看文献卡。</td></tr>
+    <tr><td>一批待整理的 PDF</td><td>左侧「智能集合 → 文献收件箱」，点「选择 PDF 导入」或拖入本页。软件复制文件并建立待梳理条目。在卡片中核对题名、作者，写下主题提示。</td></tr>
+    <tr><td>只有 DOI</td><td>在收件箱的「手输 DOI 建档」输入 DOI，点「＋ 建档」。连接 Crossref 取得题录后，可在条目上补附 PDF。只有题录时还不能精读原文。</td></tr>
+  </tbody></table>
+  <h3>迁入已有的 Zotero 收藏</h3>
+  <ol>
+    <li>在 Zotero 导出分类或库，格式选 BibTeX、RIS 或 CSL JSON。需要迁入 PDF 时一并导出附件。</li>
+    <li>在「文献收件箱 → Zotero 迁移」选择导出文件。若有附件，再选择附件文件夹。</li>
+    <li>核对预览中的待导入数、重复数和 PDF 匹配数，再确认导入。完成后回到收件箱，查看未匹配的条目并补附文件。</li>
+  </ol>
+  <figure class="short-shot"><img src="images/zotero.png" alt="Zotero 迁移窗口可分别选择导出文件和 PDF 附件目录。"><figcaption>图 2　题录文件与附件目录分开选择，只有题录也可迁移。</figcaption></figure>
+  <p>在收件箱以外的普通文献页面拖入 PDF，会走快捷入库，文件进入「_待分类」。若已确定归属，用主题行的导入入口更容易找到新论文。</p>
+</section>
+
+<section class="sheet" id="read">
+  <p class="part">精读 PDF</p>
+  <h2>在 PDF 中选字、高亮和翻译</h2>
+  <p class="lead">点击文献标题或「精读 PDF」。先调到舒适的缩放，再把指针放到要摘录的第一个字上。</p>
+  <figure class="toolbar-shot"><img src="images/selection.png" alt="原页中的一句英文已选中，其旁显示高亮、批注、翻译三个按钮。"><figcaption>图 3　选文字后松开鼠标，操作栏出现在选区旁边。</figcaption></figure>
+  <table><thead><tr><th class="stub">想做什么</th><th>选中文字之后</th></tr></thead><tbody>
+    <tr><td>只标记一句</td><td>点<strong>「高亮」</strong>即保存。页上出现标记，「摘录」计数增加。</td></tr>
+    <tr><td>写下自己的理解</td><td>点<strong>「批注」</strong>，先核对右栏引用的原文，再填写「我的批注」。可选颜色、高亮或下划线。点「保存摘录」或「保存并加入我的笔记」。</td></tr>
+    <tr><td>看一段的中文意思</td><td>点<strong>「翻译」</strong>，已配置的模型会收到这段原文并返回简体中文译文。核对术语、数字与单位，再保存。已保存的摘录也有「翻译选段」。</td></tr>
+  </tbody></table>
+  <h3>选一行、同栏多行或隔页内容</h3>
+  <p>选一行时，沿同一行从首字拖到末字。选多行时，从起始字符拖到同一栏的结束字符。在双栏论文里先完成一栏，跨页内容分成两条摘录。若已存的原文多带了一行，可按<a href="#correct">第 6 页</a>修正。</p>
+  <h3>第一次使用翻译</h3>
+  <p>打开「工具 → AI 设置」，填写服务的 <span lang="en">Base URL</span>、API Key 和模型名。地址填到服务的版本根路径。点「保存并测试」，看到连接成功再返回精读页。使用本机模型时，勾选允许连接本地模型并填本机服务地址。</p>
+  <h3>翻页与返回</h3>
+  <p>页码框中输入 PDF 页序并按回车。「目录」显示文件自带的书签。对有内部链接的引文，可停留预览，点击后用「返回阅读位置」回到先前位置。再次打开同一篇会恢复阅读位置和缩放。</p>
+</section>
+
+<section class="sheet" id="correct">
+  <p class="part">精读 PDF</p>
+  <h2>修正选错的原文，编辑或删除批注</h2>
+  <p class="lead">要保住笔记里的出处链接，选错原文时直接修改原来的那条摘录。</p>
+  <div class="split">
+    <div>
+      <h3>原文多选了一行</h3>
+      <ol>
+        <li>打开这篇 PDF，点工具栏的「摘录」，在右栏中点选那条原文。</li>
+        <li>点<strong>「重新选取原文」</strong>，回到正文拖选正确的文字。松开鼠标后，点<strong>「使用这段原文」</strong>。</li>
+        <li>对照右侧新原文，点<strong>「保存修改」</strong>。若原文已变且需要译文，重新翻译后保存。</li>
+      </ol>
+    </div>
+    <figure><img src="images/actions.png" alt="一条已选中的摘录。行下有编辑批注、删除批注和重新选取原文。"><figcaption>图 4　先点选右侧的原文，才能看到「重新选取原文」。</figcaption></figure>
+  </div>
+  <div class="sample"><p><strong>核对结果</strong>　到先前已经插入这条摘录的笔记，点旧的「回到原文」链接。它会定位到刚保存的新选区。已经写进笔记里的文字可在笔记中另行核对。</p></div>
+  <h3>只想修改文字、颜色或样式</h3>
+  <p>单击或右键点 PDF 上已有的标记，选「编辑批注」。也可以在右栏直接点该条下的同名按钮。修改「我的批注」、标记颜色或下划线，再点「保存修改」。</p>
+  <h3>删错一条怎么办</h3>
+  <p>用原页标记菜单或右栏的「删除批注」移除该条。最近删掉的摘录会在右栏提供「恢复摘录」。若笔记中已有这条出处，后来也可从旧链接打开并恢复。</p>
+  <p>这里管理的是科研通保存在文献库中的标记。用外部软件写进 PDF 文件的批注，可从「外部打开（WPS）」进入相应阅读软件处理。</p>
+</section>
+
+<section class="sheet" id="evidence">
+  <p class="part">从原文到笔记</p>
+  <h2>把文字和图表加入笔记或阅读矩阵</h2>
+  <p class="lead">同一条证据可以同时用于单篇笔记、跨论文的探索笔记，以及某个阅读矩阵字段。</p>
+  <h3>摘录图 1 或一块扫描页</h3>
+  <ol>
+    <li>打开练习 PDF 第 1 页，点「框选图表」。从图的左上拖到右下，把坐标轴和图下注释一并框入。</li>
+    <li>在右栏「图号或说明」填写“图 1　等间隔温度记录”，在「我的批注」写下希望回查的问题，点「保存摘录」。</li>
+    <li>在摘录列表点这条图表，确认原页的矩形覆盖目标。扫描页只有图像时，同样可以用这一方法记录图表或段落。</li>
+  </ol>
+  <table><thead><tr><th class="stub">准备写在哪里</th><th>选中已保存的摘录后</th></tr></thead><tbody>
+    <tr><td>这篇论文的笔记</td><td>点「加入我的笔记」。在该文献的「工作台 → 我的笔记」可编辑 Markdown 或点「预览笔记」跟随出处。</td></tr>
+    <tr><td>一个研究问题</td><td>从「探索笔记」下拉框选择已有笔记，或选「新建探索笔记…」并填名称，点「加入探索笔记」。</td></tr>
+    <tr><td>一个比较维度</td><td>在「阅读矩阵」选择类别、材料、压力、装置 / 方法、诊断方法或结论，点「关联矩阵字段」。到这篇论文的「工作台 → 阅读矩阵」可按字段查看出处。</td></tr>
+  </tbody></table>
+  <figure><img src="images/note.png" alt="论文笔记的预览包含摘录原文、个人批注及回到原文的第 1 页链接。"><figcaption>图 5　笔记预览中的页码链接会返回 PDF 的对应选区。</figcaption></figure>
+  <div class="sample"><p><strong>练习</strong>　把“固定采样间隔”这句话与图 1 都加入「温度曲线的可比性」。复看时，用两条出处分别检查实验条件和曲线形状。</p></div>
+</section>
+
+<section class="sheet" id="journal">
+  <p class="part">从原文到笔记</p>
+  <h2>汇集多篇论文，分享带图笔记</h2>
+  <p class="lead">遇到需要几篇论文共同回答的问题，可以建一份探索笔记。它能容纳自己的文字、图表和指向各篇原文的链接。</p>
+  <h3>围绕一个问题写</h3>
+  <ol>
+    <li>点顶栏「探索笔记 → ＋ 新建笔记」。第一行写问题，例如“温度曲线的可比性”。已有笔记可从左侧目录点开，也可在「检索笔记…」输入关键词后按回车。</li>
+    <li>接着写自己的判断。把光标放到相应段落，用工具栏插入标题、表格或任务清单。另一篇论文中有相关证据时，在其摘录面板选择这份探索笔记并加入。</li>
+    <li>编辑器会自动保存。在编辑区按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 可立即保存。若出现版本冲突，先保留自己的改动，再查看「加载磁盘版本」。</li>
+  </ol>
+  <figure class="wide-shot"><img src="images/journal.png" alt="探索笔记编辑区显示练习笔记、编辑工具和导出带图笔记 ZIP 按钮。"><figcaption>图 6　打开一份探索笔记后，编辑区顶部就有带图导出按钮。</figcaption></figure>
+  <h3>把材料交给合作者</h3>
+  <p>只分享某篇论文的摘录，在该文献「摘录」面板底部选<strong>「导出 Markdown」</strong>或<strong>「导出带图笔记 ZIP」</strong>。分享多篇论文的综合笔记，在那份「探索笔记」顶部点「导出带图笔记 ZIP」。</p>
+  <p>打开库文件夹中的「文献库浏览器 → 导出」。将 ZIP 整体发给对方，对方解压后用 Markdown 阅读器打开 <code>笔记.md</code>，并保留解压出的图片目录。ZIP 中的出处会显示为文献和页码，图框会变成图片。要点击「回到原文」，请打开科研通库中的原笔记。</p>
+</section>
+
+<section class="sheet" id="find">
+  <p class="part">检索与复查</p>
+  <h2>用关键词找回摘录和原页</h2>
+  <p class="lead">记得自己写过的一句话，可以搜批注。只记得论文里的术语，则用 PDF 全文索引找页码。</p>
+  <h3>找自己的摘录</h3>
+  <ol>
+    <li>点击窗口上方的长搜索框，或在编辑区外按 <kbd>Ctrl</kbd> + <kbd>K</kbd>。输入“核对采样间隔”，按回车。</li>
+    <li>在「我的摘录」查看匹配的原文、图表说明、译文或个人批注。点击该条<strong>出处与页码</strong>，阅读器会定位到原选区。</li>
+  </ol>
+  <figure class="short-shot"><img src="images/search.png" alt="搜索核对采样间隔后，我的摘录中出现英文原文、命中的批注和第 1 页出处。"><figcaption>图 7　即使原论文是英文，也能用自己写的中文批注找回它。</figcaption></figure>
+  <h3>找一篇文章里从未标记过的句子</h3>
+  <p>先点「文献 → 构建 PDF 全文索引」并确认。等待后台处理后，打开「工具 → 全局检索」，勾选「含 PDF 正文」，用该段中有辨识度的几个词重新检索。在正文命中处点「第几页」链接。新增 PDF 后可以再次构建索引。</p>
+  <h3>只找题名、作者或标签</h3>
+  <p>进入「全部文献」，用「本地过滤」输入题名、作者、DOI 或标签。用阅读状态或标签缩小范围，再按年份或星级排序。作者不确定时，从「文献 → 作者视图」点作者姓名，可转到相关检索结果。</p>
+</section>
+
+<section class="sheet" id="cite">
+  <p class="part">写作与引用</p>
+  <h2>核对题录，生成引用和参考文献表</h2>
+  <p class="lead">先核对作者、年份、标题和期刊，再决定是复制一条引文、生成整份文献表，还是把题录交给其他软件。</p>
+  <h3>核对一篇，复制一条</h3>
+  <p>在文献卡点「工作台 → 编辑题录」。对照 PDF 首页或出版记录，补全所需字段。多位作者用分号分隔，单个作者可用“姓, 名”。核实后勾选「已人工核对」并保存。点「复制引用」，选择写作所需的样式，然后粘贴到稿件中。</p>
+  <h3>批量导出</h3>
+  <ol>
+    <li>打开「文件 → 导出（BibTeX/RIS/参考文献表）」。若只导出某组论文，可先把它们加入阅读队列，再勾选「仅阅读队列」。也可按状态、标签或「仅已核对题录」缩小范围。</li>
+    <li>给引文软件导入，选 BibTeX、RIS 或 CSL JSON，点<strong>「导出文件」</strong>。给稿件生成排好样式的列表，在样式下拉框选所需格式，点<strong>「渲染参考文献表 (.md)」</strong>。</li>
+    <li>核对结果中的条数、跳过数和预览。文件在库内「文献库浏览器 → 导出」，页面下方的「已生成文件」也会列出文件名。</li>
+  </ol>
+  <figure class="short-shot"><img src="images/export.png" alt="引用导出页，练习题录已生成 GB/T 7714 参考文献表，预览中显示三条记录。"><figcaption>图 8　上方选择范围与格式，下方显示本次导出的记录和文件名。</figcaption></figure>
+  <p><strong>可离线使用的样式</strong>　GB/T 7714 顺序编码、GB/T 7714 著者-出版年、AIP、APA 7、IEEE 和 Nature。题录缺字段时，可在「文献 → 题录缺口清单」定位待补条目。</p>
+</section>
+
+<section class="sheet" id="plan">
+  <p class="part">日常研究</p>
+  <h2>安排阅读、待办与科研日记</h2>
+  <p class="lead">把准备读的论文放进阅读队列，把读后要做的事情写成待办。例如读完温度记录后，提醒自己核对另一篇的时间轴。</p>
+  <h3>排好待读论文</h3>
+  <p>在文献卡或工作台点「加队列」。点左侧「阅读队列」查看清单。读完后点该文献的「读完」，条目移出队列并写入阅读记录。文献卡的星级和阅读状态还可用于筛选，如「★4 及以上」「精读中」或「已复盘」。</p>
+  <h3>追踪接下来的工作</h3>
+  <ol>
+    <li>点顶栏「待办」，在「要做什么？」里输入任务，选分类、紧急度和截止日期，再点「＋ 添加」。任务文字也支持“明天”等日期词。</li>
+    <li>在任务行点「编辑」展开详情，补充备注。用「库内选择」挂上相关文件或文件夹，日后可从结果链接直接打开。编辑详情后保存。</li>
+    <li>完成后点任务左侧圆圈。点右上「科研日记」，按日期回看已完成的待办和读完的文献。「工具 → 待办悬浮小窗」可把清单放到桌面前台。</li>
+  </ol>
+  <figure class="wide-shot"><img src="images/tasks.png" alt="待办页中输入任务的控件，以及刚添加的比对两次记录的采样间隔任务。"><figcaption>图 9　新增的任务会出现在输入栏下方，左侧圆圈用于标记完成。</figcaption></figure>
+  <h3>处理还没进入阅读队列的线索</h3>
+  <p>「文献池」可给已有候选文献评相关度，按主题或下载状态筛选。只有题目或想法时，可在「工具 → 速记 · 想读」的想读清单中输入文献或主题，点「加入」。「学习资料」可打开库中归集的资料文件。</p>
+  <p>要让模型协助整理，先配置「工具 → AI 设置」。从收件箱点「AI 对话梳理」或打开顶栏「AI 助手」。在「逐条确认」模式下，写入或移动文件前会显示拟执行的操作，核对条目和目标主题后再允许执行。</p>
+</section>
+
+<section class="sheet" id="data">
+  <p class="part">维护文献库</p>
+  <h2>备份、换机和还原误删文献</h2>
+  <p class="lead">先找到首次设置时选择的库根目录。它下面同时有「文献PDF」和「我的笔记」。复制整个库，才能一起带走原文、笔记、图框和出处。</p>
+  <table><thead><tr><th>库内的位置</th><th>这里保存什么</th></tr></thead><tbody>
+    <tr><td><code>文献PDF</code></td><td>主题文件夹及其中的 PDF 原文。</td></tr>
+    <tr><td><code>我的笔记</code>、<code>探索笔记</code></td><td>单篇论文笔记、跨论文的探索笔记。保留探索笔记的附件子目录，图片才能随笔记带走。</td></tr>
+    <tr><td><code>文献库浏览器/data</code></td><td>包括题录 <code>refs.json</code>、用户记录 <code>userdata.json</code> 和阅读数据库 <code>reading.sqlite3</code>。摘录定位和阅读位置依赖阅读数据库。</td></tr>
+    <tr><td><code>文献库浏览器/导出</code></td><td>已生成的参考文献表、MD 与 ZIP 等输出文件。</td></tr>
+  </tbody></table>
+  <h3>备份或搬到新电脑</h3>
+  <ol>
+    <li>保存正在编辑的笔记，退出科研通主窗口和待办悬浮窗。在资源管理器中，将<strong>整个库根目录</strong>复制到备份盘或新电脑，保留原有子目录结构。</li>
+    <li>在新电脑安装科研通。首次设置选择「是」，指向刚复制来的库根目录。仅更换安装程序时，已有用户通常会直接进入先前的库。</li>
+    <li>打开一篇有批注的论文，核对摘录数量。再从笔记点一次「回到原文」，检查是否到达预期页与选区。需要翻译时，在新机的「工具 → AI 设置」重新配置模型。</li>
+  </ol>
+  <h3>恢复误删内容</h3>
+  <p><strong>删了论文</strong>　进入左栏「智能集合 → 回收站」，核对条目后点「还原」。软件把文献及随同移入的笔记和题录恢复到原处。「彻底删除」和「清空回收站」会永久移除其中的文件。</p>
+  <p><strong>删了主题文件夹</strong>　主题行的删除会将整目录移到库内 <code>文献PDF/_主题回收站</code>，可在资源管理器中找回。<strong>删的是页上批注</strong>　到相应 PDF 的「摘录」面板恢复，见<a href="#correct">第 6 页</a>。</p>
+</section>
+
+<section class="sheet" id="help">
+  <p class="part">附录</p>
+  <h2>常见问题与快捷操作</h2>
+  <table class="compact"><thead><tr><th class="stub">遇到的情况</th><th>先检查这里</th></tr></thead><tbody>
+    <tr><td>旧库无法识别</td><td>选择同时包含「文献PDF」和「我的笔记」的上一级目录，确认该目录可写。新建库时需要空文件夹。</td></tr>
+    <tr><td>拖动只看到整张图</td><td>扫描件可能没有文字层。点「框选图表」标出目标区域，写图号或说明。页码可以照常用。</td></tr>
+    <tr><td>高亮多带一行或邻栏</td><td>在「摘录」中选原条目，点「重新选取原文」。放大后沿行拖到目标末字，核对右栏，再「保存修改」。两栏、两页可以分开摘录。详见<a href="#correct">第 6 页</a>。</td></tr>
+    <tr><td>点翻译后没有译文</td><td>在「工具 → AI 设置」用「保存并测试」核对服务地址、模型名和密钥。成功后返回该条点「重试翻译」。单纯的离线精读、高亮和笔记可照常使用。</td></tr>
+    <tr><td>能搜到题名，搜不到正文</td><td>检查「含 PDF 正文」和全文索引。先试一段能选中的独特原词。扫描图片中的字需要文件具有可检索的文字层。</td></tr>
+    <tr><td>导出少了几篇</td><td>检查「仅阅读队列」「仅已核对题录」等筛选和导出提示里的跳过数。回工作台补全题录后重新导出。</td></tr>
+    <tr><td>打开 PDF 提示有密码</td><td>点「外部打开（WPS）」，用本机阅读软件按该文件的要求输入密码。</td></tr>
+  </tbody></table>
+  <h3>常用快捷操作</h3>
+  <table class="compact"><thead><tr><th>操作</th><th>生效位置</th></tr></thead><tbody>
+    <tr><td><kbd>Ctrl</kbd> + <kbd>K</kbd>，输入后按回车</td><td>主窗口，光标在编辑框外时，聚焦顶栏并开始全局检索。</td></tr>
+    <tr><td><kbd>Ctrl</kbd> + <kbd>S</kbd></td><td>探索笔记编辑区，立即保存当前笔记。</td></tr>
+    <tr><td>点击或右键点已有标记</td><td>PDF 原页，打开「编辑批注」「删除批注」。</td></tr>
+    <tr><td>页码框输入数字后按回车</td><td>PDF 阅读器，跳到指定的 PDF 物理页。</td></tr>
+  </tbody></table>
+  <p class="end">需要记录问题时，可从「工具 → 问题反馈」写下软件版本、文件类型、页码和刚才的操作。手册和练习文档都可在「帮助 → 中文用户手册」再次打开。</p>
+</section>
+</main>
+</body>
+</html>

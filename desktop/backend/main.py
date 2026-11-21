@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from backend import config
 from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn, ai, reader
 
-app = FastAPI(title="科研通", version="0.6.1")
+app = FastAPI(title="科研通", version="0.6.2")
 
 app.include_router(api_get.router)
 app.include_router(api_post.router)
@@ -46,6 +46,8 @@ def health() -> JSONResponse:
 _legacy_static = config.app_root() / "static"
 if (_legacy_static / "index.html").is_file():
     app.mount("/static", StaticFiles(directory=_legacy_static, html=True), name="legacy_static")
+
+app.mount("/manual", StaticFiles(directory=config.resource_path("manual"), html=True), name="manual")
 
 # 新前端构建产物（SPA，html=True 提供 index 兜底）
 _dist = config.frontend_dist()

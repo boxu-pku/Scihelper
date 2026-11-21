@@ -38,6 +38,7 @@ export default defineConfig({
       '/file': 'http://127.0.0.1:8790',
       '/jimg': 'http://127.0.0.1:8790',
       '/static': 'http://127.0.0.1:8790',
+      '/manual': 'http://127.0.0.1:8790',
     },
   },
 })

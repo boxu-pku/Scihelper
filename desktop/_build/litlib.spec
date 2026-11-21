@@ -13,6 +13,7 @@ a = Analysis(
     binaries=[],
     datas=[
         (os.path.join(DESKTOP, "frontend_dist"), "frontend_dist"),
+        (os.path.join(DESKTOP, "manual"), "manual"),
         (os.path.join(DESKTOP, "config.toml"), "."),
         (os.path.join(DESKTOP, "_build", "app.ico"), "_build"),
         (os.path.join(DESKTOP, "_build", "app-256.png"), "_build"),

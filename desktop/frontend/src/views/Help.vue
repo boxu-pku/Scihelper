@@ -5,6 +5,7 @@
   <div>
     <h1 class="page-title">使用说明 · 关于</h1>
     <div class="card pane">
+      <p><a href="#/manual">中文用户手册</a> · 可在软件内阅读，也可打开 PDF 打印版和随附的练习文档。</p>
       <div class="sec-title">基本</div>
       <ul>
         <li>双击桌面「科研通」启动。旧版用户可以直接打开原来的库。</li>
@@ -50,7 +51,7 @@
       <div class="sec-title">引用与参考文献表</div>
       <p class="muted small">从工作台的「复制引用」选择样式，或在「引用导出」生成参考文献表。六种样式均可离线使用。</p>
       <div class="sec-title">关于</div>
-      <p class="muted small">科研通 0.6.1 · PDF 阅读由 Mozilla PDF.js 提供</p>
+      <p class="muted small">科研通 0.6.2 · PDF 阅读由 Mozilla PDF.js 提供</p>
     </div>
   </div>
 </template>

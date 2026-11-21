@@ -171,9 +171,10 @@ onMounted(() => {
     </header>
 
     <div class="layout">
-      <SideNav v-show="!state.hideNav && view !== 'reader'" :active="active" />
-      <main class="content fade-in" :class="{ 'reader-content': view === 'reader' }">
-        <div v-if="state.loadError" class="empty-box">数据加载失败：{{ state.loadError }}<br />
+      <SideNav v-show="!state.hideNav && !['reader', 'manual'].includes(view)" :active="active" />
+      <main class="content fade-in" :class="{ 'reader-content': view === 'reader' || view === 'manual' }">
+        <iframe v-if="view === 'manual'" class="manual-frame" title="科研通中文用户手册" src="/manual/index.html"></iframe>
+        <div v-else-if="state.loadError" class="empty-box">数据加载失败：{{ state.loadError }}<br />
           <button class="primary" style="margin-top:10px" @click="refreshData">重试</button></div>
         <template v-else-if="state.data">
           <Dashboard v-if="view === 'dashboard'" />
@@ -202,7 +203,7 @@ onMounted(() => {
         <div v-else class="empty-box">正在加载文献库数据…</div>
       </main>
       <!-- 探索笔记右侧无文献详情可言（2026-10-27 用户反馈白占地方），仅论文相关页显示 -->
-      <DetailPanel v-show="!state.hideNav && !['reader', 'journal', 'todos', 'notes', 'feedback', 'help', 'inbox'].includes(view)" />
+      <DetailPanel v-show="!state.hideNav && !['reader', 'manual', 'journal', 'todos', 'notes', 'feedback', 'help', 'inbox'].includes(view)" />
     </div>
     <!-- 2026-11-10：全局 AI 对话抽屉（fixed 右侧，不占布局流） -->
     <AIChat />
@@ -273,6 +274,7 @@ onMounted(() => {
 .layout { flex: 1; display: flex; min-height: 0; }
 .content { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px; }
 .content.reader-content { padding: 0; overflow: hidden; }
+.manual-frame { display: block; width: 100%; height: 100%; border: 0; }
 /* 整页沉浸（探索笔记 RN 模式）：去掉内容内边距，页面即工作台 */
 .layout.fullpage .content { padding: 0; overflow: hidden; }
 </style>

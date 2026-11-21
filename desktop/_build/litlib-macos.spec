@@ -14,6 +14,7 @@ a = Analysis(
     binaries=[],
     datas=[
         (os.path.join(DESKTOP, "frontend_dist"), "frontend_dist"),
+        (os.path.join(DESKTOP, "manual"), "manual"),
         (os.path.join(DESKTOP, "config.toml"), "."),
         (os.path.join(DESKTOP, "_build", "app.icns"), "_build"),
         (os.path.join(DESKTOP, "_build", "app-256.png"), "_build"),
@@ -57,8 +58,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "科研通",
         "CFBundleDisplayName": "科研通",
-        "CFBundleShortVersionString": "0.6.1",
-        "CFBundleVersion": "0.6.1",
+        "CFBundleShortVersionString": "0.6.2",
+        "CFBundleVersion": "0.6.2",
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "11.0",
         "NSHumanReadableCopyright": "ReKang",

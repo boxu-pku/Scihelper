@@ -1,0 +1,105 @@
+:root {
+  color-scheme: light;
+  --ink: #183239;
+  --body: #273d44;
+  --muted: #52676c;
+  --accent: #07696b;
+  --line: #c4d4d2;
+  --wash: #edf5f3;
+  font: 16px/1.7 "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  color: var(--body);
+  background: #e9efee;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: var(--accent); text-underline-offset: .2em; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.utility {
+  position: sticky; top: 0; z-index: 1; display: flex; justify-content: center; flex-wrap: wrap;
+  align-items: center; gap: 8px 26px; padding: 9px 14px; background: white; border-bottom: 1px solid var(--line);
+}
+.utility a { font-size: 14px; font-weight: 600; }
+.sheet {
+  max-width: 835px; margin: 18px auto; padding: 42px 55px 48px;
+  background: white; scroll-margin-top: 55px;
+}
+h1, h2, h3 { color: var(--ink); line-height: 1.3; }
+h1, h2 { font-family: "Source Han Serif SC", "Songti SC", SimSun, serif; }
+h1 { font-size: 3.2rem; margin: 8px 0 15px; }
+h2 { font-size: 2.1rem; margin: 4px 0 11px; }
+h3 { font-size: 1.08rem; margin: 19px 0 6px; }
+p { margin: 5px 0 10px; }
+strong { color: var(--ink); }
+.part { color: var(--accent); font-size: .84rem; font-weight: 700; letter-spacing: .1em; margin: 0 0 6px; }
+.lead { color: var(--muted); font-size: 1.05rem; margin: 0 0 18px; }
+.cover { border-top: 7px solid var(--accent); }
+.cover h1 { margin: 15px 0 12px; }
+.cover .lead { font-size: 1.25rem; color: var(--ink); }
+.cover .meta { margin: 18px 0 25px; font-size: .93rem; color: var(--muted); }
+.cover figure { margin: 20px 0 18px; }
+.cover img { width: 83%; }
+.opening { padding-top: 13px; border-top: 1px solid var(--line); }
+figure { margin: 14px 0 17px; break-inside: avoid; }
+figure img { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 4px; }
+figcaption { font-size: .82rem; color: var(--muted); margin: 5px 0 0; line-height: 1.5; }
+.split { display: grid; grid-template-columns: 1fr .84fr; gap: 24px; align-items: start; margin: 8px 0 12px; }
+.split figure { margin: 6px 0; }
+.split h3:first-child { margin-top: 5px; }
+.sample { padding: 10px 14px; margin: 12px 0; border-left: 3px solid var(--accent); background: var(--wash); }
+.sample p { margin: 0; }
+table { width: 100%; border-collapse: collapse; margin: 8px 0 15px; }
+th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+th { color: var(--ink); background: var(--wash); font-size: .91rem; }
+tbody th, .stub { width: 28%; }
+tr { break-inside: avoid; }
+ol, ul { padding-left: 1.5em; margin: 7px 0 12px; }
+li { padding-left: .17em; margin: 4px 0; }
+li::marker { color: var(--accent); font-weight: 700; }
+code, kbd { font: .93em/1.5 Consolas, "Microsoft YaHei", monospace; overflow-wrap: anywhere; }
+kbd { background: #f2f5f4; color: var(--ink); padding: 0 .23em; border: 1px solid var(--line); border-radius: 3px; white-space: nowrap; }
+.toc { list-style: none; padding: 0; margin: 0 0 16px; }
+.toc li { padding: 0; margin: 0; }
+.toc a { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: baseline; color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--line); padding: 5px 0; }
+.toc a:hover { color: var(--accent); background: var(--wash); }
+.toc .folio { color: var(--accent); font-variant-numeric: tabular-nums; }
+.wide-shot { max-width: 580px; }
+.toolbar-shot { max-width: 540px; }
+.short-shot { max-width: 545px; }
+.compact td, .compact th { padding-top: 5px; padding-bottom: 5px; }
+.end { margin-top: 18px; color: var(--muted); font-size: .89rem; }
+@media screen and (max-width: 680px) {
+  .sheet { padding: 25px 19px; margin: 8px auto; scroll-margin-top: 84px; }
+  .split { grid-template-columns: 1fr; gap: 5px; }
+  .split figure { max-width: 390px; }
+  .cover img { width: 100%; }
+  h1 { font-size: 2.45rem; }
+  h2 { font-size: 1.75rem; }
+}
+@page {
+  size: A4; margin: 18mm 18mm 17mm;
+  @top-left { content: "科研通  /  中文用户手册"; font: 8.5pt "Microsoft YaHei", sans-serif; color: #52676c; }
+  @bottom-right { content: counter(page) "  /  " counter(pages); font: 8.5pt "Microsoft YaHei", sans-serif; color: #52676c; }
+}
+@page :first { @top-left { content: none; } }
+@media print {
+  :root { font-size: 11.2pt; line-height: 1.58; background: white; }
+  body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .utility, .screen-only { display: none; }
+  .sheet { max-width: none; margin: 0; padding: 0; break-before: page; }
+  .sheet:first-of-type { break-before: auto; }
+  .cover { padding-top: 12mm; border-top-width: 1.4mm; }
+  .cover h1 { font-size: 39pt; margin: 4mm 0; }
+  .cover .lead { font-size: 16pt; }
+  .cover img { max-height: 103mm; width: auto; max-width: 100%; }
+  h2 { font-size: 24pt; }
+  h3 { margin-top: 4mm; break-after: avoid; }
+  .lead { margin-bottom: 4mm; }
+  .split { gap: 6mm; }
+  .wide-shot { max-width: 142mm; }
+  .short-shot { max-width: 124mm; }
+  .toolbar-shot { max-width: 130mm; }
+  .sample { padding-top: 2mm; padding-bottom: 2mm; }
+  figure { margin: 3mm 0 4mm; }
+  .toc a { padding: 1.55mm 0; }
+  a { text-decoration-thickness: .55pt; }
+}
