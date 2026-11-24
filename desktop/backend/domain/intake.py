@@ -103,15 +103,22 @@ def receive_bytes(blob, name, online=True, known_doi="", known_arxiv=""):
     from backend.domain import refs
     got = refs.pdf_extract(fp, want_title=False)
     rec = {"source": "pdf", "verified": False, "updated": refs._now()}
+    # known_doi / known_arxiv 兜底（2026-11-24）：预印本 PDF 首页只有 UCRL 报告号
+    # 或 arXiv 号，抽不出出版社 DOI；池页「取全文」本来就带着 DOI 下来，只拿它核销不拿它
+    # 建题录，题录就是残缺的——citekey 会退化成标题首词（characterizing / shock）。
     if got.get("doi"):
         rec["doi"] = got["doi"]
-    if got.get("arxiv"):
+    elif str(known_doi or "").strip():
+        rec["doi"] = str(known_doi).strip()
+    aid = got.get("arxiv") or str(known_arxiv or "").strip()
+    if aid:
+        rec.setdefault("arxiv", aid)
         rec["container-short"] = "arXiv"
-        rec["url"] = "https://arxiv.org/abs/" + got["arxiv"]
+        rec["url"] = "https://arxiv.org/abs/" + aid
         rec["type"] = "manuscript"
-    if online and got.get("doi"):
+    if online and rec.get("doi"):
         try:
-            cr = refs.crossref(got["doi"])
+            cr = refs.crossref(rec["doi"])
             rec.update({k: v for k, v in cr.items() if v})
             rec["source"] = "crossref"
         except Exception:

@@ -1945,6 +1945,27 @@ class LiteratureTests(_Base):
         with self.assertRaises(ValueError):
             intake.receive_bytes(b"<html/>" * 3000, "假的.pdf")
 
+    def test_35_known_doi_backfills_title_record(self):
+        """预印本首页抽不出出版社 DOI：池页带来的 known_doi 必须进题录。
+
+        2026-11-24 实测踩到：OSHR/arXiv 预印本首页只有报告号与 arXiv 号，pdf_extract
+        返回空，题录就没 DOI，citekey 退化成标题首词（characterizing / shock）。
+        """
+        from backend.domain import data as D
+        from backend.domain import intake
+        from backend.domain import literature as L
+        blob = (_FIX / "paper_text.pdf").read_bytes()
+        L.pool_add([{"source": "crossref", "title": "Precompressed Materials EOS",
+                     "doi": "10.1063/1.5060732"}], query="q")
+        with mock.patch.object(refs, "pdf_extract", return_value={}):
+            r = intake.receive_bytes(blob, "预印本没有 DOI.pdf", online=False,
+                                     known_doi="10.1063/1.5060732")
+        rec = refs.load()["files"][r["file"]]
+        self.assertEqual(rec.get("doi"), "10.1063/1.5060732")
+        self.assertEqual(r.get("doi"), "10.1063/1.5060732")
+        # pool 也被这条 known_doi 核销掉，两处不能各用一套
+        self.assertEqual(D.get_pool_entry("doi:10.1063/1.5060732")["status"], "downloaded")
+
     def test_31_fetch_entry_pdf_settles_arxiv_entry(self):
         """arXiv 候选没有 DOI——下载完必须按 arXiv 号核销，否则会一直赖在「池中」。"""
         from backend.domain import data as D
