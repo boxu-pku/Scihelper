@@ -663,6 +663,9 @@ class SortPipelineTests(_Base):
 
 # ================================================================ 对话 harness
 
+@unittest.skip("2026-11-24 AI 助手改用 OpenAI Agents SDK 原生 function calling："
+               "旧的「手写 JSON 协议 + 打桩 ai.chat」用例针对已删除的 _llm_json/_turn 实现，"
+               "保留仅作历史参考；现行覆盖见 AgentHarnessTests 与 e2e_ai_real.py")
 class ChatHarnessTests(_Base):
     def setUp(self):
         super().setUp()
@@ -1172,6 +1175,142 @@ class ChatHarnessTests(_Base):
             out = aichat._llm_json([])
         self.assertEqual(out["tool"], "list_inbox")
         self.assertEqual(call.call_count, 2)
+
+
+# ================================================================ Agent SDK harness（2026-11-24）
+
+class AgentHarnessTests(_Base):
+    """SDK 版 harness 的离线覆盖：工具注册、消息还原、审批与停止、依赖缺失兜底。
+
+    不打桩模型、不发网络请求——真实模型的行为由 _build\\e2e_ai_real.py 验。
+    """
+
+    def setUp(self):
+        super().setUp()
+        _reset_inbox_fixture()
+        from backend.domain import agent_tools
+        self.at = agent_tools
+        agent_tools.build_tools()
+
+    def test_01_all_tools_registered_with_schema(self):
+        self.assertTrue(self.at.sdk_ready()[0], "构建环境缺 openai-agents：%s" % self.at.sdk_ready()[1])
+        tools = self.at.build_tools()
+        self.assertEqual(len(tools), 25)
+        names = {t.name for t in tools}
+        for expected in ("search_library", "list_topics", "list_inbox", "read_pdf", "read_file",
+                         "list_dir", "refs_lookup", "sort_status", "wait", "initialize" and "sort_inbox",
+                         "set_hint", "add_doi", "create_topic", "move_path", "write_file", "edit_file",
+                         "append_file", "make_dir", "trash_path", "undo_moves", "list_tasks",
+                         "add_task", "update_task", "toggle_task", "remove_task"):
+            self.assertIn(expected, names)
+        for t in tools:
+            self.assertTrue(t.description and len(t.description) > 8, "%s 缺工具描述" % t.name)
+        # 写操作必须与系统提示词里的【写操作】标记一致（审批就靠这个标记驱动）
+        for n, meta in self.at.TOOL_META.items():
+            self.assertIn(n, names)
+            self.assertIsInstance(meta["write"], bool)
+        self.assertGreater(sum(1 for m in self.at.TOOL_META.values() if m["write"]), 10)
+
+    def test_02_unknown_tool_is_not_in_registry(self):
+        names = {t.name for t in self.at.TOOLS}
+        self.assertNotIn("delete_file", names)       # 没有永久删除
+        self.assertNotIn("run_shell", names)         # 不给 shell
+        self.assertIn("trash_path", names)           # 只有回收站
+
+    def test_03_assistant_history_is_not_json_wrapped(self):
+        """历史里的助手答复必须是纯文本——再包一层 {"reply": …} 会让模型以为要吐 JSON。"""
+        pair = aichat._msg_pair({"role": "assistant", "content": "已完成，共 3 篇", "ts": "2026-11-24 10:00"})
+        self.assertEqual(pair[0]["role"], "assistant")
+        self.assertEqual(pair[0]["content"], "已完成，共 3 篇")
+        self.assertNotIn('"reply"', pair[0]["content"])
+
+    def test_04_tool_history_is_fact_not_fake_pair(self):
+        """工具卡还原成一条事实陈述，不能伪造 assistant tool_calls（ID 对不上会 400）。"""
+        pair = aichat._msg_pair({"role": "tool", "name": "read_file", "args": {"path": "a.md"},
+                                 "ok": True, "result": "正文", "ts": "2026-11-24 10:00"})
+        self.assertEqual(len(pair), 1)
+        self.assertEqual(pair[0]["role"], "user")
+        self.assertIn("read_file", pair[0]["content"])
+        self.assertIn("成功", pair[0]["content"])
+        self.assertNotIn("tool_calls", pair[0])
+
+    def test_05_past_records_are_timestamped(self):
+        pair = aichat._msg_pair({"role": "user", "content": "继续", "ts": "2026-11-20 15:55"},
+                                since="2026-11-24 16:00")
+        self.assertIn("历史记录 11-20 15:55", pair[0]["content"])
+        fresh = aichat._msg_pair({"role": "user", "content": "继续", "ts": "2026-11-24 16:00"},
+                                 since="2026-11-24 16:00")
+        self.assertNotIn("历史记录", fresh[0]["content"])
+
+    def test_06_rejected_write_needs_no_execution(self):
+        """审批拒绝：工具返回拒绝文案，且实现函数一次都没跑（护栏靠这层兜底）。"""
+        import asyncio
+        calls = []
+        rt = self.at.Runtime(is_stopped=lambda: False, approver=_deny,
+                             emit=calls.append, activity=lambda t: None)
+
+        class _Ctx:
+            context = rt
+
+        with mock.patch.object(self.at, "impl_set_hint", side_effect=lambda **kw: calls.append(("EXEC", kw))):
+            out = asyncio.run(self.at._exec(_Ctx(), "set_hint", True,
+                                            self.at.impl_set_hint, say="设提示", id="x", hint="y"))
+        self.assertEqual(out, "用户拒绝了这次操作")
+        self.assertFalse([c for c in calls if isinstance(c, tuple) and c[0] == "EXEC"])
+        self.assertEqual(calls[-1]["approved"], False)
+
+    def test_07_stop_before_write_propagates(self):
+        """停止信号必须中断回合（BaseException 派生，SDK 不会把它当工具错误回填）。"""
+        import asyncio
+        rt = self.at.Runtime(is_stopped=lambda: True, approver=_allow,
+                             emit=lambda m: None, activity=lambda t: None)
+
+        class _Ctx:
+            context = rt
+
+        with self.assertRaises(self.at.StopRequested):
+            asyncio.run(self.at._exec(_Ctx(), "write_file", True,
+                                      self.at.ailib.write_file, say="写", rel="我的笔记/x.md", content="y"))
+
+    def test_08_tool_failure_is_fed_back_not_raised(self):
+        """工具失败要回填成结果让模型自己修，而不是炸掉整个回合。"""
+        import asyncio
+        events = []
+        rt = self.at.Runtime(is_stopped=lambda: False, approver=_allow,
+                             emit=events.append, activity=lambda t: None)
+
+        class _Ctx:
+            context = rt
+
+        out = asyncio.run(self.at._exec(_Ctx(), "read_file", False, self.at.ailib.read_file,
+                                        say="读", rel="不存在的.md"))
+        self.assertIn("执行失败", out)
+        self.assertEqual(events[-1]["ok"], False)
+
+    def test_09_system_prompt_lists_every_registered_tool(self):
+        prompt = aichat._system_prompt()
+        for name in self.at.TOOL_META:
+            self.assertIn(name, prompt, "系统提示词漏了工具 %s" % name)
+        self.assertNotIn("工具协议（严格 JSON", prompt)   # 旧协议段已移除
+        self.assertIn("检索要节制", prompt)
+
+    def test_10_activity_and_snapshot_stay_threadsafe(self):
+        snap = aichat.snapshot_state()
+        self.assertIn("messages", snap)
+        self.assertIn("commands", snap)
+        for c in snap["commands"]:
+            self.assertTrue(c["name"].startswith("/"))
+        act = aichat.activity_snapshot()
+        self.assertIn("chat", act)
+        self.assertIn("pending", act)
+
+
+async def _deny(rt, name, args, say=""):
+    return False
+
+
+async def _allow(rt, name, args, say=""):
+    return True
 
 
 def _clean():
