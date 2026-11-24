@@ -146,10 +146,30 @@ harness 架构（2026-11-24 换用 OpenAI Agents SDK，见下节「agent harness
 构建脚本自动跑）；真模型实测：`_build/e2e_ai_real.py`；界面冒烟：`_build/smoke_ai_chat.py`。
 打桩测试测不出真模型的失误（重复登记、把扫描节选当重复件回收），改 agent 后两样都要跑。
 
-**上下文预算**（`aichat.py`）：`_SEND_HISTORY=40` 条 / `_HISTORY_CHARS=40000` 字符，历史回合的
-工具结果只留前 `_PAST_TOOL_CHARS=1200` 字。2026-11-24 实测教训：原来 60 条 / 72k 字符时，
-67 条消息的会话跑完 12 次取证工具后 `final_output` 直接为空——历史把输入顶到模型上限了。
-放宽预算不会更聪明，只会更容易哑火。
+**上下文预算**（`aichat.py`）：`_SEND_HISTORY=400` 条 / `_HISTORY_CHARS=600000` 字符，历史回合的
+工具结果只留前 `_PAST_TOOL_CHARS=4000` 字；`model_settings` 的 `max_tokens=65536`。
+
+⚠ 两条被实测纠正的判断（都是 2026-11-24）：
+1. **上下文别再随便收**。DeepSeek 是 1M，此前为修空回复把窗口收到 40k 字符是误诊；
+2. **空回复的真因是 `max_tokens=8000`**。它是**生成**上限，思考 token 也算进去——复杂回合
+   里思考就能吃光 8000，content 自然为空。放宽到 65536 后同类回合正常出结果。
+
+**流式与思考过程**（`/api/ai/live`）：`run_turn` 走 `Runner.run_streamed`，把
+`response.reasoning_summary_text.delta`（思考）与 `response.output_text.delta`（正文）经
+`on_delta` 累积进 `_state["live"]`；前端 350ms 轮询该端点，`seq` 未变不重渲染。思考随消息
+留存（上限 `_REASONING_STORE=4000` 字），可在气泡上展开回看。
+
+**库外文献检索**（`literature.py`，2026-11-24 第 4 期）：Crossref（期刊 DOI）+ arXiv（预印本）
++ Unpaywall（合法 OA 全文）。工具 `search_online` / `fetch_paper` / `watch_add` / `watch_list` /
+`watch_run`。每日订阅存 `data/desktop/lit_watch.json`，启动后后台线程跑当天未跑过的，结果写
+`_文献收件箱/每日检索/YYYY-MM-DD.md`。
+
+- **Google Scholar / Web of Science 不能直连**：前者无开放 API，后者要机构订阅 + Clarivate key。
+  Crossref 覆盖同样的期刊 DOI 池，如实这么讲；别声称能查它们。
+- **Crossref 两个坑**：加 `sort=published` 会把相关性排序整个顶掉（返回《水液压系统速度响应》
+  这种），只用 `filter=from-pub-date`；`type=peer-review` 的「Review for "..."」要过滤，
+  同一篇会有三条。
+- **Unpaywall 的 email 必须真实格式**，`test@example.com` 会被 422 拒。
 
 其余 harness 要点（2026-11-24 前一轮重做的部分，仍然有效）：
 
