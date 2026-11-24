@@ -17,6 +17,7 @@ const sessions = ref([])      // 会话列表元数据 [{id,title,updated,count}
 const activeId = ref("")      // 当前会话 id
 const compacting = ref(false)
 const running = ref(false)
+const activity = ref("")     // 后端报告的"此刻在干什么"（思考/执行某工具/等待/等确认）
 const pending = ref(null)     // 写工具待确认 {name, args, say}
 const turnError = ref("")
 const sort = ref(null)        // 梳理批次状态（进度卡）
@@ -37,29 +38,66 @@ const macroForm = ref({ id: "", name: "", prompt: "" })   // id 非空 = 编辑�
 const macroBusy = ref(false)
 // ---- 完全访问模式（2026-11-13）：写工具免逐条确认，护栏不变 ----
 const fullAccess = ref(false)
-// ---- 模型下拉（输入框下方，Zcode 式）----
-const models = ref([])
+// ---- 模型下拉：所有已保存厂商分组；选项值同时绑定 profile 与模型 ----
+const modelOptions = ref([])
+function modelKey(profileId, modelName) { return JSON.stringify([profileId || "", modelName || ""]) }
+const selectedModelKey = computed(() => modelKey(state.aiCfg?.profile_id, state.aiCfg?.model || model.value))
+const modelGroups = computed(() => {
+  const profilesByVendor = {}
+  for (const o of modelOptions.value) {
+    const ids = profilesByVendor[o.vendor] || (profilesByVendor[o.vendor] = new Set())
+    ids.add(o.profile_id)
+  }
+  const groups = []
+  for (const o of modelOptions.value) {
+    let g = groups.find(x => x.vendor === o.vendor)
+    if (!g) { g = { vendor: o.vendor, items: [] }; groups.push(g) }
+    const distinguish = profilesByVendor[o.vendor]?.size > 1
+    g.items.push({ ...o, text: distinguish ? `${o.label} · ${o.model}` : o.model })
+  }
+  return groups
+})
+const modelSwitchBusy = computed(() => running.value || compacting.value || !!sort.value?.running)
 async function fetchModels() {
   try {
     const d = await apiGet("/api/ai/models")
-    models.value = d.models || []
-    if (d.current && state.aiCfg) state.aiCfg.model = d.current
-  } catch { /* 尽力而为 */ }
+    const options = []
+    for (const g of d.groups || []) {
+      for (const m of g.models || []) {
+        options.push({ key: modelKey(g.id, m), profile_id: g.id, model: m,
+                       vendor: g.vendor || "自定义", label: g.label || g.vendor || "自定义连接" })
+      }
+    }
+    modelOptions.value = options
+    if (d.current && state.aiCfg) {
+      state.aiCfg.model = d.current
+      state.aiCfg.profile_id = d.profile_id || state.aiCfg.profile_id
+    }
+  } catch { /* 网络失败时保留已显示的持久化目录 */ }
 }
 async function onModelChange(e) {
+  const selected = modelOptions.value.find(o => o.key === e.target.value)
+  if (!selected) return
   try {
-    const d = await apiPost("/api/ai/model", { model: e.target.value })
-    if (state.aiCfg) state.aiCfg.model = d.model
-    checkCfg()
-  } catch (err) { sendErr.value = err.message }
+    const d = await apiPost("/api/ai/model", { profile_id: selected.profile_id, model: selected.model })
+    if (state.aiCfg && d.cfg) state.aiCfg = d.cfg
+    await checkCfg()
+  } catch (err) {
+    sendErr.value = err.message
+    await checkCfg()   // 失败时回滚到服务端真实选择
+  }
 }
 
 const configured = ref(false)
 const model = ref("")
 async function checkCfg() {
-  if (!state.aiCfg) await fetchAiCfg()
+  await fetchAiCfg()
   configured.value = !!state.aiCfg?.configured
   model.value = state.aiCfg?.model || ""
+}
+async function onAiSaved() {
+  await checkCfg()
+  await fetchModels()   // 换服务商后立刻刷新底部下拉，不必关掉重开 AI 助手
 }
 
 // ---- 拉取与轮询：抽屉开着或回合进行中才轮询 ----
@@ -72,6 +110,7 @@ function apply(d) {
   running.value = !!d.running
   compacting.value = !!d.compacting
   if (running.value && !wasRunning) turnStart.value = Date.now()
+  activity.value = d.activity || ""
   pending.value = (d.pending && d.pending.name) ? d.pending : null   // 空对象不当 pending（确认卡常驻教训）
   turnError.value = d.turn_error || ""
   sort.value = d.sort || null
@@ -81,13 +120,15 @@ function apply(d) {
 }
 
 // 进展指示：正在干什么 + 已耗时（缓解"看起来卡死"的等待感）
+// 优先用后端的 activity（2026-11-23：思考/执行工具/等待中/等确认——长任务不再只剩一个"处理中"）
 const busyLabel = computed(() => {
   if (!running.value) return ""
+  const s = turnStart.value ? Math.round((nowTick.value - turnStart.value) / 1000) : 0
+  if (activity.value) return `AI ${activity.value}（已用 ${s}s）`
   const last = msgs.value[msgs.value.length - 1]
   const doing = last && last.role === "tool"
     ? `刚完成 ${last.name}，正在思考…`
     : (last && last.role === "assistant" ? "正在调用工具…" : "正在思考…")
-  const s = turnStart.value ? Math.round((nowTick.value - turnStart.value) / 1000) : 0
   return `AI 处理中：${doing}（已用 ${s}s）`
 })
 async function refresh() {
@@ -182,6 +223,9 @@ async function send(text) {
 }
 async function approve(allow) {
   try { apply(await apiPost("/api/ai/chat/approve", { allow })) } catch (e) { sendErr.value = e.message }
+}
+async function stopTurn() {   // 停止当前回合（Zcode 式中断；在途的模型请求返回后才真正停下）
+  try { apply(await apiPost("/api/ai/chat/stop", {})) } catch (e) { sendErr.value = e.message }
 }
 
 // ---- 会话管理（harness 化，2026-11-11）----
@@ -336,7 +380,10 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
         </div>
       </div>
 
-      <div v-if="running" class="aic-busy">{{ busyLabel }}</div>
+      <div v-if="running" class="aic-busy">
+        <span>{{ busyLabel }}</span>
+        <button class="stop-btn" title="停止当前回合（已完成的操作保留）" @click="stopTurn">■ 停止</button>
+      </div>
       <div v-if="turnError" class="aic-err">⚠ {{ turnError }}</div>
       <div v-if="sendErr" class="aic-err">⚠ {{ sendErr }}</div>
 
@@ -431,23 +478,34 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
       <textarea ref="inputEl" v-model="input" rows="1" :disabled="running || compacting"
                 placeholder="对 AI 说点什么…（/ 命令，Enter 发送）"
                 @keydown.enter="onEnter" @keydown="onKey" @input="autoGrow"></textarea>
-      <button class="send-btn" :disabled="running || compacting || !input.trim()" @click="send()">发送</button>
+      <button class="send-btn" :class="{ working: running || compacting }"
+              :disabled="running || compacting || !input.trim()" :aria-busy="running || compacting"
+              :title="compacting ? '正在压缩会话…' : (running ? `AI ${activity || '正在处理…'}` : '发送')"
+              @click="send()">
+        <span v-if="running || compacting" class="send-working">
+          <span class="send-spinner" aria-hidden="true"></span>{{ compacting ? "压缩中" : "处理中" }}
+        </span>
+        <span v-else>发送</span>
+      </button>
     </div>
     <div class="aic-controls">
       <button class="ctrl-btn" :class="{ fa: fullAccess }"
               :title="fullAccess ? '完全访问已开：写操作直接执行（护栏不变）——点击恢复逐条确认' : '开启完全访问：写操作免逐条确认直接执行（工具白名单/库内路径约束不变）'"
               @click="toggleFullAccess">{{ fullAccess ? "🔓 完全访问" : "🔒 逐条确认" }}</button>
-      <select class="ctrl-sel" :value="state.aiCfg?.model || model" title="切换模型（来自 AI 设置的 Base URL）"
+      <select class="ctrl-sel" :value="selectedModelKey" :disabled="modelSwitchBusy"
+              :title="modelSwitchBusy ? 'AI 回合或梳理批次运行中，完成后才能切换厂商/模型' : '按厂商切换已保存的连接与模型'"
               @change="onModelChange">
-        <option v-if="!(models || []).includes(state.aiCfg?.model || model)" :value="state.aiCfg?.model || model">
-          {{ (state.aiCfg?.model || model || "未设置模型") }}
+        <option v-if="!modelOptions.some(o => o.key === selectedModelKey)" :value="selectedModelKey">
+          {{ state.aiCfg?.model || model || "未设置模型" }}
         </option>
-        <option v-for="m in models" :key="m" :value="m">{{ m }}</option>
+        <optgroup v-for="g in modelGroups" :key="g.vendor" :label="g.vendor">
+          <option v-for="o in g.items" :key="o.key" :value="o.key">{{ o.text }}</option>
+        </optgroup>
       </select>
     </div>
     </div>
 
-    <AISettings :show="aiOpen" @close="aiOpen = false" @saved="checkCfg()" />
+    <AISettings :show="aiOpen" @close="aiOpen = false" @saved="onAiSaved" />
   </div>
 </template>
 
@@ -528,7 +586,10 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
 .s-topic { color: var(--ok, #4a8); font-size: 12px; }
 .s-err { color: var(--danger, #d04); font-size: 12px; width: 100%; }
 
-.aic-busy { font-size: 12.5px; color: var(--text-3); font-style: italic; }
+.aic-busy { font-size: 12.5px; color: var(--text-3); font-style: italic; display: flex; align-items: center; gap: 10px; }
+.stop-btn { border: 1px solid var(--border); background: var(--bg); color: var(--text-2); font-style: normal;
+  font-size: 11.5px; border-radius: 999px; padding: 2px 10px; cursor: pointer; font-family: inherit; flex-shrink: 0; }
+.stop-btn:hover { color: var(--danger, #d04); border-color: var(--danger, #d04); }
 .aic-err { font-size: 12.5px; color: var(--danger, #d04); padding: 8px 12px; border-radius: 8px;
   background: color-mix(in srgb, #d04 8%, transparent); word-break: break-all; }
 
@@ -543,8 +604,14 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
   background: var(--bg); color: var(--text); padding: 8px 11px; font-size: 13px; font-family: inherit;
   line-height: 1.6; max-height: 140px; }
 .aic-input textarea:focus { border-color: var(--primary); outline: none; }
-.send-btn { background: var(--primary); color: #fff; }
+.send-btn { background: var(--primary); color: #fff; min-width: 74px; min-height: 34px; }
 .send-btn:disabled, .aic-input textarea:disabled { opacity: .5; cursor: default; }
+.send-btn.working:disabled { opacity: .9; display: inline-flex; align-items: center; justify-content: center; }
+.send-working { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.send-spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff;
+  border-radius: 50%; animation: ai-send-spin .8s linear infinite; }
+@keyframes ai-send-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .send-spinner { animation-duration: 1.8s; } }
 
 .ghost { background: transparent; color: var(--text-2); border: 1px solid var(--border);
   border-radius: 9px; padding: 5px 10px; font-size: 13px; cursor: pointer; }

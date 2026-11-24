@@ -1,20 +1,28 @@
 """backend/domain/aichat.py — AI 对话式文献库助手（简化版 zcode，2026-11-10）。
 
-把「按钮触发批次梳理」升级为对话式 agent：用户自然语言指挥，LLM 通过
-JSON 协议决定调用哪个工具（读类直接执行；写类挂起等用户在前端点
-「允许/拒绝」），结果回填继续循环，直到 LLM 给出最终回复。
+用户自然语言指挥，LLM 通过 JSON 协议决定调用哪个工具：读类直接执行；写类在
+「逐条确认」模式下挂起等用户允许/拒绝，「完全访问」模式下直接执行（护栏不变）。
+结果回填继续循环，直到 LLM 给出最终回复。
 
 - 回合在 daemon 线程执行（仿 refs.start_enrich 先例）；前端 1.2s 轮询
   GET /api/ai/chat 渲染消息流/工具卡/确认卡/梳理进度卡。
-- 工具全部复用现有域函数（scanner/pdftext/refs/inbox/ai），路径安全走
-  safepath.safe_realpath；不提供删除/移动类工具。
 - 会话管理（2026-11-11，harness 化）：多会话持久化 data/desktop/ai_chat.json
   （{sessions:[{id,title,created,updated,messages}], active}，旧 {messages}
   格式自动迁移）；compact() 把当前会话压成 LLM 摘要＋最近几条（zcode 的
   /compact 模式），摘要作为 role=summary 消息常驻上下文头部。
+
+harness 对齐 Zcode（2026-11-23，用户反馈"AI 权限太低，整理收件箱都会卡住"——
+复盘 11-20 实录：批次启动后 AI 轮询两次就说"继续轮询"然后回合结束，再没人汇报；
+每回合硬限 6 次工具/5 分钟；历史里看不到自己之前的调用；扫描版被管线判死）：
+① 工具面补齐库内文件操作（ailib.py：列目录/读写/移动/建主题/回收站，带护栏与备份）；
+② 工具预算 6→40，wait/sort_status 轮询不计；回合限的是活跃用时，不含等待与审批；
+③ 历史把每次调用还原成「助手说要做什么 → 工具返回什么」，用户当前请求置顶不被挤掉；
+④ 后台梳理批次结束时把结果送回发起会话并自动起一回合汇报（Zcode 后台任务完成唤醒）；
+⑤ 用户可随时「停止」当前回合。
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -25,22 +33,28 @@ from datetime import datetime
 from pathlib import Path
 
 from backend import config, safepath
-from backend.domain import ai, data, inbox, pdftext, refs, scanner
+from backend.domain import ai, ailib, data, inbox, pdftext, refs, scanner
 
 _lock = threading.RLock()          # 可重入：_append 持锁内可能再读状态
 _pending_ev = threading.Event()    # 审批信号
 _pending_decision = False          # 审批结果（approve() 写，_turn 读）
-_MAX_TOOLS = 6                     # 单回合工具调用上限（防死循环烧 token；检索类 2-3 次足够）
-_SEND_HISTORY = 24                 # 送入 LLM 的最近消息条数（summary 之外）
-_RESULT_CAP = 4000                 # 单个工具结果送入上下文的字符上限（瘦身：上下文越长推理越慢）
+_MAX_TOOLS = 40                    # 单回合工具调用上限（防死循环烧 token；此前 6 次——设 5 条 hint 就到顶）
+_FREE_TOOLS = {"wait", "sort_status"}   # 等待/查进度不占预算（否则轮询几下就逼停）
+_WAIT_MAX = 60                     # wait 单次最长秒数
+_TURN_ACTIVE_LIMIT = 1800          # 回合活跃用时上限（LLM＋工具，不含等待/审批）
+_SEND_HISTORY = 60                 # 送入 LLM 的最近消息条数（summary 之外；一次工具调用占 2 条）
+_HISTORY_CHARS = 72000             # 同上，字符预算（从新往旧装，防大段读取把上下文撑爆）
+_RESULT_CAP = 8000                 # 单个工具结果送入上下文的字符上限（读类工具单独放宽）
 _PERSIST_CAP = 200                 # 单会话落盘消息上限
 _SESSIONS_CAP = 40                 # 会话数上限（超出丢弃最旧）
 
 # 全局状态：sessions=多会话（新→旧）；running/pending/turn_error 回合瞬时态；
-# compacting=压缩中（与 running 互斥）；full_access=完全访问（写工具免逐条确认）。
+# compacting=压缩中（与 running 互斥）；full_access=完全访问（写工具免逐条确认）；
+# stop=用户请求停止当前回合；activity=此刻在干什么（前端 busy 提示用）；
+# notices=后台批次结束通知的累计数（回合用它发现"思考期间有新通知到了"）。
 _state: dict = {"sessions": [], "active": "", "running": False,
                 "pending": None, "turn_error": "", "compacting": False,
-                "full_access": False}
+                "full_access": False, "stop": False, "activity": "", "notices": 0}
 
 
 def _now():
@@ -147,6 +161,7 @@ def snapshot_state() -> dict:
                 "pending": dict(_state["pending"]) if _state["pending"] else None,
                 "turn_error": _state["turn_error"], "commands": commands_meta(),
                 "full_access": bool(_state["full_access"]),
+                "activity": _state["activity"] if _state["running"] else "",
                 "macros": [{"id": m.get("id"), "name": m.get("name"),
                             "prompt": m.get("prompt"), "builtin": bool(m.get("builtin"))}
                            for m in _load_macros()]}
@@ -155,8 +170,27 @@ def snapshot_state() -> dict:
 def _append(msg: dict) -> None:
     with _lock:
         sess = _active_session()
-        sess["messages"].append({**msg, "ts": _now()})
-        _touch(sess)
+        _append_to(sess, msg)
+
+
+def _append_to(sess: dict, msg: dict) -> None:
+    """锁内调用：往指定会话追加一条消息（后台批次结果要落回**发起**会话，
+    而不是此刻恰好激活的那个）。"""
+    sess["messages"].append({**msg, "ts": _now()})
+    _touch(sess)
+
+
+def _set_activity(text: str) -> None:
+    with _lock:
+        _state["activity"] = text
+
+
+def _session(sid: str) -> dict | None:
+    """锁内调用：按 id 找会话；id 为空或已不存在则取当前会话。"""
+    for s in _state["sessions"]:
+        if s["id"] == sid:
+            return s
+    return _active_session()
 
 
 # ================================================================ 工具实现
@@ -232,33 +266,104 @@ def _t_list_inbox(**_) -> str:
         if str(e.get("hint") or "").strip():
             bits.append("hint:" + str(e["hint"])[:60])
         lines.append("· " + " | ".join(bits))
-    return _cap("收件箱 %d 条：\n" % len(lines) + "\n".join(lines))
+    nested = inbox.nested_pdfs()   # 子文件夹里的 PDF 对账不登记——要让 AI 知道它们存在
+    if nested:
+        lines.append("⚠ 收件箱的子文件夹里还有 %d 个未登记的 PDF（对账只认顶层）：" % len(nested))
+        lines += ["· " + p for p in nested]
+        lines.append("（要梳理它们：用 move_path 移到 _文献收件箱/ 顶层后重新 list_inbox；"
+                     "或直接归入主题文件夹）")
+    return _cap("收件箱 %d 条：\n" % len(entries) + "\n".join(lines))
 
 
-def _t_read_pdf_head(rel: str = "", pages: int = 3, **_) -> str:
+def _t_read_pdf(rel: str = "", start=1, pages: int = 3, **_) -> str:
+    """读库内 PDF 的任意连续几页；所选页没有文本层时自动走系统 OCR。"""
     path = str(rel or "").strip().replace("\\", "/")
     full = safepath.safe_realpath(path)
     if not full or not os.path.isfile(full) or not full.lower().endswith(".pdf"):
         raise ValueError("PDF 路径非法或不存在（须为库内相对路径，如 文献PDF/01_主题/xxx.pdf）")
     try:
-        n = max(1, min(10, int(pages)))
+        n = max(1, min(30, int(pages)))
+        a = max(1, int(start))
     except (TypeError, ValueError):
-        n = 3
-    pages_list = pdftext.load_cached(scanner._rel(full), full) or []
-    if not pages_list:
-        raise ValueError("PDF 无文本层（扫描版）或读取失败")
-    text = "\n\n".join("〔第 %d 页〕\n%s" % (i + 1, p) for i, p in enumerate(pages_list[:n]) if p)
+        a, n = 1, 3
+    all_pages = pdftext.load_cached(scanner._rel(full), full) or []
+    total = len(all_pages)
+    if not total:
+        raise ValueError("PDF 无法打开（可能已损坏或加密）")
+    b = min(total, a + n - 1)
+    if a > total:
+        raise ValueError("该 PDF 共 %d 页，start=%d 超出范围" % (total, a))
+    got = [all_pages[i - 1] for i in range(a, b + 1)]
+    note = ""
+    if sum(len(str(x or "").strip()) for x in got) < 60:
+        # 扫描版：这几页没文本层 → 只对读的这几页做 OCR，结果并入全文缓存（下次秒回、可检索）
+        from backend.domain import pdfocr
+        ocr = pdfocr.ocr_pages(full, range(a - 1, b))
+        if ocr:
+            all_pages = pdftext.merge_pages(scanner._rel(full), full, ocr)
+            got = [all_pages[i - 1] for i in range(a, b + 1)]
+    marks = pdftext.ocr_marks(scanner._rel(full))
+    if any(i - 1 in marks for i in range(a, b + 1)):
+        note = "〔扫描版：以下文本由 OCR 识别，个别字符可能有误〕\n"   # 无论现识别还是读缓存，都如实标来源
+    text = "\n\n".join("〔第 %d 页〕\n%s" % (i, p) for i, p in zip(range(a, b + 1), got)
+                       if str(p or "").strip())
     if not text.strip():
-        raise ValueError("前 %d 页无文本" % n)
-    return _cap(text, 12000)
+        raise ValueError("第 %d–%d 页没有可读文本（空白页/纯插图，或系统没有 OCR 语言包）" % (a, b))
+    return "〔%s｜共 %d 页，现读第 %d–%d 页〕\n%s%s" % (scanner._rel(full), total, a, b, note, text)
 
 
-def _t_read_md(path: str = "", **_) -> str:
-    path = str(path or "").strip()
-    full = safepath.safe_realpath(path)
-    if not full or not os.path.isfile(full) or not full.lower().endswith(".md"):
-        raise ValueError("md 路径非法或不存在（须为库内相对路径，如 文献PDF/01_主题/内容简介.md）")
-    return _cap(Path(full).read_text(encoding="utf-8", errors="replace"), 16000)
+def _t_read_file(path: str = "", offset=1, limit=400, **_) -> str:
+    return ailib.read_file(path, offset, limit)
+
+
+def _t_list_dir(path: str = "", recursive=False, limit=300, **_) -> str:
+    return ailib.list_dir(path, recursive, limit)
+
+
+def _t_write_file(path: str = "", content: str = "", **_) -> str:
+    return ailib.write_file(path, content)
+
+
+def _t_edit_file(path: str = "", old: str = "", new: str = "", replace_all=False, **_) -> str:
+    return ailib.edit_file(path, old, new, replace_all)
+
+
+def _t_append_file(path: str = "", content: str = "", **_) -> str:
+    return ailib.append_file(path, content)
+
+
+def _t_move_path(src: str = "", dst: str = "", **_) -> str:
+    if not str(src or "").strip() or not str(dst or "").strip():
+        raise ValueError("缺少 src 或 dst")
+    return ailib.move_path(src, dst)
+
+
+def _t_make_dir(path: str = "", **_) -> str:
+    return ailib.make_dir(path)
+
+
+def _t_create_topic(name: str = "", **_) -> str:
+    return ailib.create_topic(name)
+
+
+def _t_trash_path(path: str = "", **_) -> str:
+    return ailib.trash_path(path)
+
+
+def _t_undo_moves(n=1, **_) -> str:
+    return ailib.undo_moves(n)
+
+
+def _t_wait(seconds=10, **_) -> str:
+    """等一会儿再继续（等后台批次推进等）；单次 ≤ _WAIT_MAX 秒，用户点停止可打断。"""
+    try:
+        s = max(1, min(_WAIT_MAX, int(seconds)))
+    except (TypeError, ValueError):
+        s = 5
+    t0 = time.time()
+    while time.time() - t0 < s and not _state["stop"]:
+        time.sleep(min(0.25, max(0.05, s - (time.time() - t0))))
+    return "已等待 %d 秒%s" % (int(time.time() - t0), "（被用户停止）" if _state["stop"] else "")
 
 
 def _t_refs_lookup(key: str = "", **_) -> str:
@@ -291,13 +396,24 @@ def _t_sort_status(**_) -> str:
             line += "（%s）" % j["stage"]
         if j.get("topic"):
             line += " → %s/%s" % (j["topic"], j.get("pdf_name") or "")
+        if j.get("ok"):
+            # 写明梳理器已经自动登记了什么——真模型实测里 AI 不知道详解行已登记，又手工补了一遍（重复）
+            done = (["详解 %d 字符" % j["detail_chars"]] if j.get("detail_chars") else []) + [
+                "总索引 PDF 行" + ("＋详解行" if j.get("digest_name") else ""),
+                "内容简介已加一节" if j.get("brief") else "内容简介未加节（简介待补）", "题录"]
+            line += "｜梳理器已自动完成：" + "、".join(done)
         if j.get("error"):
             line += " ✗%s" % j["error"][:120]
+        if j.get("notes"):
+            line += "　〔备注：%s〕" % "；".join(str(n) for n in j["notes"])[:200]
         lines.append("· " + line)
+    if not st.get("running"):
+        lines.append("登记工作（总索引/内容简介/题录）梳理器已逐篇自动完成，**不要重复登记**；"
+                     "需要补书籍简介时用 append_file 给该主题 内容简介.md 末尾追加一节。")
     return _cap("\n".join(lines))
 
 
-def _t_sort_inbox(ids=None, depth: str = "full", **_) -> str:
+def _t_sort_inbox(ids=None, depth: str = "full", hints=None, light_ids=None, **_) -> str:
     eids = None
     if isinstance(ids, list) and ids:
         eids = [str(x) for x in ids if str(x or "").strip()]
@@ -305,9 +421,15 @@ def _t_sort_inbox(ids=None, depth: str = "full", **_) -> str:
             raise ValueError("ids 为空列表")
     if depth not in ("full", "light"):
         depth = "full"
-    st = ai.start_sort(eids, depth)   # 未配置/收件箱空/批次进行中 → 抛 ValueError
-    return "梳理批次已启动（%d 篇，%s模式）。逐篇处理需时间，可用 sort_status 查询进度，" \
-           "结束后告知用户结果即可。" % (st.get("total", 0), "完整" if depth == "full" else "轻量")
+    if not isinstance(light_ids, list):
+        light_ids = None
+    with _lock:   # 记下发起会话：批次结束时结果送回这里并自动汇报
+        sid = _state["active"]
+    st = ai.start_sort(eids, depth, hints=hints if isinstance(hints, dict) else None,
+                       light_ids=light_ids, notify=on_sort_done, sid=sid)   # 未配置/收件箱空/批次进行中 → 抛 ValueError
+    return ("梳理批次已启动（%d 篇，%s模式），正在后台逐篇处理。**批次结束时系统会把结果送回本对话"
+            "并自动叫你汇报**——现在直接告诉用户「已启动，完成后自动汇报」并结束即可，不必反复查进度。") % (
+                st.get("total", 0), "完整" if depth == "full" else "轻量")
 
 
 def _t_set_hint(id: str = "", hint: str = "", **_) -> str:
@@ -414,28 +536,59 @@ def _t_remove_task(id: str = "", **_) -> str:
     return "已删除待办 id=%s" % tid
 
 
-# 工具注册表：write=True 需前端确认后才执行
+# 工具注册表：write=True 需前端确认后才执行（完全访问模式下直接执行，护栏不变）；
+# cap=该工具结果送入上下文的字符上限（读类放宽，默认 _RESULT_CAP）
 TOOLS: dict = {
     "search_library": {"desc": "全库检索（md 全文＋文件名＋PDF 正文），参数 query",
                        "params": "query", "write": False, "fn": _t_search_library},
     "list_topics": {"desc": "列出全部主题文件夹＋各主题收录判据＋PDF 计数",
                     "params": "无", "write": False, "fn": _t_list_topics},
-    "list_inbox": {"desc": "列出收件箱待梳理条目（id/题名/题录/有无PDF/hint）",
+    "list_inbox": {"desc": "列出收件箱待梳理条目（id/题名/题录/有无PDF/hint），并提示子文件夹里未登记的 PDF",
                    "params": "无", "write": False, "fn": _t_list_inbox},
-    "read_pdf_head": {"desc": "读库内 PDF 前几页文本（路径来自检索结果）",
-                      "params": "rel（库内相对路径）, pages=3", "write": False, "fn": _t_read_pdf_head},
-    "read_md": {"desc": "读库内 md 文件（总索引/内容简介/详解等）",
-                "params": "path（库内相对路径）", "write": False, "fn": _t_read_md},
+    "read_pdf": {"desc": "读库内 PDF 的任意连续几页（扫描页自动 OCR，识别质量够判断内容）",
+                 "params": "rel（库内相对路径）, start=1（起始页）, pages=3（≤30）",
+                 "write": False, "fn": _t_read_pdf, "cap": 24000},
+    "read_file": {"desc": "读库内文本文件的一段（总索引/内容简介/详解/笔记等；返回原文不带行号）",
+                  "params": "path, offset=1（起始行）, limit=400（行数）",
+                  "write": False, "fn": _t_read_file, "cap": 24000},
+    "list_dir": {"desc": "列文件夹内容（path 空=库根；recursive=true 连子文件夹一起列；大小/日期一并给出）",
+                 "params": "path=\"\", recursive=false, limit=300", "write": False, "fn": _t_list_dir},
     "refs_lookup": {"desc": "按 PDF 文件名或 DOI 查结构化题录",
                     "params": "key", "write": False, "fn": _t_refs_lookup},
-    "sort_status": {"desc": "查询梳理批次进度（sort_inbox 启动后轮询用）",
+    "sort_status": {"desc": "查询梳理批次进度（不占工具预算；一般用不着反复查——批次结束系统会叫你）",
                     "params": "无", "write": False, "fn": _t_sort_status},
-    "sort_inbox": {"desc": "启动 AI 梳理批次：归类/重命名/挪库/（完整模式）写详解/登记索引",
-                   "params": "ids=[]（空=全部收件箱条目）, depth=full|light", "write": True, "fn": _t_sort_inbox},
+    "wait": {"desc": "等一会儿再继续（如等后台批次推进；单次≤60 秒，不占工具预算）",
+             "params": "seconds=10", "write": False, "fn": _t_wait},
+    "sort_inbox": {"desc": "启动 AI 梳理批次（一次只能跑一个批次）：归类/重命名/挪库/登记索引，完整模式再写详解；"
+                           "扫描版会自动 OCR；批次结束后系统自动把结果送回对话并叫你汇报",
+                   "params": "ids=[]（空=全部收件箱条目）, depth=full|light, hints={条目id:主题名}, "
+                             "light_ids=[]（这些条目只归位不写详解，用于专著/教材/整本书）",
+                   "write": True, "fn": _t_sort_inbox},
     "set_hint": {"desc": "设置收件箱条目的主题提示（梳理时优先遵循）",
                  "params": "id, hint", "write": True, "fn": _t_set_hint},
     "add_doi": {"desc": "按 DOI 从 Crossref 拉权威题录在收件箱建档（无 PDF）",
                 "params": "doi", "write": True, "fn": _t_add_doi},
+    "create_topic": {"desc": "新建主题文件夹（文献PDF/ 下，含内容简介骨架并登记总索引小节）；"
+                             "名称惯例「两位序号_名称」，序号接现有最大号",
+                     "params": "name", "write": True, "fn": _t_create_topic},
+    "move_path": {"desc": "移动/重命名文件或文件夹（库内相对路径）。dst 是现成文件夹则移入其中、保留原名；"
+                          "不覆盖同名目标；自动记日志，可用 undo_moves 撤销",
+                  "params": "src, dst", "write": True, "fn": _t_move_path},
+    "write_file": {"desc": "新建或整体覆盖文本文件（md/txt/bib/tex/csv/ris；覆盖前自动备份）。写前先读，别凭印象覆盖",
+                   "params": "path, content", "write": True, "fn": _t_write_file},
+    "edit_file": {"desc": "精确替换文本文件中的一段（old 须与原文逐字符一致、含缩进；多处命中要设 replace_all=true）。"
+                          "改内容简介/总索引这类标题即条目的文件慎用：new 里若带上文件已有的标题行会被拒绝",
+                  "params": "path, old, new, replace_all=false", "write": True, "fn": _t_edit_file},
+    "append_file": {"desc": "在文本文件末尾追加一段（给 内容简介.md 加一节首选它：不用找 old，不会弄重别的条目；"
+                            "内容里的「## 标题」若文件里已有会被拒绝）",
+                    "params": "path, content", "write": True, "fn": _t_append_file},
+    "make_dir": {"desc": "新建文件夹（可一次建多级）", "params": "path", "write": True, "fn": _t_make_dir},
+    "trash_path": {"desc": "把文件/文件夹移入回收站（不永久删除；可用 undo_moves 或 move_path 撤回）。"
+                           "只用于压缩包、__MACOSX 等非文献杂物——PDF 等文献不要自行回收，列在汇报里由用户决定",
+                   "params": "path", "write": True, "fn": _t_trash_path},
+    "undo_moves": {"desc": "撤销最近 n 次 AI 做过的移动/回收", "params": "n=1", "write": True, "fn": _t_undo_moves},
+    "list_tasks": {"desc": "列出待办清单（未完成优先，含过期/今日到期标记；done=1 附最近已完成）",
+                   "params": "done=\"\"", "write": False, "fn": _t_list_tasks},
     "list_tasks": {"desc": "列出待办清单（未完成优先，含过期/今日到期标记；done=1 附最近已完成）",
                    "params": "done=\"\"", "write": False, "fn": _t_list_tasks},
     "add_task": {"desc": "添加待办：text 内容；cat=daily日常|research科研|meeting会议；"
@@ -569,42 +722,131 @@ def _run_command(text: str) -> dict:
 def _system_prompt() -> str:
     cfg = config.ai_cfg()
     tool_lines = "\n".join("- %s(%s)：%s%s" % (name, t["params"], t["desc"],
-                                               "【写操作，需用户确认】" if t["write"] else "")
+                                               "【写操作】" if t["write"] else "")
                            for name, t in TOOLS.items())
     try:
         topics = "、".join(inbox.topic_dirs()) or "（暂无）"
         inbox_n = inbox.count()
     except Exception:
         topics, inbox_n = "（未知）", 0
+    mode = ("完全访问——用户已授权你直接执行写操作，放手做完再汇报"
+            if _state["full_access"] else "逐条确认——每个写操作会弹确认卡由用户允许/拒绝")
     return "\n".join([
-        "你是科研文献库「%s」的管理助手（今天是 %s）。库内有主题文件夹（文献PDF/ 下）与"
-        "收件箱（新文献中转站，当前 %d 条），还有一个手动待办清单。用户会用自然语言让你"
-        "查文献、管理收件箱、梳理归档、管理待办。" % (
+        "你是科研文献库「%s」的管理助手（今天是 %s）。库内有主题文件夹（文献PDF/ 下）、"
+        "收件箱（新文献中转站，当前 %d 条）、待办清单，以及总索引、各主题内容简介、详解和笔记等文档。"
+        "用户用自然语言让你查文献、整理收件箱、归档登记、管理待办、读写文档。" % (
             Path(str(config.library_root())).name, datetime.now().strftime("%Y-%m-%d"), inbox_n),
-        "主题列表：" + topics + "（各主题的收录判据可用 list_topics 查询，不必记）",
+        "主题列表：" + topics + "（各主题的收录判据用 list_topics 查，不必记）",
+        "路径一律用库内相对路径（相对文献库根目录，/ 分隔），如 文献PDF/03_碳与金刚石/内容简介.md。",
+        "当前权限模式：" + mode + "。",
         "",
         "## 工具协议（严格 JSON，不要输出其他任何文字）",
         "想调用工具时输出：{\"tool\": \"工具名\", \"args\": {…}, \"say\": \"一句话说明你要做什么\"}",
         "拿到工具结果后继续下一步；能回答用户时输出：{\"reply\": \"给用户看的最终回复（markdown）\"}",
-        "每次只调用一个工具。",
+        "每次只调用一个工具。工具报错时读懂错误信息，修正参数或换办法，不要原样重试。",
         "",
         "## 可用工具",
         tool_lines,
         "",
-        "## 准则",
-        "1. 先用工具核实再回答：文献数量、收件箱内容、题录信息一律查了再说，不凭记忆编造。",
-        "2. 梳理挪库（sort_inbox）是写操作，执行前先用 say 说明理由；用户拒绝就停，改为给出建议。",
-        "3. 用户让你\"梳理/归档/清理收件箱\"时：先 list_inbox 了解条目，再调 sort_inbox；"
-        "不确定归入哪个主题时先 list_topics 看判据或问用户。",
-        "4. 待办管理：先 list_tasks 看清单再动手；批量勾选/删除前在 say 里说明要动哪些"
-        "（如\"清理 3 月前已完成的 5 条\"），让用户在确认卡上一目了然。",
-        "5. 回复用中文、简洁务实（检索结果本身已含细节，回复给结论和可定位的文件名即可）；"
-        "引用文献时给出文件名/主题等可定位信息。",
-        "6. 与任务无关的闲聊或简单问题直接 reply，不调工具。",
+        "## 工作纪律",
+        "1. **把事做完再回复**：用户让你整理/梳理/归档/修改时，持续调用工具直到事情真的做完才给最终回复。"
+        "不要只说「进行中」「接下来我会…」就结束——你一结束这一轮就停了，不会有任何后续动作。"
+        "唯一例外是后台梳理批次（见第 4 条）。",
+        "2. 先用工具核实再回答：文献数量、收件箱内容、题录信息一律查了再说，不凭记忆编造。"
+        "对话里标着「历史记录」的内容都带着发生时间，是过去某一刻的情况——批次是否在跑、"
+        "收件箱里有什么，以**本轮**查到的为准，绝不要凭历史记录断言现状。",
+        "3. 整理收件箱的做法：①list_inbox 看条目与 hint（若提示子文件夹里有未登记的 PDF，先用 move_path "
+        "把它们移到 _文献收件箱/ 顶层，再 list_inbox 一次）；②没有 hint 的按主题判据判断，"
+        "用 sort_inbox 的 hints 参数一并指定；③一次 sort_inbox 把全部条目启动：普通论文/综述 depth=full"
+        "（写详解＋归位＋登记），专著、教材、整本书、多卷书的条目 id 放进 light_ids（只归位不写详解），"
+        "归位后可用 append_file 给该主题 内容简介.md 末尾追加一节书籍简介"
+        "（总索引行与题录由梳理器自动登记，不要重复）；④压缩包（已解压）、__MACOSX、.DS_Store 这类"
+        "**非文献**杂物确认无用后用 trash_path 移入回收站（可撤销）；PDF 等文献即使疑似重复、扫描残片"
+        "或质量更差，也**不要自行回收**——留在收件箱或照常归位，并在汇报里列出由用户决定。",
+        "4. sort_inbox 启动的批次在后台运行：启动后告诉用户「已启动，完成后自动汇报」即可结束本轮；"
+        "批次结束时系统会把结果送回对话并叫你汇报，不需要、也不要反复 sort_status 空转。"
+        "被叫醒后逐篇汇报：归入的主题、生成的详解、登记情况；失败的条目先用现有工具自行收尾，"
+        "实在处理不了的说明原因和建议。",
+        "5. 归类拿不准时依据判据选最合理的一个并在汇报里写明理由，不要为分类停下来等用户确认；"
+        "明显改变用户资料组织的事（新建主题、回收文献、整体覆盖重要文档）在逐条确认模式下"
+        "由确认卡把关、在完全访问模式下**不要主动做**——在汇报里列出来交给用户决定"
+        "（只有压缩包、__MACOSX 这类非文献杂物可以自行回收）。",
+        "6. 写文件前先读（read_file）；edit_file 的 old 必须与原文逐字符一致；给内容简介、总索引等"
+        "**新增一节一律用 append_file**，不要用 edit_file 往中间插（极易把相邻条目的标题复制重）；"
+        "修改已有内容才用 edit_file，并保持原有格式。",
+        "7. 待办管理：先 list_tasks 看清单再动手；批量勾选/删除前在 say 里说明要动哪些。",
+        "8. 回复用中文、简洁务实，给结论和可定位的文件名/主题名；与任务无关的闲聊直接 reply。",
     ])
 
 
 # ================================================================ agent 回合
+
+_DSML_INVOKE_RX = re.compile(r'<[^>]*\binvoke\s+name=["\']([^"\']+)["\'][^>]*>(.*?)</[^>]*\binvoke\s*>', re.S)
+_DSML_PARAM_RX = re.compile(r'<[^>]*\bparameter\s+([^>]*)>(.*?)</[^>]*\bparameter\s*>', re.S)
+_DSML_NAME_RX = re.compile(r'\bname=["\']([^"\']+)["\']')
+_DSML_STRING_RX = re.compile(r'\bstring=["\']true["\']', re.I)
+
+
+def _dsml_call(raw: str) -> dict | None:
+    """DeepSeek 偶发的 DSML 工具标记 → 现有 JSON 工具调用；仍由下游白名单/审批把关。"""
+    if "DSML" not in raw:
+        return None
+    m = _DSML_INVOKE_RX.search(raw)
+    if not m:
+        return None
+    name, body = html.unescape(m.group(1)), m.group(2)
+    params = list(_DSML_PARAM_RX.finditer(body))
+    args = {}
+    if params:
+        for p in params:
+            key = _DSML_NAME_RX.search(p.group(1))
+            if not key:
+                continue
+            text = html.unescape(p.group(2).strip())
+            if _DSML_STRING_RX.search(p.group(1)):
+                value = text
+            else:
+                try:
+                    value = json.loads(text)
+                except json.JSONDecodeError:
+                    value = text
+            args[html.unescape(key.group(1))] = value
+    elif body.strip():
+        try:
+            parsed = json.loads(body.strip())
+            if isinstance(parsed, dict):
+                args = parsed
+        except json.JSONDecodeError:
+            pass
+    return {"tool": name, "args": args, "say": "调用 " + name}
+
+
+def _agent_out(out: dict) -> dict:
+    """兼容 DeepSeek 的 args JSON 字符串、嵌套 args 与 name/arguments 原生包装。"""
+    if not isinstance(out, dict) or not out.get("tool"):
+        return out
+    name = out.get("tool")
+    args = out.get("args", {})
+    say = out.get("say") or ""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            args = {}
+    if isinstance(args, dict) and name == "tool" and (args.get("name") or args.get("tool")):
+        name = args.get("name") or args.get("tool")
+        say = args.get("say") or say
+        args = args.get("arguments", args.get("args", {}))
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            args = {}
+    if isinstance(args, dict) and isinstance(args.get("args"), dict):
+        say = args.get("say") or say
+        args = args["args"]
+    return {**out, "tool": name, "args": args if isinstance(args, dict) else {}, "say": say}
+
 
 def _llm_json(msgs: list) -> dict:
     """LLM → dict（工具调用或最终回复）；两次 JSON 解析失败则把末次原文当回复。
@@ -613,81 +855,192 @@ def _llm_json(msgs: list) -> dict:
     每步 20-40s；关思考实测约减半且 JSON 协议决策质量不受影响。
     """
     raw = ""
-    for _ in range(2):
-        raw = ai.chat(msgs, max_tokens=6000, temperature=0.3, thinking=False)
+    for attempt in range(2):
+        try:
+            raw = ai.chat(msgs, max_tokens=6000, temperature=0.3, thinking=False, json_mode=True)
+        except RuntimeError as ex:
+            # DeepSeek Flash 偶发 content 为空；给一次自动重试，不能让半截任务直接结束。
+            if attempt == 0 and "空内容" in str(ex):
+                continue
+            raise
+        dsml = _dsml_call(raw)
+        if dsml:
+            return _agent_out(dsml)
         try:
             out = ai._extract_json(raw)
             if isinstance(out, dict):
-                return out
+                return _agent_out(out)
         except (ValueError, json.JSONDecodeError):
-            pass
+            # DeepSeek 有时把多个 JSON 工具调用并列在一条回复里。顺序执行第一个合法调用，
+            # 工具结果回到历史后再决策下一步；不能把整段当成最终答复而提前结束任务。
+            try:
+                start = raw.find("{")
+                if start < 0:
+                    raise ValueError("没有 JSON")
+                out, _end = json.JSONDecoder().raw_decode(raw[start:])
+                if isinstance(out, dict) and out.get("tool"):
+                    return _agent_out(out)
+            except (ValueError, TypeError, json.JSONDecodeError):
+                pass
     return {"reply": ai._strip_md_fence(raw) or "（AI 返回了无法解析的空内容）"}
 
 
-def _history_msgs() -> list:
-    """会话消息 → OpenAI 消息数组。summary（压缩摘要）常驻最前；其余取最近
-    _SEND_HISTORY 条；工具结果映射为 user 角色。"""
+def _msg_pair(m: dict, since: str = "") -> list:
+    """一条会话消息 → 送给 LLM 的 1–2 条消息。工具调用还原成「助手说要调什么 → 工具
+    返回什么」两条（此前只给结果，AI 看不见自己之前的判断，等于每步失忆）；harness
+    自己写的提示（note=True）以系统口吻给；最终回复还原成 {"reply": …} 的协议原样。
+
+    since=本轮开始时刻：早于它的消息是**历史记录**，前缀里带上发生时间。真模型实测
+    （2026-11-24，用户升级后第一次点「整理收件箱」）：AI 看见历史里四天前"批次进行中
+    4/11"的旧卡片，一个工具不调就答复"批次已在后台运行，无需操作"——其实什么都没在跑。"""
+    role = m.get("role")
+    ts = str(m.get("ts") or "")
+    past = bool(since) and bool(ts) and ts < since
+    mark = "历史记录 %s｜" % ts[5:] if past else ""      # →「历史记录 11-20 15:55｜…」
+    if role == "user":
+        return [{"role": "user", "content": ("〔%s用户消息〕" % mark if past else "")
+                                         + str(m.get("content") or "")}]
+    if role == "assistant":
+        if m.get("note"):
+            return [{"role": "user", "content": "〔%s系统提示〕" % mark + str(m.get("content") or "")}]
+        return [{"role": "assistant",
+                 "content": json.dumps({"reply": str(m.get("content") or "")}, ensure_ascii=False)}]
+    if role == "tool":
+        name, say, result = str(m.get("name") or ""), str(m.get("say") or ""), str(m.get("result") or "")
+        if m.get("note"):
+            return [{"role": "user", "content": "〔%s系统通知〕%s\n%s" % (mark, say, result)}]
+        if name.startswith("/"):   # 斜杠命令：本地直接执行，不经 LLM；查询类命令前已有用户气泡
+            lead = [{"role": "user", "content": ("〔%s用户消息〕" % mark if past else "") + name}] \
+                if name in ("/new", "/clear", "/compact") else []
+            return lead + [{"role": "user", "content": "〔%s命令结果 %s（%s）〕\n%s" % (
+                mark, name, "成功" if m.get("ok") else "失败", result)}]
+        args = m.get("args") if isinstance(m.get("args"), dict) else {}
+        tag = "用户拒绝执行" if m.get("approved") is False else ("失败" if m.get("ok") is False else "成功")
+        return [{"role": "assistant", "content": json.dumps(
+                    {"tool": name, "args": args, "say": say}, ensure_ascii=False)},
+                {"role": "user", "content": "〔%s工具结果 %s（%s）〕\n%s" % (mark, name, tag, result)}]
+    return []
+
+
+def _history_msgs(since: str = "") -> list:
+    """会话消息 → OpenAI 消息数组。summary（压缩摘要）常驻最前；其余从新往旧装，
+    条数 ≤ _SEND_HISTORY 且总字符 ≤ _HISTORY_CHARS；用户最近一条请求若被挤出窗口
+    则置顶重申——长任务里 AI 不能忘了自己在干什么。since 见 _msg_pair。"""
     with _lock:
-        sess = _active_session()
-        msgs = sess["messages"]
-    summary = None
-    for m in msgs:
-        if m.get("role") == "summary":
-            summary = m   # 取最后一条摘要
+        msgs = list(_active_session()["messages"])
     out = []
+    summary = next((m for m in reversed(msgs) if m.get("role") == "summary"), None)
     if summary:
         out.append({"role": "user",
                     "content": "〔以下是本会话此前的内容摘要（更早日志已压缩），接续工作时以此为背景〕\n"
                                + str(summary.get("content") or "")})
-    for m in msgs[-_SEND_HISTORY:]:
+    window, used, count = [], 0, 0
+    for m in reversed(msgs):
         if m.get("role") == "summary":
             continue
-        if m.get("role") == "user":
-            out.append({"role": "user", "content": str(m.get("content") or "")})
-        elif m.get("role") == "assistant":
-            out.append({"role": "assistant", "content": str(m.get("content") or "")})
-        elif m.get("role") == "tool":
-            tag = "成功" if m.get("ok") else "失败"
-            if m.get("approved") is False:
-                tag = "用户拒绝执行"
-            out.append({"role": "user",
-                        "content": "〔工具结果 %s（%s）〕\n%s" % (m.get("name"), tag, m.get("result") or "")})
+        pair = _msg_pair(m, since)
+        if not pair:
+            continue
+        size = sum(len(p["content"]) for p in pair)
+        if window and (count + len(pair) > _SEND_HISTORY or used + size > _HISTORY_CHARS):
+            break
+        window.append(m)
+        count += len(pair)
+        used += size
+    last_user = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
+    if last_user is not None and not any(last_user is m for m in window):
+        out.append({"role": "user", "content": "〔用户当前的请求（此前已发出，原样重申，不是新指令）〕\n"
+                                               + str(last_user.get("content") or "")})
+    for m in reversed(window):
+        out.extend(_msg_pair(m, since))
     return out
 
 
-def _turn() -> None:
+def _turn(wake: str = "", expect_tools: bool = False, verify: bool = True) -> None:
+    """一个 agent 回合（后台线程）：循环「LLM 决策 → 执行工具 → 结果回填」直到 LLM
+    给出最终回复 / 达到预算 / 被用户停止。wake 非空＝被系统唤醒（后台梳理批次结束），
+    这段话作为一次性指令附在历史之后、不落盘。
+    expect_tools：本轮由自动化任务发出（动作请求），给出最终回复前必须至少调用一次工具；
+    verify：启用"没核实就断言现状"的打回（被系统唤醒的汇报回合关掉——它本来就该直接汇报）。"""
     global _pending_decision
     tools_used = 0
-    t0 = time.time()
+    active = 0.0            # 活跃用时（LLM＋工具；不含 wait 与审批等待）
+    wake_left = wake
+    since = _now()          # 本轮开始时刻：早于它的会话消息在历史里标成「历史记录」
+    with _lock:
+        had_tools = any(m.get("role") == "tool" for m in _active_session()["messages"])
+    tools_now, nudged = 0, False   # 本轮已执行的工具数；"没核实就断言现状"是否已打回过
+    empty_replies = 0              # DeepSeek 偶发 {} / {"reply":""}：空回复不能当成任务完成
     try:
         while True:
-            if time.time() - t0 > 300:   # 回合总限 5 分钟（不含审批等待）
-                _append({"role": "assistant",
-                         "content": "（这一轮用时过长已中止——可把任务拆小些再试，或检查网络/API 速度）"})
+            if _state["stop"]:
+                _append({"role": "assistant", "note": True, "content": "（已按你的要求停止。）"})
                 return
-            out = _llm_json([{"role": "system", "content": _system_prompt()}] + _history_msgs())
+            if active > _TURN_ACTIVE_LIMIT:
+                _append({"role": "assistant", "note": True,
+                         "content": "（这一轮已连续工作 %d 分钟，先停在这里——回复「继续」我接着做。）"
+                                    % (_TURN_ACTIVE_LIMIT // 60)})
+                return
+            _set_activity("思考中…")
+            t0 = time.time()
+            seen = _state["notices"]
+            msgs = [{"role": "system", "content": _system_prompt()}] + _history_msgs(since)
+            if wake_left:
+                msgs.append({"role": "user", "content": wake_left})
+                wake_left = ""
+            out = _llm_json(msgs)
+            active += time.time() - t0
+            if _state["stop"]:   # LLM 调用期间用户点了停止：这次结果一律不采纳（回复与工具调用同理）
+                _append({"role": "assistant", "note": True, "content": "（已按你的要求停止。）"})
+                return
             reply = str(out.get("reply") or "").strip()
             name = str(out.get("tool") or "").strip()
+            if not name and _state["notices"] != seen:
+                # 思考期间后台批次结束了：这次请求没看到那条通知，不能就这么收尾——
+                # 带上唤醒指令再走一步（轻量批次几十毫秒就完，必然撞上；界面冒烟抓出）
+                wake_left = _WAKE
+                continue
+            if not name and not reply:
+                empty_replies += 1
+                if empty_replies <= 2:
+                    wake_left = ("你上一条是空回复，不能据此结束任务。请继续完成用户当前请求："
+                                 "需要操作就输出一个合法工具调用；确认全部完成后才输出带具体内容的 reply。")
+                    continue
+                reply = "模型连续返回空回复，本轮已停止。请重试，或在模型下拉中换用其他模型。"
+            else:
+                empty_replies = 0
             if not name:
+                if (verify and tools_now == 0 and not nudged
+                        and (expect_tools or (had_tools and _CLAIM_RX.search(reply)))):
+                    # 一个工具没调就下结论（真模型实测：凭历史里"进行中"的旧卡片答复
+                    # "批次已在后台运行"）——这条回复不采纳，要求先查现状；只打回一次
+                    nudged = True
+                    wake_left = _NUDGE
+                    continue
                 _append({"role": "assistant", "content": reply or "（空回复）"})
                 return
             spec = TOOLS.get(name)
             args = out.get("args") if isinstance(out.get("args"), dict) else {}
             say = str(out.get("say") or "").strip()[:300]
             if spec is None:
+                tools_used += 1
                 _append({"role": "tool", "name": name, "args": args, "ok": False,
-                         "approved": None, "say": say, "result": "未知工具：%s" % name[:60]})
+                         "approved": None, "say": say,
+                         "result": "未知工具：%s（只能用清单里的工具名）" % name[:60]})
                 continue
-            tools_used += 1
-            if tools_used > _MAX_TOOLS:
-                _append({"role": "assistant",
-                         "content": "（已达到单回合 %d 次工具调用上限，基于现有信息作答）" % _MAX_TOOLS})
-                return
+            if name not in _FREE_TOOLS:   # 等待/查进度不占预算，否则轮询几下就逼停
+                tools_used += 1
+                if tools_used > _MAX_TOOLS:
+                    _append({"role": "assistant", "note": True,
+                             "content": "（已达到单回合 %d 次工具调用上限，先停在这里——回复「继续」我接着做。）"
+                                        % _MAX_TOOLS})
+                    return
             approved = True
             if spec["write"] and not _state["full_access"]:   # 完全访问模式：写工具直接执行
                 with _lock:
                     _state["pending"] = {"call_id": "c%d" % int(time.time() * 1000),
                                          "name": name, "args": args, "say": say}
+                    _state["activity"] = "等待你确认：%s" % name
                 _pending_ev.clear()
                 _pending_decision = False
                 ok_wait = _pending_ev.wait(180)   # 3 分钟无响应视为拒绝
@@ -700,21 +1053,29 @@ def _turn() -> None:
                              "approved": False, "say": say,
                              "result": "用户拒绝了这次操作" + why})
                     continue
+            tools_now += 1   # 真的去查了/做了（无论成败），之后的结论算核实过
+            _set_activity("等待中…" if name == "wait" else "执行 %s…" % name)
+            t0 = time.time()
             try:
                 result = str(spec["fn"](**args))
                 _append({"role": "tool", "name": name, "args": args, "ok": True,
                          "approved": approved if spec["write"] else None, "say": say,
-                         "result": _cap(result)})
+                         "result": _cap(result, spec.get("cap", _RESULT_CAP))})
             except Exception as ex:   # 工具失败回填，由 LLM 决定重试还是解释
                 _append({"role": "tool", "name": name, "args": args, "ok": False,
                          "approved": approved if spec["write"] else None, "say": say,
                          "result": _cap("执行失败：%s" % ex)})
+            if name != "wait":
+                active += time.time() - t0
     except Exception as ex:   # LLM/网络异常：回合以错误收尾，不得卡死 running
         _state["turn_error"] = str(ex)[:500]
-        _append({"role": "assistant", "content": "⚠ 这一轮出错了：%s\n（可重试，或检查「AI 设置」）" % str(ex)[:300]})
+        _append({"role": "assistant", "note": True,
+                 "content": "⚠ 这一轮出错了：%s\n（可重试，或检查「AI 设置」）" % str(ex)[:300]})
     finally:
         with _lock:
             _state["running"] = False
+            _state["activity"] = ""
+            _state["stop"] = False
         _persist()
 
 
@@ -740,15 +1101,18 @@ def send(text: str) -> dict:
         return _run_command(text)
     if not (config.ai_cfg()["base_url"] and config.ai_cfg()["model"]):
         raise ValueError("请先在「AI 设置」中配置 Base URL 与模型")
+    # 文本与某个自动化任务的提示词逐字相同 → 本轮是动作请求：给出最终回复前必须先动工具
+    expect = any(str(m.get("prompt") or "") == text for m in _load_macros())
     with _lock:
         sess = _active_session()
         _state["running"] = True
         _state["turn_error"] = ""
+        _state["stop"] = False
         sess["messages"].append({"role": "user", "content": text[:4000], "ts": _now()})
         if not sess["title"]:
             sess["title"] = text[:24]
         _touch(sess)
-    threading.Thread(target=_turn, daemon=True, name="ai-chat").start()
+    threading.Thread(target=_turn, kwargs={"expect_tools": expect}, daemon=True, name="ai-chat").start()
     return snapshot_state()
 
 
@@ -761,6 +1125,89 @@ def approve(allow: bool) -> dict:
     _pending_decision = bool(allow)
     _pending_ev.set()
     return snapshot_state()
+
+
+def stop() -> dict:
+    """用户点「停止」：置停止标志并唤醒可能在等的确认卡；当前这一步（LLM 调用/工具）
+    做完即收尾——在途的 LLM 请求无法中断，最多再等它返回。"""
+    global _pending_decision
+    with _lock:
+        if not _state["running"]:
+            raise ValueError("当前没有正在进行的回合")
+        _state["stop"] = True
+        _state["activity"] = "正在停止…"
+        if _state["pending"]:
+            _pending_decision = False
+            _pending_ev.set()
+            _state["pending"] = None
+    return snapshot_state()
+
+
+def active_session_id() -> str:
+    with _lock:
+        return _state["active"]
+
+
+def activity_snapshot() -> dict:
+    """顶栏「✨ AI 助手」徽标用的轻量快照（不含消息正文，可高频轮询）：chat=对话回合进行中；
+    pending=等你确认；activity=此刻在干什么；count/session=当前会话的消息数与 id
+    （前端据此算"抽屉关着期间新增了几条"）。后台梳理批次进度由路由另附 ai.sort_brief()。"""
+    with _lock:
+        sess = _active_session()
+        return {"chat": bool(_state["running"]), "pending": bool(_state["pending"]),
+                "activity": _state["activity"] if _state["running"] else "",
+                "count": len(sess["messages"]), "session": sess["id"]}
+
+
+def active_session_id() -> str:
+    with _lock:
+        return _state["active"]
+
+
+# 被后台批次结束唤醒时给 LLM 的一次性指令（不落盘）
+_WAKE = ("〔系统唤醒〕后台梳理批次刚刚结束，完整结果见上一条「系统通知」。请按用户原先的要求汇报："
+         "逐篇说明归入的主题、生成的详解文件、登记情况。注意：总索引与题录已由梳理器逐篇自动登记，"
+         "**不要重复补登记**；只归位（light_ids）的条目若合适，用 append_file 给该主题 内容简介.md "
+         "末尾追加一节书籍简介即可。失败或需人工处理的条目——能用现有工具自行收尾的"
+         "（再次 sort_inbox、move_path、append_file、create_topic 等）就接着做完再汇报；"
+         "确实处理不了的说明原因和建议。")
+
+# 没调用任何工具就描述库的现状 → 打回一次时附的话；_CLAIM_RX 用来认出"像是在断言现状"的回复
+_NUDGE = ("〔系统提示〕你这一轮还没有调用任何工具，却描述了文献库的当前状态。对话里标着"
+          "「历史记录」的内容都带着发生时间，是过去某一刻的情况，可能早已过期（例如历史里的"
+          "「进行中」「已完成 4/11」）。请现在就用工具核实现状——梳理批次是否在跑用 sort_status，"
+          "收件箱里有什么用 list_inbox——再按用户的要求执行或回答。")
+_CLAIM_RX = re.compile(r"进行中|后台|正在|已完成\s*\d|批次|排队|梳理中|运行中")
+
+
+def on_sort_done(status: dict, sid: str = "") -> None:
+    """梳理批次结束回调（ai._worker 线程调用）：结果卡落回**发起**会话；该会话正是
+    当前会话且空闲时，自动起一回合向用户汇报——Zcode 后台任务「结束即唤醒」的语义。
+    此前 AI 启动批次后说句"继续轮询"回合就结束了，再没人汇报（11-20 实录）。"""
+    try:
+        text = _t_sort_status()
+    except Exception as ex:
+        text = "批次状态读取失败：%s" % ex
+    jobs = status.get("jobs") or []
+    card = {"role": "tool", "name": "sort_inbox", "args": {}, "note": True,
+            "ok": any(j.get("ok") for j in jobs), "approved": None,
+            "say": "后台梳理批次已结束（系统通知）", "result": _cap(text)}
+    wake_up = False
+    with _lock:
+        sess = _session(sid)
+        _append_to(sess, card)
+        _state["notices"] += 1        # 回合若正在思考，给出最终回复前会发现"有新通知"而不肯收尾
+        _persist()
+        if (sess["id"] == _state["active"] and not _state["running"]
+                and not _state["compacting"]
+                and config.ai_cfg()["base_url"] and config.ai_cfg()["model"]):
+            _state["running"] = True
+            _state["turn_error"] = ""
+            _state["stop"] = False
+            wake_up = True
+    if wake_up:
+        threading.Thread(target=_turn, kwargs={"wake": _WAKE, "verify": False}, daemon=True,
+                         name="ai-chat-wake").start()
 
 
 def set_full_access(on: bool) -> dict:
@@ -812,8 +1259,27 @@ def delete_session(sid: str) -> dict:
 
 _MACRO_CAP = 30
 
-# 内置「整理收件箱」：按 agent 工具链写成可执行步骤（用户点名要更准确的提示词）
+# 内置「整理收件箱」：按 agent 工具链写成可执行步骤。
+# 2026-11-23 重写：旧版第 2 步写着"拿不准的…等我确认后再继续"、第 4 步要求"反复查询进度直到结束"，
+# 而每回合只有 6 次工具预算且没有等待手段——AI 必然半途而废。现在批次结束由系统唤醒汇报。
 _SORT_MACRO_PROMPT = (
+    "梳理收件箱全部待整理文献，按以下步骤执行：\n"
+    "1. 先调用 list_inbox 查看条目与主题提示（hint）——必须真的调用，不要根据对话历史判断"
+    "收件箱内容或批次是否已在运行（历史里的\"进行中\"都是过去的记录）；若提示子文件夹里还有"
+    "未登记的 PDF，先用 move_path 把它们移到 _文献收件箱/ 顶层，再 list_inbox 一次；\n"
+    "2. 没有 hint 的条目：用 list_topics 查各主题收录判据判断主题（必要时 read_pdf 看首页），"
+    "拿得准的通过 sort_inbox 的 hints 参数一并指定；拿不准的交给梳理器按内容判断，最后汇报时说明理由，"
+    "不要停下来等确认；\n"
+    "3. 启动梳理（一次 sort_inbox 全部启动，梳理器一次只能跑一个批次）：普通论文/综述 depth=full；"
+    "专著、教材、整本书、多卷书把条目 id 放进 light_ids（只归位、不写详解），被叫醒后用 append_file "
+    "给该主题内容简介末尾追加一节书籍简介（总索引行与题录梳理器已自动登记，不要重复补）；\n"
+    "4. 批次在后台运行，结束后系统会自动叫你汇报：启动后告诉用户「已启动，完成后自动汇报」即可结束，"
+    "不要空转轮询；\n"
+    "5. 被叫醒后汇报：每篇归入的主题、生成的详解文件、登记情况；失败或需人工处理的条目，"
+    "能用现有工具收尾的就做完再汇报。压缩包（已解压）、__MACOSX 这类非文献杂物确认无用后用 "
+    "trash_path 移入回收站（可撤销）；PDF 等文献即使疑似重复或扫描残片也不要自行回收，"
+    "照常归位并在汇报里列出，由用户决定。")
+_SORT_MACRO_PROMPT_OLD = (
     "梳理收件箱全部待整理文献，按以下步骤执行：\n"
     "1. 先 list_inbox 查看条目与各条主题提示（hint），顺带确认有无该跳过的；\n"
     "2. 对没有 hint 的条目，用 list_topics 查各主题收录判据，判断每篇最合适的主题；"
@@ -846,10 +1312,17 @@ def _load_macros() -> list:
                       if isinstance(m, dict) and str(m.get("prompt") or "").strip()]
         except (OSError, ValueError):
             macros = []
+    dirty = False
     if not any(m.get("id") == "m-sort-inbox" for m in macros):
         macros.insert(0, {"id": "m-sort-inbox", "name": "整理收件箱",
                           "prompt": _SORT_MACRO_PROMPT, "builtin": True,
                           "created": _now(), "updated": _now()})
+        dirty = True
+    for m in macros:   # 仍是旧版内置提示词的（用户没改过）→ 升级；用户改过的一个字不动
+        if m.get("id") == "m-sort-inbox" and m.get("prompt") == _SORT_MACRO_PROMPT_OLD:
+            m["prompt"], m["updated"] = _SORT_MACRO_PROMPT, _now()
+            dirty = True
+    if dirty:
         _save_macros(macros)
     return macros[:_MACRO_CAP]
 

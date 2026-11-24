@@ -22,6 +22,8 @@ if ($LASTEXITCODE -ne 0) { throw "Python 依赖安装失败" }
 $env:PYTHONPATH = $Desktop
 & $Python (Join-Path $Desktop "_build\test_install_config.py")
 if ($LASTEXITCODE -ne 0) { throw "隔离配置测试失败" }
+& $Python -X utf8 (Join-Path $Desktop "_build\test_ai_harness.py")
+if ($LASTEXITCODE -ne 0) { throw "AI 助手回归测试失败（harness/库内文件工具/扫描版兜底）" }
 
 $Index = Join-Path $Desktop "frontend_dist\index.html"
 $SourceFiles = @()

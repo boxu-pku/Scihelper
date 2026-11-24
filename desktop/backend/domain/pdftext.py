@@ -95,6 +95,63 @@ def load_cached(rel, pdf_path):
     return pages
 
 
+def merge_pages(rel, pdf_path, patch) -> list:
+    """把外部补出的页文本并入缓存（2026-11-23：扫描版 OCR 结果），只填空页不覆盖
+    原生文本；缓存缺失则新建。并入后 read_pdf 秒回、全文检索也能命中。返回合并后 pages。"""
+    try:
+        mtime = os.path.getmtime(pdf_path)
+    except OSError:
+        return []
+    cp = _confine(_cache_path(rel), CACHE_DIR)
+    pages = []
+    if os.path.isfile(cp):
+        try:
+            with open(cp, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if cached.get("mtime") == mtime:
+                pages = list(cached.get("pages") or [])
+        except (OSError, json.JSONDecodeError):
+            pages = []
+    items = {}
+    for k, v in (patch or {}).items():
+        try:
+            items[int(k)] = str(v or "")
+        except (TypeError, ValueError):
+            continue
+    if not items:
+        return pages
+    marks = set()                  # 已标「OCR 补出」的页号：读 PDF 时据此提示文本来源
+    if os.path.isfile(cp):
+        try:
+            with open(cp, "r", encoding="utf-8") as f:
+                marks = {int(i) for i in (json.load(f).get("ocr") or [])}
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            marks = set()
+    while len(pages) <= max(items):
+        pages.append("")
+    for i, t in items.items():
+        if t.strip() and not str(pages[i] or "").strip():
+            pages[i] = t
+            marks.add(i)
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    from pathlib import Path
+    Path(cp).write_text(json.dumps({"mtime": mtime, "pages": pages, "ocr": sorted(marks)},
+                                   ensure_ascii=False), encoding="utf-8")
+    return pages
+
+
+def ocr_marks(rel) -> set:
+    """缓存里标了「OCR 补出」的页号集合（0 基）；无缓存返回空集。"""
+    cp = _confine(_cache_path(rel), CACHE_DIR)
+    if os.path.isfile(cp):
+        try:
+            with open(cp, "r", encoding="utf-8") as f:
+                return {int(i) for i in (json.load(f).get("ocr") or [])}
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            return set()
+    return set()
+
+
 def build(background=True):
     """全库构建/刷新缓存。前台（background=False）返回统计；后台线程返回 {started}。
     注意：running 在锁内同步置位（防快速双击起两个 worker）。"""

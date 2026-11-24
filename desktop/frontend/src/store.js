@@ -34,6 +34,8 @@ export const state = reactive({
   cites: { doi: [], suggest: [], loaded: false },   // 2026-11-04：DOI 精确引用边 + 建议边（/api/cites 懒加载）
   aiCfg: null,        // 2026-11-09：AI 设置（api_key 脱敏 + configured 标志；fetchAiCfg 懒加载）
   aiChat: { open: false, prefill: "" },   // 2026-11-10：AI 对话抽屉（全局；prefill=入口带来的预填话）
+  // 2026-11-24：顶栏「✨ AI 助手」徽标的数据源——AI 是否在干活、后台梳理批次进度、当前会话消息数
+  aiLive: { chat: false, pending: false, activity: "", count: 0, session: "", sort: null },
 })
 
 export function applyTheme() {
@@ -165,6 +167,16 @@ export async function fetchAiCfg() {
 export function openAiChat(prefill = "") {
   state.aiChat.open = true
   if (prefill) state.aiChat.prefill = prefill
+}
+
+// 2026-11-24：刷新顶栏 AI 徽标的数据（轻接口 /api/ai/activity；App.vue 定时轮询）。
+// 用户报"看不到后台进行的情况"——此前只有开着抽屉才看得见批次进度，抽屉一关毫无迹象。
+export async function refreshAiLive() {
+  try {
+    const d = await apiGet("/api/ai/activity")
+    state.aiLive = { chat: !!d.chat, pending: !!d.pending, activity: d.activity || "",
+                     count: d.count || 0, session: d.session || "", sort: d.sort || null }
+  } catch (e) { /* 后端短暂不在容忍，保留上次状态 */ }
 }
 
 // 2026-11-04：引用边懒加载（DOI 实测 + 建议；确认边随 /api/data 的 citation_edges 下发）

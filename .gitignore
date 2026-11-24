@@ -8,6 +8,7 @@ data/pdftext/
 data/userdata.bak*
 data/reading.sqlite3*
 data/desktop/
+data/ai_backup/
 data/golden_*/
 导出/
 

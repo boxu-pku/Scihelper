@@ -9,50 +9,85 @@ const props = defineProps({ show: Boolean })
 const emit = defineEmits(["close", "saved"])
 
 const PRESETS = [
-  { label: "智谱 GLM·Coding 订阅", url: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.3" },
-  { label: "智谱 GLM·按量付费", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6" },
-  { label: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-  { label: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-  { label: "本地 Ollama", url: "http://127.0.0.1:11434/v1", model: "" },
+  { id: "zhipu-coding", vendor: "智谱 GLM", label: "Coding 订阅", name: "智谱 GLM·Coding 订阅",
+    url: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.3" },
+  { id: "zhipu-pay", vendor: "智谱 GLM", label: "按量付费", name: "智谱 GLM·按量付费",
+    url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6" },
+  { id: "openai", vendor: "OpenAI", label: "OpenAI", name: "OpenAI",
+    url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  { id: "deepseek", vendor: "DeepSeek", label: "DeepSeek", name: "DeepSeek",
+    url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { id: "ollama", vendor: "本地 Ollama", label: "本地 Ollama", name: "本地 Ollama",
+    url: "http://127.0.0.1:11434/v1", model: "" },
 ]
 
 const form = reactive({ baseUrl: "", apiKey: "", model: "", allowLocal: false, defaultDepth: "full" })
-const keySet = ref(false)      // 后端已有 key（输入框留空 = 不修改）
+const profiles = ref([])         // 所有厂商各自脱敏后的配置目录
+const editingId = ref("")
+const editingVendor = ref("")
+const editingLabel = ref("")
+const keySet = ref(false)        // 当前编辑 profile 已有 key（输入框留空 = 不修改它）
 const showKey = ref(false)
-const models = ref([])          // 测试连接拉到的模型列表（datalist）
+const models = ref([])           // 当前编辑 profile 的持久化模型目录（datalist）
 const busy = ref(false)
 const testMsg = ref("")
 const testOk = ref(false)
 
 watch(() => props.show, v => { if (v) load() }, { immediate: true })
 
+function loadProfile(p) {
+  editingId.value = p.id || ""
+  editingVendor.value = p.vendor || "自定义"
+  editingLabel.value = p.label || "自定义连接"
+  form.baseUrl = p.base_url || ""
+  form.model = p.model || ""
+  form.allowLocal = !!p.allow_local
+  form.apiKey = ""
+  showKey.value = false
+  keySet.value = !!p.api_key
+  models.value = [...(p.models || [])]
+  testMsg.value = ""
+  testOk.value = false
+}
+
+function applyPreset(p) {
+  const saved = profiles.value.find(x => x.id === p.id)
+  if (saved) return loadProfile(saved)   // 已有档案：恢复原地址/模型/Key 状态，不是重置表单
+  loadProfile({ id: p.id, vendor: p.vendor, label: p.label, base_url: p.url,
+                model: p.model, models: p.model ? [p.model] : [], allow_local: p.url.includes("127.0.0.1") })
+}
+
 async function load() {
   testMsg.value = ""
   try {
     const d = await apiGet("/api/ai/config")
     const c = d.cfg || {}
-    form.baseUrl = c.base_url || ""
-    form.apiKey = ""
-    form.model = c.model || ""
-    form.allowLocal = !!c.allow_local
+    profiles.value = c.profiles || []
     form.defaultDepth = c.default_depth === "light" ? "light" : "full"
-    keySet.value = !!c.api_key
+    const current = profiles.value.find(p => p.id === c.profile_id)
+    if (current) loadProfile(current)
+    else {
+      const preset = PRESETS.find(p => p.url === c.base_url)
+      if (preset) applyPreset(preset)
+      else loadProfile({ id: c.profile_id || "custom", vendor: c.vendor || "自定义",
+                         label: c.label || "自定义连接", ...c })
+    }
   } catch (e) { testMsg.value = "读取配置失败：" + e.message; testOk.value = false }
 }
 
-function applyPreset(p) {
-  form.baseUrl = p.url
-  form.model = p.model || form.model
-  if (p.url.includes("127.0.0.1")) form.allowLocal = true
+function configuredProfile(id) {
+  return !!profiles.value.find(p => p.id === id && p.configured)
 }
 
 function saveBody() {
-  return { base_url: form.baseUrl.trim(), api_key: form.apiKey.trim(), model: form.model.trim(),
+  return { profile_id: editingId.value, vendor: editingVendor.value, label: editingLabel.value,
+           base_url: form.baseUrl.trim(), api_key: form.apiKey.trim(), model: form.model.trim(), models: models.value,
            allow_local: form.allowLocal, default_depth: form.defaultDepth }
 }
 
 async function doSave() {
   const d = await apiPost("/api/ai/config", saveBody())
+  profiles.value = d.cfg?.profiles || profiles.value
   keySet.value = !!(d.cfg && d.cfg.api_key)
   form.apiKey = ""
   emit("saved")
@@ -70,10 +105,13 @@ async function saveAndTest() {
   try {
     await doSave()
     const d = await apiPost("/api/ai/test", {})
-    models.value = d.models || []
+    models.value = [...new Set([...models.value, ...(d.models || [])])]
+    const current = profiles.value.find(p => p.id === editingId.value)
+    if (current) current.models = [...models.value]
+    emit("saved")   // 测试后模型目录已持久化，再刷新一次底部分组下拉
     testOk.value = true
     testMsg.value = `✓ 连接成功（${d.elapsed_ms} ms）：${d.reply}` +
-      (models.value.length ? ` · 可用模型 ${models.value.length} 个（已填入下拉）` : "")
+      (models.value.length ? ` · 可用模型 ${models.value.length} 个（已保存到当前厂商）` : "")
   } catch (e) {
     testMsg.value = "✗ " + e.message
   } finally { busy.value = false }
@@ -90,10 +128,10 @@ async function saveAndTest() {
         <button class="ghost small" @click="emit('close')">✕</button>
       </div>
 
-      <div class="ai-sec">服务商预设</div>
+      <div class="ai-sec">服务商预设（每个连接独立保存，✓ 表示已配置）</div>
       <div class="ai-presets">
-        <button v-for="p in PRESETS" :key="p.label" class="ai-preset" :class="{ on: form.baseUrl === p.url }"
-                @click="applyPreset(p)">{{ p.label }}</button>
+        <button v-for="p in PRESETS" :key="p.id" class="ai-preset" :class="{ on: editingId === p.id }"
+                :disabled="busy" @click="applyPreset(p)">{{ p.name }}<span v-if="configuredProfile(p.id)"> ✓</span></button>
       </div>
 
       <div class="ai-sec">接口配置</div>
@@ -129,7 +167,7 @@ async function saveAndTest() {
       <div v-if="testMsg" class="ai-test" :class="{ ok: testOk }">{{ testMsg }}</div>
 
       <div class="ai-foot">
-        <span class="muted small">配置保存在本机用户目录（%LOCALAPPDATA%\ReKang\LitLib）</span>
+        <span class="muted small">各厂商 Key 分别保存在本机（%LOCALAPPDATA%\ReKang\LitLib），切换不会互相覆盖</span>
         <span style="flex:1"></span>
         <button class="ghost" @click="emit('close')">取消</button>
         <button class="ghost" :disabled="busy" @click="saveAndTest">{{ busy ? "测试中…" : "保存并测试" }}</button>

@@ -32,6 +32,7 @@ _lock = threading.RLock()   # 可重入：start_sort 持锁构造快照会再进
 MASTER_INDEX = "已下载文献总索引.md"
 BRIEF_NAME = "内容简介.md"
 STAGES = ("提取文本", "归类判断", "撰写详解", "归位入库", "完成")
+_OCR_FULL_PAGES = 30      # 扫描版不超过这么多页就整本 OCR；更长的只认开头（够判断是什么书）
 
 # 梳理批次状态（start_sort 重置；worker 线程逐篇更新；sort_status 快照返回）
 _state: dict = {"running": False, "started": "", "finished": "", "depth": "full",
@@ -44,21 +45,31 @@ def _now():
 
 # ================================================================ 配置（对外视图）
 
+def _masked_key(key: str) -> str:
+    return ("····" + key[-4:]) if len(key) > 4 else ("已设置" if key else "")
+
+
 def masked_cfg() -> dict:
-    """给前端的配置视图：api_key 脱敏（····尾4），并附 configured 标志。"""
+    """当前配置＋全部厂商目录；每个 profile 单独脱敏，原始 profiles_json 永不下发。"""
     cfg = config.ai_cfg()
-    key = cfg.get("api_key") or ""
-    cfg["api_key"] = ("····" + key[-4:]) if len(key) > 4 else ("已设置" if key else "")
+    cfg["api_key"] = _masked_key(cfg.get("api_key") or "")
     cfg["configured"] = bool(cfg["base_url"] and cfg["model"])
+    profiles = []
+    for p in config.ai_profiles():
+        item = dict(p, models=list(p["models"]))
+        item["api_key"] = _masked_key(item["api_key"])
+        item["configured"] = bool(item["base_url"] and item["model"])
+        profiles.append(item)
+    cfg["profiles"] = profiles
     return cfg
 
 
 # ================================================================ LLM 客户端（OpenAI 兼容）
 
-def _check_url(url: str) -> None:
-    """出网防护：默认 urlguard（拒内网/环回）；allow_local 时额外放行环回字面量（本地 Ollama）。"""
+def _check_url(url: str, cfg: dict | None = None) -> None:
+    """出网防护；allow_local 必须来自本次请求的同一配置快照。"""
     from backend.urlguard import check as _urlcheck
-    if config.ai_cfg().get("allow_local"):
+    if (cfg or config.ai_cfg()).get("allow_local"):
         host = (urlparse(url).hostname or "").strip("[]").lower()
         if host in ("localhost", "127.0.0.1", "::1"):
             return
@@ -85,21 +96,25 @@ def _api_err(ex: urllib.error.HTTPError) -> str:
     return "HTTP %s" % getattr(ex, "code", "?")
 
 
-def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None, thinking=None, require_complete=False) -> str:
+def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None, thinking=None, require_complete=False,
+         json_mode=False) -> str:
     """OpenAI 兼容 chat/completions → 助手回复文本。失败抛 RuntimeError/ValueError。
 
     thinking：None=默认；False=关闭思考（智谱域网关加 thinking.type=disabled，
     协议/决策类调用提速约一半；其他供应商不识别该字段，仅智谱域下发）。
+    json_mode：DeepSeek 的 JSON Output，仅用于工具决策/归类等 JSON 调用，不用于详解正文。
     """
     cfg = config.ai_cfg()
     if not cfg["base_url"] or not cfg["model"]:
         raise ValueError("请先在「AI 设置」中配置 Base URL 与模型")
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
-    _check_url(url)
+    _check_url(url, cfg)
     payload = {"model": cfg["model"], "messages": messages,
                "max_tokens": int(max_tokens), "temperature": temperature}
     if thinking is not None and "open.bigmodel.cn" in cfg["base_url"]:
         payload["thinking"] = {"type": "enabled" if thinking else "disabled"}
+    if json_mode and "api.deepseek.com" in cfg["base_url"]:
+        payload["response_format"] = {"type": "json_object"}
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers={
         "Authorization": "Bearer " + (cfg["api_key"] or ""),
         "Content-Type": "application/json",
@@ -133,7 +148,7 @@ def list_models() -> list:
         return []
     url = cfg["base_url"].rstrip("/") + "/models"
     try:
-        _check_url(url)
+        _check_url(url, cfg)
         req = urllib.request.Request(url, headers={
             "Authorization": "Bearer " + (cfg["api_key"] or ""),
             "Accept": "application/json",
@@ -182,7 +197,7 @@ def _ask_json(messages, *, max_tokens=6000, temperature=0.2) -> dict:
     """chat + JSON 解析；解析失败自动重试一次（新输出仍失败才抛错）。"""
     last_err = None
     for attempt in range(2):
-        out = chat(messages, max_tokens=max_tokens, temperature=temperature)
+        out = chat(messages, max_tokens=max_tokens, temperature=temperature, json_mode=True)
         try:
             return _extract_json(out)
         except (ValueError, json.JSONDecodeError) as ex:
@@ -264,12 +279,16 @@ def _fallback_index_row(e: dict) -> str:
 
 
 def _match_topic(name: str, topics: list, hint: str) -> str:
-    """LLM 选的主题名 → 现有主题（精确/前缀模糊）；不命中再试 hint；都不中 → _待分类。"""
+    """归类主题 → 现有主题。用户主题提示（hint）**精确命中现有主题时优先**——它是用户的
+    直接指示，也是对话助手经 sort_inbox 的 hints 参数给出的决定，不该被归类 LLM 的
+    自行判断盖掉（2026-11-23 修正：此前 hint 只是 LLM 选错时的兜底，与"优先遵循"相反）。
+    其后用 LLM 选的主题名（精确/前缀模糊），再模糊试 hint；都不中 → _待分类。"""
+    exact = [c for c in (str(hint or "").strip(), str(name or "").strip()) if len(c) >= 2 and c in topics]
+    if exact:
+        return exact[0]
     for cand in (str(name or "").strip(), str(hint or "").strip()):
         if len(cand) < 2:
             continue
-        if cand in topics:
-            return cand
         for t in topics:
             if cand.startswith(t) or (len(cand) >= 4 and t.startswith(cand)):
                 return t
@@ -443,11 +462,12 @@ _DIGEST_SPEC = "\n".join([
 ])
 
 
-def _digest_prompt(e: dict, full_text: str, pdf_name: str, digest_name: str) -> list:
+def _digest_prompt(e: dict, full_text: str, pdf_name: str, digest_name: str, ocr=False) -> list:
     return [
         {"role": "system", "content": "你是科研文献详解撰写助手。先输出详解 markdown 全文，然后输出一行分隔符 ===CONTENT_BRIEF===，再输出内容简介节。"},
         {"role": "user", "content": "\n".join([
             "为下面文献撰写详解 md 与内容简介节。",
+            *(["注意：下面正文由 OCR 识别自扫描件，个别字符（l/1、O/0 等）可能有误，引用原文时保守处理，不要据可疑字符下结论。"] if ocr else []),
             "",
             "## 文献题录",
             _meta_block(e),
@@ -467,11 +487,44 @@ def _digest_prompt(e: dict, full_text: str, pdf_name: str, digest_name: str) -> 
     ]
 
 
+def _read_scanned(rel: str, src: str, job: dict) -> tuple:
+    """无文本层 PDF 的兜底读取（2026-11-23）：此前一律判"软件无法通读，请手动归类"，
+    扫描版教材/讲义永远卡在收件箱。先用系统 OCR 识别页图，识别不出再退回"仅凭题录"。
+
+    返回 (source_kind, pages, full_text)，source_kind：ocr=识别出可用文本 | meta=仅题录。
+    不超过 _OCR_FULL_PAGES 页的整本识别；更长的只认前 12 页＋中间、末页各 1 页
+    （够判断是什么书），并标 job["partial"]——没通读就不装通读，调用方不写详解。"""
+    import fitz
+    from backend.domain import pdfocr, pdftext as _pt
+    job["stage"] = STAGES[0] + "（OCR）"
+    try:
+        with fitz.open(src) as doc:
+            if doc.needs_pass:
+                raise ValueError("PDF 已加密，无法读取（请先解密或手动归类）")
+            n = doc.page_count
+    except ValueError:
+        raise
+    except Exception as ex:
+        raise ValueError("PDF 无法打开（文件可能已损坏）: %s" % ex)
+    idx = list(range(n)) if n <= _OCR_FULL_PAGES else sorted(set(list(range(12)) + [n // 2, n - 1]))
+    got = pdfocr.ocr_pages(src, idx) if n else {}
+    pages = _pt.merge_pages(rel, src, got) if got else []
+    text = "\n\n".join(p for p in pages if p).strip()
+    if len(text) < 40:       # 一页标题/版权页通常只有几十字符——够判断"这是什么"就算识别成功
+        job["notes"].append("扫描版：没有文本层，OCR 也未识别出内容——仅凭题录归位")
+        return "meta", pages, text
+    partial = n > _OCR_FULL_PAGES
+    job["partial"] = partial
+    job["notes"].append("扫描版：已 OCR 识别 %d/%d 页%s" % (
+        len(got), n, "（长文档只认了开头，未通读）" if partial else ""))
+    return "ocr", pages, text
+
+
 def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
     """单篇六阶段梳理；任何阶段失败抛错由 worker 记录（已挪文件的篇目不再回滚）。"""
     from backend.domain import pdftext as _pt
 
-    # ① 提取文本
+    # ① 提取文本（无文本层 → OCR 兜底，仍不行 → 仅凭题录）
     job["stage"] = STAGES[0]
     if not e.get("file"):
         raise ValueError("未附 PDF：请先补附 PDF，或改用「外部 AI 提示词」流程")
@@ -481,14 +534,19 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
         raise ValueError("收件箱文件路径非法")
     if not os.path.isfile(src):
         raise ValueError("收件箱里的 PDF 不存在: " + e["file"])
-    pages = _pt.load_cached(inbox.INBOX_REL + "/" + e["file"], src) or []
+    rel = inbox.INBOX_REL + "/" + e["file"]
+    pages = _pt.load_cached(rel, src) or []
     full_text = "\n\n".join(p for p in pages if p).strip()
+    source_kind = "text"            # text=原生文本层 | ocr=扫描件 OCR 识别 | meta=仅题录
     if len(full_text) < 400:
-        raise ValueError("PDF 无文本层（扫描版）：软件无法通读，请手动归类或用外部 AI 处理")
+        source_kind, pages, full_text = _read_scanned(rel, src, job)
 
     # ② 归类判断
     job["stage"] = STAGES[1]
-    decision = _ask_json(_classify_prompt(e, criteria, full_text[:20000]),
+    head_text = full_text[:20000] if source_kind != "meta" else (
+        "（扫描版：没有文本层，OCR 也没识别出内容。请仅依据上面的题录、文件名与用户主题提示判断主题；"
+        "pdf_name/digest_name 用题录或文件名里的信息命名，index_row 题录缺失的项跳过，不要编造内容。）")
+    decision = _ask_json(_classify_prompt(e, criteria, head_text),
                          max_tokens=6000, temperature=0.2)
     topics = inbox.topic_dirs() + ["_待分类"]
     topic = _match_topic(str(decision.get("topic") or ""), topics, e.get("hint") or "")
@@ -498,11 +556,16 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
     reason = str(decision.get("reason") or "").strip()[:400]
     suggest = str(decision.get("suggest_new_topic") or "").strip()[:80]
 
-    # ③ 撰写详解 + 内容简介节（完整模式）
+    # ③ 撰写详解 + 内容简介节（完整模式）。没通读就不写详解：扫描件只在整本
+    #    识别且文本量够时才写；长扫描件/仅题录的一律跳过并在备注里说明
     digest_md, brief_md = "", ""
-    if depth == "full":
+    can_digest = source_kind == "text" or (
+        source_kind == "ocr" and not job.get("partial") and len(full_text) >= 6000)
+    if depth == "full" and not can_digest:
+        job["notes"].append("可读文本不足（扫描版），未写详解——仅归位登记，简介如实标注")
+    if depth == "full" and can_digest:
         job["stage"] = STAGES[2]
-        out = chat(_digest_prompt(e, full_text[:120000], pdf_name, digest_name),
+        out = chat(_digest_prompt(e, full_text[:120000], pdf_name, digest_name, ocr=(source_kind == "ocr")),
                    max_tokens=16000, temperature=0.4)
         parts = out.split("===CONTENT_BRIEF===")
         digest_md = _strip_md_fence(parts[0])
@@ -514,6 +577,12 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
         if not brief_md:
             brief_md = "## %s\n**引用**: %s\n**简介**: %s\n**关联**: 见配套详解「与本研究关联」节。\n**配套详解**: [%s](%s)" % (
                 pdf_name, _fallback_index_row(e), reason or "见详解。", digest_name, digest_name)
+    if depth == "full" and not brief_md:
+        # 没写详解的扫描件：简介如实说明没通读，不装读过
+        brief_md = "## %s\n**引用**: %s\n**简介**: %s%s\n**关联**: 待阅读后补充。" % (
+            pdf_name, _fallback_index_row(e),
+            "（扫描版，无可提取文本，未通读）" if source_kind == "meta"
+            else "（扫描版，正文经 OCR 识别，未写详解）", reason or "")
 
     # ④ 归位入库（挪 PDF + 写详解）
     job["stage"] = STAGES[3]
@@ -536,20 +605,35 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
         brief_md = brief_md.replace(pdf_name, final_pdf)
         if final_digest:
             brief_md = brief_md.replace(digest_name, final_digest)
+        # 题头保险：内容简介靠「## PDF 文件名」与文献配对，LLM 把题头写偏就纠正第一行标题
+        lines = brief_md.splitlines()
+        for i, ln in enumerate(lines):
+            if ln.lstrip().startswith("#"):
+                if final_pdf not in ln:
+                    lines[i] = "## " + final_pdf
+                break
+        brief_md = "\n".join(lines)
         _append_topic_brief(topic, brief_md)
     _seed_refs(final_pdf, e)
+    job["brief"] = bool(brief_md)   # 轻量归位没有加简介节——汇报里要如实说"待补"
 
     # ⑥ 核销收件箱条目（PDF 已挪走，不再删文件）
     inbox.remove(e["id"], delete_file=False)
     job.update(ok=True, stage=STAGES[4], topic=topic, pdf_name=final_pdf,
                digest_name=final_digest, reason=reason, suggest_new_topic=suggest,
-               detail_chars=len(digest_md))
+               detail_chars=len(digest_md), source=source_kind)
 
 
 # ================================================================ 批次调度
 
-def start_sort(eids=None, depth: str = "full") -> dict:
-    """启动梳理批次（后台线程逐篇处理）；返回初始状态快照。"""
+def start_sort(eids=None, depth: str = "full", hints=None, light_ids=None, notify=None, sid: str = "") -> dict:
+    """启动梳理批次（后台线程逐篇处理）；返回初始状态快照。
+
+    hints={条目id: 主题名}：启动前一并写入主题提示（省得逐条 set_hint）。
+    light_ids=[条目id,…]：这些条目无论 depth 一律轻量（只归位登记）——专著/教材不必通读，
+    一次调用就能把"论文写详解、书籍只归位"混在同一批里（一次只能跑一个批次，分两批会撞车）。
+    notify(status, sid)：批次结束时在 worker 线程回调——对话助手用它把结果送回
+    发起会话并自动汇报（Zcode 后台任务完成唤醒语义）；sid 标记发起会话。"""
     with _lock:
         if _state["running"]:
             raise ValueError("梳理任务正在进行中，请等当前批次完成")
@@ -558,6 +642,13 @@ def start_sort(eids=None, depth: str = "full") -> dict:
             raise ValueError("请先在「工具 → AI 设置」中配置 Base URL 与模型")
         if depth not in ("full", "light"):
             depth = "full"
+        for eid, hint in (hints or {}).items():
+            if not str(hint or "").strip():
+                continue
+            try:
+                inbox.update(str(eid), {"hint": str(hint).strip()})
+            except ValueError:
+                raise ValueError("hints 里有不存在的收件箱条目: %s" % eid)
         entries = inbox.list_entries()
         if eids:
             wanted = {str(x) for x in eids}
@@ -566,6 +657,10 @@ def start_sort(eids=None, depth: str = "full") -> dict:
                 raise ValueError("指定的收件箱条目不存在（可能已被梳理/删除）")
         elif not entries:
             raise ValueError("收件箱是空的，没有可梳理的文献")
+        light = {str(x) for x in (light_ids or [])}
+        for eid in light:
+            if eid not in {e["id"] for e in entries}:
+                raise ValueError("light_ids 里有不在本批的条目: %s" % eid)
         now = _now()
         _state.update(running=True, started=now, finished="", depth=depth,
                       total=len(entries), done=0,
@@ -575,18 +670,19 @@ def start_sort(eids=None, depth: str = "full") -> dict:
                              "reason": "", "suggest_new_topic": "", "detail_chars": 0,
                              "notes": []} for e in entries])
         snapshot = sort_status()
-        threading.Thread(target=_worker, args=([dict(e) for e in entries], depth),
+        threading.Thread(target=_worker, args=([dict(e) for e in entries], depth, notify, sid, light),
                          daemon=True, name="ai-sort").start()
         return snapshot
 
 
-def _worker(entries: list, depth: str) -> None:
+def _worker(entries: list, depth: str, notify=None, sid: str = "", light=None) -> None:
+    light = light or set()
     try:
         criteria = _topic_criteria()
         for i, e in enumerate(entries):
             job = _state["jobs"][i]
             try:
-                _sort_one(e, depth, criteria, job)
+                _sort_one(e, "light" if e["id"] in light else depth, criteria, job)
             except Exception as ex:   # 单篇失败不影响后续篇目
                 job.update(ok=False, error=str(ex)[:500])
             _state["done"] = i + 1
@@ -596,12 +692,17 @@ def _worker(entries: list, depth: str) -> None:
         _state["running"] = False
         _state["finished"] = _now()
         try:
-            _log_update_log(depth)
+            _log_update_log(depth, light)
         except Exception:
             pass
+        if notify:   # 批次结束通知（对话助手：结果回填＋自动汇报）；回调出错不影响批次状态
+            try:
+                notify(sort_status(), sid)
+            except Exception:
+                pass
 
 
-def _log_update_log(depth: str) -> None:
+def _log_update_log(depth: str, light=None) -> None:
     """批次结束在总索引更新日志追加一条汇总（成功 0 篇则不写）。"""
     ok_jobs = [j for j in _state["jobs"] if j.get("ok")]
     if not ok_jobs:
@@ -613,14 +714,24 @@ def _log_update_log(depth: str) -> None:
         "《%s》→ %s%s" % ((j.get("title") or "")[:30], j.get("topic"),
                          ("（详解 %d 字符）" % j["detail_chars"]) if j.get("detail_chars") else "")
         for j in ok_jobs)
+    n_light = sum(1 for j in ok_jobs if j.get("id") in set(light or ()))
+    label = "轻量" if (depth == "light" or n_light == len(ok_jobs)) else ("完整" if not n_light else "混合")
     line = "- **%s（AI 梳理·%s）**：收件箱梳理入库 %d/%d 篇：%s。内容简介/总索引/题录同步登记。" % (
-        datetime.now().strftime("%Y-%m-%d"), "完整" if depth == "full" else "轻量",
-        len(ok_jobs), len(_state["jobs"]), seg)
+        datetime.now().strftime("%Y-%m-%d"), label, len(ok_jobs), len(_state["jobs"]), seg)
     try:
         text = fp.read_text(encoding="utf-8", errors="replace").rstrip() + "\n\n" + line + "\n"
         _atomic_write(fp, text)
     except OSError:
         pass
+
+
+def sort_brief() -> dict:
+    """给顶栏「✨ AI 助手」徽标的批次摘要：是否在跑、进度、当前篇目所处阶段（不含 jobs 明细）。"""
+    with _lock:
+        cur = next((j for j in _state["jobs"] if j.get("ok") is None
+                    and j.get("stage") not in ("排队中", "")), None)
+        return {"running": bool(_state["running"]), "done": _state["done"], "total": _state["total"],
+                "stage": cur.get("stage") if _state["running"] and cur else ""}
 
 
 def sort_status() -> dict:

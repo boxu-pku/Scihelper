@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, computed, defineAsyncComponent, ref } from "vue"
+import { onMounted, computed, defineAsyncComponent, ref, watch } from "vue"
 import SideNav from "./components/SideNav.vue"
 import DetailPanel from "./components/DetailPanel.vue"
 import Dashboard from "./views/Dashboard.vue"
@@ -27,7 +27,7 @@ import MenuBar from "./components/MenuBar.vue"
 import Placeholder from "./components/Placeholder.vue"
 import AIChat from "./components/AIChat.vue"
 import { apiPost } from "./api"
-import { state, initRouter, refreshData, refreshTasks, syncUi, applyTheme, toggleTheme, nav } from "./store"
+import { state, initRouter, refreshData, refreshTasks, syncUi, applyTheme, toggleTheme, nav, refreshAiLive } from "./store"
 
 const searchQ = ref("")
 const PdfReader = defineAsyncComponent(() => import("./views/PdfReader.vue"))
@@ -43,6 +43,30 @@ const QUICK = [
   { key: "docs", label: "学习资料", hash: "#/docs" },
   { key: "ai", label: "✨ AI 助手", act: "ai" },   // 2026-11-10：全局 AI 对话抽屉（简化版 zcode）
 ]
+
+// ---- 顶栏「✨ AI 助手」实时徽标（2026-11-24）----
+// 用户报"看不到后台进行的情况"：此前只有开着抽屉才看得见批次进度与 AI 是否在干活，抽屉一关毫无迹象。
+// 现在关着抽屉也有三类迹象：后台梳理批次 ⏳ 4/11、AI 处理中/等你确认 ⏳、关着期间的新汇报 💬。
+const aiSort = computed(() => state.aiLive.sort && state.aiLive.sort.running ? state.aiLive.sort : null)
+const aiBusy = computed(() => !!aiSort.value || state.aiLive.chat || state.aiLive.pending)
+const aiSeen = ref({ sid: "", count: 0 })   // 抽屉开着时"已读"到的消息数（换了会话则重新计）
+watch(() => [state.aiChat.open, state.aiLive.count, state.aiLive.session], ([open, count, sid]) => {
+  if (open || aiSeen.value.sid !== sid) aiSeen.value = { sid, count }
+}, { immediate: true })
+watch(() => state.aiChat.open, (open, was) => {   // 关抽屉那一刻立即取一次最新消息数记为已读——
+  if (!open && was) refreshAiLive().then(() => {  // 别把关抽屉前最后一两秒里就已出现的消息误报成新汇报
+    aiSeen.value = { sid: state.aiLive.session, count: state.aiLive.count }
+  })
+})
+const aiUnread = computed(() => state.aiChat.open ? 0 : Math.max(0, state.aiLive.count - aiSeen.value.count))
+const aiTitle = computed(() => {
+  const s = aiSort.value
+  if (s) return `AI 梳理批次在后台进行：已完成 ${s.done}/${s.total}${s.stage ? `（当前：${s.stage}）` : ""}——点击查看，结束后 AI 会自动汇报`
+  if (state.aiLive.pending) return "AI 等你确认一个写操作（3 分钟不响应视为拒绝）——点击处理"
+  if (state.aiLive.chat) return `AI 正在处理：${state.aiLive.activity || "思考中…"}——点击查看`
+  if (aiUnread.value) return `AI 有新汇报（你不在这里时产生了 ${aiUnread.value} 条新消息）——点击查看`
+  return "打开 AI 对话抽屉（对话式管理文献库；未配置时先引导 AI 设置）"
+})
 
 // 拖拽入库（P5a 移植）：仅拦截文件拖拽（Files types 守卫，不影响输入框文字拖动）
 const dragDepth = ref(0)
@@ -104,6 +128,8 @@ onMounted(() => {
   refreshData()
   refreshTasks()   // 手动待办 + 到期统计（徽标/横幅）
   setInterval(refreshTasks, 5 * 60 * 1000)
+  refreshAiLive()  // 顶栏 AI 实时徽标（后台批次进度 / AI 是否在干活 / 新汇报）：轻接口，3 秒一刷
+  setInterval(refreshAiLive, 3000)
   addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       // 编辑场景豁免（2026-10-27）：Vditor/输入框内 Ctrl+K 是编辑器快捷键
@@ -151,9 +177,9 @@ onMounted(() => {
       <div class="tb-row">
         <nav class="menubar">
           <template v-for="m in QUICK" :key="m.key">
-            <button v-if="m.act === 'ai'" class="mb-ai" :class="{ on: state.aiChat.open }"
-                    title="打开 AI 对话抽屉（对话式管理文献库；未配置时先引导 AI 设置）"
-                    @click="state.aiChat.open = !state.aiChat.open">{{ m.label }}<span v-if="state.inboxCnt" class="menu-badge">{{ state.inboxCnt }}</span></button>
+            <button v-if="m.act === 'ai'" class="mb-ai" :class="{ on: state.aiChat.open, busy: aiBusy }"
+                    :title="aiTitle"
+                    @click="state.aiChat.open = !state.aiChat.open">{{ m.label }}<span v-if="aiSort" class="menu-badge run" data-ai="sort">⏳ {{ aiSort.done }}/{{ aiSort.total }}</span><span v-else-if="state.aiLive.chat || state.aiLive.pending" class="menu-badge run" data-ai="busy">⏳</span><span v-if="aiUnread" class="menu-badge new" data-ai="unread">💬 {{ aiUnread }}</span><span v-if="state.inboxCnt" class="menu-badge">{{ state.inboxCnt }}</span></button>
             <a v-else :href="m.hash"
                :class="{ on: active === m.key }">{{ m.label }}<template v-if="m.key === 'pool' && state.data?.pool_pending">
 <span class="menu-badge">{{ state.data.pool_pending }}</span></template><template v-if="m.key === 'todos' && state.dueAlert">
@@ -252,6 +278,10 @@ onMounted(() => {
   background: var(--warn-soft); color: var(--warn);
   border-radius: 999px; padding: 0 5px;
 }
+/* AI 实时徽标（2026-11-24）：后台批次/处理中用主色并缓慢呼吸，新汇报用成功色 */
+.menu-badge.run { background: var(--primary-soft); color: var(--primary); font-weight: 700; animation: ai-breathe 1.8s ease-in-out infinite; }
+.menu-badge.new { background: color-mix(in srgb, var(--ok, #4a8) 14%, transparent); color: var(--ok, #4a8); font-weight: 700; }
+@keyframes ai-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .5; } }
 .search-wrap { display: flex; align-items: center; flex: 1; }
 .global-search { width: 100%; padding: 8px 16px; border-radius: 999px; font-size: 14px; }
 .icon-btn { font-size: 17px; padding: 6px 10px; }

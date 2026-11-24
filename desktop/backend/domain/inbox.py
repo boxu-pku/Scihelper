@@ -330,6 +330,31 @@ def sync_from_folder() -> int:
     return len(new)
 
 
+def nested_pdfs() -> list:
+    """收件箱**子文件夹**里尚未登记的 PDF（库内相对路径）。
+
+    对账 sync_from_folder 只认顶层（条目 file 约定为顶层文件名）；用户解压出来的
+    子文件夹（如 Zeldovich/英文版/Volume-1-en.pdf）此前对前端与 AI 完全不可见。
+    这里只报告、不搬动——由 AI 用 move_path 移上来或用户自己处理。"""
+    d = _inbox_dir()
+    try:
+        with _lock:
+            known = {str(e.get("file") or "") for e in _load()["entries"]}
+    except (OSError, ValueError):
+        known = set()
+    out = []
+    for root, dirs, names in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if not x.startswith((".", "__")))
+        if os.path.abspath(root) == os.path.abspath(d):
+            continue
+        for n in sorted(names):
+            if not n.lower().endswith(".pdf") or n.startswith(".") or n in known:
+                continue
+            # _inbox_dir() 是库内绝对路径，relpath 到库根后已自带 _文献收件箱/ 前缀，勿再拼一层
+            out.append(os.path.relpath(os.path.join(root, n), str(config.library_root())).replace("\\", "/"))
+    return out[:200]
+
+
 def _enrich_entries(eids):
     """后台补题录（_quick_rec 含网络与 fitz，不得阻塞 GET）：只回填空字段。"""
     for eid in eids:

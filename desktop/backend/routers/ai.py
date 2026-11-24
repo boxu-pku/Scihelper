@@ -32,12 +32,22 @@ def api_ai_config_get():
     return lit_json({"ok": True, "cfg": ai.masked_cfg()})
 
 
+def _ensure_config_idle() -> None:
+    """长任务中途不换厂商/凭据，避免同一回合前后请求落到不同服务商。"""
+    snap = aichat.snapshot_state()
+    if snap.get("running") or snap.get("compacting"):
+        raise ValueError("AI 正在处理或压缩会话；请完成或停止后再切换厂商/模型")
+    if ai.sort_brief().get("running"):
+        raise ValueError("收件箱梳理批次正在运行；完成后再切换厂商/模型")
+
+
 @router.post("/api/ai/config")
 async def api_ai_config_post(request: Request):
     try:
         b = await _body(request)
         if not isinstance(b, dict):
             raise ValueError("请求体必须是对象")
+        _ensure_config_idle()
         config.save_ai_cfg(b)
         return lit_json({"ok": True, "cfg": ai.masked_cfg()})
     except (ValueError, OSError) as e:
@@ -49,6 +59,7 @@ async def api_ai_test():
     from starlette.concurrency import run_in_threadpool   # LLM 调用是同步长活
     try:
         r = await run_in_threadpool(ai.test_connection)
+        config.remember_ai_models(r.get("models") or [])
         return lit_json({"ok": True, **r})
     except (ValueError, RuntimeError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
@@ -61,7 +72,10 @@ async def api_ai_sort_start(request: Request):
         eids = None
         if b.get("id"):
             eids = [str(b["id"])]
-        return lit_json({"ok": True, "status": ai.start_sort(eids, str(b.get("depth") or "full"))})
+        # 收件箱页面直接启动的批次同样把结果送回对话并自动汇报
+        return lit_json({"ok": True, "status": ai.start_sort(
+            eids, str(b.get("depth") or "full"), notify=aichat.on_sort_done,
+            sid=aichat.active_session_id())})
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
 
@@ -98,6 +112,19 @@ async def api_ai_chat_approve(request: Request):
         return lit_json({"ok": True, **aichat.approve(bool(b.get("allow")))})
     except ValueError as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.post("/api/ai/chat/stop")   # 停止当前回合（2026-11-23：工具预算放宽后的配套刹车）
+async def api_ai_chat_stop():
+    try:
+        return lit_json({"ok": True, **aichat.stop()})
+    except ValueError as e:
+        return lit_json({"ok": False, "error": str(e)}, 400)
+
+
+@router.get("/api/ai/activity")   # 顶栏「✨ AI 助手」徽标（2026-11-24）：轻量，供前端高频轮询
+def api_ai_activity():
+    return lit_json({"ok": True, **aichat.activity_snapshot(), "sort": ai.sort_brief()})
 
 
 @router.post("/api/ai/chat/new")
@@ -159,26 +186,34 @@ async def api_ai_chat_mode(request: Request):
     except ValueError as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
 
-@router.get("/api/ai/models")   # 输入框下方模型下拉（2026-11-13）
-def api_ai_models():   # sync 端点已在 FastAPI 线程池——直接调，勿再包 run_in_threadpool（协程不 await 会 TypeError 被吞成空表）
+@router.get("/api/ai/models")   # 输入框下方模型下拉：全部已保存厂商分组＋当前厂商在线刷新
+def api_ai_models():   # sync 端点已在 FastAPI 线程池——直接调，勿再包 run_in_threadpool
+    cur = config.ai_cfg()
     try:
-        models = list(ai.list_models())   # /models 尽力而为，无路由→空表
+        found = list(ai.list_models())   # /models 尽力而为；失败不清空任何已保存目录
+        config.remember_ai_models(found, cur.get("profile_id") or "")
     except Exception:
-        models = []
-    cur = config.ai_cfg().get("model") or ""
-    if cur and cur not in models:
-        models = [cur, *models]
-    return lit_json({"ok": True, "models": models, "current": cur})
+        pass
+    cfg = ai.masked_cfg()
+    groups = [{"id": p["id"], "vendor": p["vendor"], "label": p["label"],
+               "model": p["model"], "models": p["models"], "configured": p["configured"]}
+              for p in cfg["profiles"] if p["configured"]]
+    active = next((p for p in cfg["profiles"] if p["id"] == cfg.get("profile_id")), None)
+    models = list(active["models"]) if active else []
+    cur_model = cfg.get("model") or ""
+    if cur_model and cur_model not in models:
+        models.append(cur_model)
+    return lit_json({"ok": True, "models": models, "current": cur_model,
+                     "profile_id": cfg.get("profile_id") or "", "groups": groups})
 
 
 @router.post("/api/ai/model")
 async def api_ai_model(request: Request):
     try:
         b = await _body(request)
+        _ensure_config_idle()
         m = str(b.get("model") or "").strip()
-        if not m:
-            raise ValueError("缺少 model")
-        config.save_ai_cfg({"model": m})
-        return lit_json({"ok": True, "model": m, "cfg": ai.masked_cfg()})
+        cfg = config.select_ai_model(str(b.get("profile_id") or ""), m)
+        return lit_json({"ok": True, "model": m, "profile_id": cfg["profile_id"], "cfg": ai.masked_cfg()})
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 400)
