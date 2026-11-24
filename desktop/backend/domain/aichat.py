@@ -44,8 +44,13 @@ _MAX_TURNS = 40                    # SDK Runner 的 max_turns：模型决策轮�
 _FREE_TOOLS = {"wait", "sort_status"}   # 等待/查进度不占预算（否则轮询几下就逼停）
 _WAIT_MAX = 60                     # wait 单次最长秒数
 _TURN_ACTIVE_LIMIT = 1800          # 回合活跃用时上限（LLM＋工具，不含等待/审批）
-_SEND_HISTORY = 60                 # 送入 LLM 的最近消息条数（summary 之外；一次工具调用占 2 条）
-_HISTORY_CHARS = 72000             # 同上，字符预算（从新往旧装，防大段读取把上下文撑爆）
+_SEND_HISTORY = 40                 # 送入 LLM 的最近消息条数（summary 之外；一次工具调用占 2 条）
+_HISTORY_CHARS = 40000             # 同上，字符预算（从新往旧装，防大段读取把上下文撑爆）
+_PAST_TOOL_CHARS = 1200            # 历史回合的工具结果只留开头这么多——
+                                   # 真机实测 2026-11-24：67 条消息的会话里，模型跑完
+                                   # 12 次取证工具后 final_output 直接是空（一次检索就
+                                   # 2000 字，历史里堆十几份把请求顶到超限）。旧证据本就不该
+                                   # 主导当前回答，截断比整轮失败划算。
 _RESULT_CAP = 8000                 # 单个工具结果送入上下文的字符上限（读类工具单独放宽）
 _PERSIST_CAP = 200                 # 单会话落盘消息上限
 _SESSIONS_CAP = 40                 # 会话数上限（超出丢弃最旧）
@@ -530,6 +535,8 @@ def _msg_pair(m: dict, since: str = "") -> list:
         args = m.get("args") if isinstance(m.get("args"), dict) else {}
         tag = "用户拒绝执行" if m.get("approved") is False else ("失败" if m.get("ok") is False else "成功")
         a = json.dumps(args, ensure_ascii=False)[:400] if args else "无参数"
+        if past and len(result) > _PAST_TOOL_CHARS:   # 旧工具结果只留开头，别把上下文撑爆
+            result = result[:_PAST_TOOL_CHARS] + "\n…（历史结果已截断）"
         return [{"role": "user", "content": "〔%s你此前调用 %s(%s) 的结果（%s）〕\n%s" % (
             mark, name, a, tag, result)}]
     return []
@@ -615,6 +622,15 @@ def _turn_tools(since: str) -> list:
     return [m for m in msgs if m.get("role") == "tool" and str(m.get("ts") or "") >= since]
 
 
+def _readonly_turn(since: str) -> bool:
+    """本轮是否只调过只读工具（没动过文件）。只读回合允许整体重跑。"""
+    cards = _turn_tools(since)
+    if not cards:
+        return True
+    return not any(agent_tools.TOOL_META.get(str(m.get("name")), {}).get("write")
+                   for m in cards)
+
+
 def _evidence_gap(since: str, reply: str):
     """本轮查了证据、但答复没落到真实出处 → 返回打回理由，否则 None。
 
@@ -624,8 +640,7 @@ def _evidence_gap(since: str, reply: str):
     cards = [m for m in _turn_tools(since) if m.get("name") == "search_evidence"]
     if not cards:
         return None
-    if any(agent_tools.TOOL_META.get(str(m.get("name")), {}).get("write")
-           for m in _turn_tools(since)):
+    if not _readonly_turn(since):
         return None
     hits = []
     for m in cards:
@@ -683,10 +698,18 @@ async def _turn_async(wake: str = "", expect_tools: bool = False, verify: bool =
         reply = str(getattr(result, "final_output", "") or "").strip()
         used = _count_tool_calls(result)
         if not reply:
-            if used == 0 and empty < 2:
+            # 空回复两种场景：模型压根没动（可自由重跑）；或查了一堆资料后最后一步吐空
+            # （真机实测 2026-11-24：长会话里 12 次取证工具跑完，final_output 为空，
+            # 用户只看到错误条，前面的证据全白查）。后者**只读回合**才允许重跑——写操作
+            # 重跑会把已执行的文件改动再来一次。
+            if empty < 2 and (used == 0 or _readonly_turn(since)):
                 empty += 1
                 extra = ("你上一条是空回复，不能据此结束任务。请继续完成用户当前请求："
-                         "需要操作就调用工具；确认全部完成后才给出带具体内容的最终回复。")
+                         "需要操作就调用工具；确认全部完成后才给出带具体内容的最终回复。"
+                         if used == 0 else
+                         "你上一条是空回复。上面的工具结果已经查到了资料，不要再重复检索，"
+                         "直接据现有证据给出最终答复（每条结论挂「《文件名》第 N 页」）；"
+                         "证据不足的部分明说库里没有。")
                 continue
             reply = ("模型返回了空回复（已执行 %d 次工具，结果见上方的工具卡）。"
                      "可在模型下拉里换一个模型重试，或回复「继续」让我接着做。" % used)

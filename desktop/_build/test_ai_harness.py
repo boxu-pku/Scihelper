@@ -1397,6 +1397,19 @@ class EvidenceTests(_Base):
         with mock.patch.object(aichat, "_turn_tools", return_value=[]):
             self.assertIsNone(aichat._evidence_gap(since, "没有调用工具"))
 
+    def test_09_readonly_turn_guard(self):
+        """空回复重跑只允许在只读回合：动过写操作就绝不整体重跑。"""
+        t = "2026-11-24 17:00"
+        cards = [{"role": "tool", "name": "search_evidence", "ts": t},
+                 {"role": "tool", "name": "read_pdf", "ts": t}]
+        with mock.patch.object(aichat, "_turn_tools", return_value=cards):
+            self.assertTrue(aichat._readonly_turn(t))
+        with mock.patch.object(aichat, "_turn_tools",
+                              return_value=cards + [{"role": "tool", "name": "write_file", "ts": t}]):
+            self.assertFalse(aichat._readonly_turn(t))
+        with mock.patch.object(aichat, "_turn_tools", return_value=[]):
+            self.assertTrue(aichat._readonly_turn(t))
+
 
 async def _deny(rt, name, args, say=""):
     return False
