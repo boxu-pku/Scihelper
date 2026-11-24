@@ -18,6 +18,14 @@ const activeId = ref("")      // 当前会话 id
 const compacting = ref(false)
 const running = ref(false)
 const activity = ref("")     // 后端报告的"此刻在干什么"（思考/执行某工具/等待/等确认）
+// 流式快照（2026-11-24）：后端 /api/ai/live 每 350ms 给一次累积文本。
+// 思考与正文分开——DeepSeek 默认开思考，看不到它就会误以为软件卡了。
+const live = reactive({ on: false, text: "", reasoning: "", seq: 0 })
+const thinkOpen = ref(true)
+const liveTail = computed(() => {
+  const t = live.reasoning || ""
+  return t.length > 700 ? "…" + t.slice(-700) : t
+})
 const pending = ref(null)     // 写工具待确认 {name, args, say}
 const turnError = ref("")
 const sort = ref(null)        // 梳理批次状态（进度卡）
@@ -102,6 +110,7 @@ async function onAiSaved() {
 
 // ---- 拉取与轮询：抽屉开着或回合进行中才轮询 ----
 let timer = null
+let liveTimer = null
 function apply(d) {
   msgs.value = d.messages || []
   sessions.value = d.sessions || []
@@ -137,10 +146,33 @@ async function refresh() {
 async function poll() {
   nowTick.value = Date.now()   // 驱动 busyLabel 秒数跳动
   await refresh()
+  pollLive()
   if (!running.value && !pending.value && !state.aiChat.open) stopPoll()
 }
-function startPoll() { if (!timer) timer = setInterval(poll, 1200) }
-function stopPoll() { if (timer) { clearInterval(timer); timer = null } }
+// 流式快照：seq 没变就什么都不做（避免每 350ms 白重建一次 DOM）
+async function pollLive() {
+  if (!running.value) {
+    if (live.on) { live.on = false; live.text = ""; live.reasoning = ""; live.seq = 0 }
+    return
+  }
+  try {
+    const d = await apiGet("/api/ai/live")
+    if ((d.seq || 0) === live.seq) return
+    live.seq = d.seq || 0
+    live.on = !!d.live
+    live.text = d.content || ""
+    live.reasoning = d.reasoning || ""
+  } catch (e) { /* 轮询失败静默，下一拍再试 */ }
+}
+function startPoll() {
+  if (!timer) timer = setInterval(poll, 1200)
+  if (!liveTimer) liveTimer = setInterval(pollLive, 350)
+}
+function stopPoll() {
+  if (timer) { clearInterval(timer); timer = null }
+  if (liveTimer) { clearInterval(liveTimer); liveTimer = null }
+  if (live.on) { live.on = false; live.text = ""; live.reasoning = ""; live.seq = 0 }
+}
 
 watch(() => state.aiChat.open, v => {
   if (v) { checkCfg(); refresh(); fetchModels(); startPoll() }
@@ -338,7 +370,17 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
       <!-- 消息流 -->
       <div v-for="(m, i) in rendered" :key="i">
         <div v-if="m.role === 'user'" class="aic-user">{{ m.content }}</div>
-        <div v-else-if="m.role === 'assistant'" class="aic-ai md" v-html="m.html"></div>
+        <template v-else-if="m.role === 'assistant'">
+          <!-- 思考过程（随消息留存，可展开回看） -->
+          <div v-if="m.reasoning" class="aic-think">
+            <div class="t-head" @click="openMap['r' + i] = !openMap['r' + i]">
+              <span class="t-ic">💭</span><b>思考过程</b>
+              <span class="muted small">{{ openMap['r' + i] ? "收起" : "展开" }}（{{ m.reasoning.length }} 字）</span>
+            </div>
+            <pre v-show="openMap['r' + i]">{{ m.reasoning }}</pre>
+          </div>
+          <div class="aic-ai md" v-html="m.html"></div>
+        </template>
         <div v-else-if="m.role === 'summary'" class="aic-sum" @click="openMap['s' + i] = !openMap['s' + i]">
           <div class="t-head">
             <span class="t-ic">📋</span><b>前会话摘要</b>
@@ -355,6 +397,19 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
           </div>
           <pre v-show="openMap[i]">{{ m.result }}</pre>
         </div>
+      </div>
+
+      <!-- 流式进行中：正在吐的思考与正文（回合结束后由正式消息接替） -->
+      <div v-if="running && live.reasoning && !live.text" class="aic-think live">
+        <div class="t-head" @click="thinkOpen = !thinkOpen">
+          <span class="t-ic">💭</span><b>思考中</b>
+          <span class="muted small">{{ thinkOpen ? "收起" : "展开" }}</span>
+        </div>
+        <pre v-show="thinkOpen" class="live-think">{{ liveTail }}</pre>
+      </div>
+      <div v-if="running && live.text" class="aic-ai md aic-live">
+        <div class="live-tag">正在生成…</div>
+        <div class="live-body">{{ live.text }}</div>
       </div>
 
       <!-- 写操作确认卡 -->
@@ -547,6 +602,21 @@ watch(() => msgs.value.length + (running.value ? 1 : 0) + (pending.value ? 2 : 0
   background: var(--bg-inset, transparent); cursor: pointer; overflow: hidden; }
 .aic-sum pre { margin: 0; padding: 8px 10px; max-height: 260px; overflow: auto; font-size: 11.5px;
   border-top: 1px dashed var(--border); white-space: pre-wrap; word-break: break-all; color: var(--text-2); }
+
+/* 思考过程（2026-11-24）：灰底斜体小块，默认折叠，展开可滚动 */
+.aic-think { border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+  background: color-mix(in srgb, var(--text-3) 6%, transparent); }
+.aic-think .t-head { cursor: pointer; font-size: 12px; }
+.aic-think pre { margin: 0; padding: 8px 10px; max-height: 240px; overflow: auto; font-size: 11.5px;
+  border-top: 1px solid var(--border); white-space: pre-wrap; word-break: break-word;
+  color: var(--text-3); font-style: italic; line-height: 1.6; }
+.aic-think.live .t-head { cursor: default; }
+.aic-think .live-think { max-height: 160px; }
+
+/* 流式正文气泡：先给个"正在生成"标，逐字增长时不做 markdown 解析（省帧） */
+.aic-live { position: relative; opacity: .96; }
+.aic-live .live-tag { font-size: 11px; color: var(--text-3); margin-bottom: 4px; }
+.aic-live .live-body { white-space: pre-wrap; word-break: break-word; }
 
 .sess-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
   border-bottom: 1px solid var(--border); font-size: 13px; }

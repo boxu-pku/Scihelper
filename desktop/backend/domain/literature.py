@@ -1,0 +1,502 @@
+"""backend/domain/literature.py — 库外文献检索（2026-11-24，第 4 期）
+
+科研通原来只能搜"已经在库里的 PDF"。要补的是**找新文献**：知道有哪些论文存在、
+哪篇值得下、能不能拿到全文。
+
+用哪个源，先说清取舍：
+
+- **Crossref**（`api.crossref.org`）：免费、无需 key、覆盖全球期刊的 DOI 注册记录——
+  Google Scholar 和 Web of Science 索引的期刊论文，绝大多数在 Crossref 都有对应 DOI。
+  这是主力。
+- **arXiv**：预印本，物理/流体/高压方向的新东西往往先出现在这里。
+- **Unpaywall**：按 DOI 查合法开放获取（OA）全文。只认 OA，不碰付费墙和盗版源。
+- **OpenAlex / Semantic Scholar**：学术图谱更全（引用数、作者机构），但现在要么要免费
+  key、要么无 key 时限流 429，先不接；等用户愿意申请 key 再说。
+
+**这两个 API 不碰**（如实告知，不假装能）：Google Scholar 没有开放 API；Web of Science
+要机构订阅 + Clarivate 的 API key，本机拿不到。想要它们的引文网络和全文相关度排序，
+只能人工在浏览器里查，或者走 OpenAlex。
+
+全部只用标准库 urllib，不新增依赖。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+from backend import config
+
+UA = "LitLib/1.0 (research library assistant)"
+CROSSREF = "https://api.crossref.org/works"
+ARXIV = "http://export.arxiv.org/api/query"
+UNPAYWALL = "https://api.unpaywall.org/v2/"
+_TIMEOUT = 20
+
+
+def _conf_file():
+    return config.desktop_data_dir() / "literature.json"
+
+
+def _conf() -> dict:
+    try:
+        with open(_conf_file(), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_conf(**kw) -> dict:
+    d = _conf()
+    d.update({k: v for k, v in kw.items() if v is not None})
+    try:
+        p = _conf_file()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+    return d
+
+
+def contact_email() -> str:
+    """Crossref/Unpaywall 都要求留个联系方式（礼貌池）。用户在设置里填过就用他的。"""
+    return str(_conf().get("email") or "").strip()
+
+
+def _get(url: str, params: dict = None) -> bytes:
+    if params:
+        url = url + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"User-Agent": UA,
+                                               "Accept": "*/*"})
+    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
+        return r.read()
+
+
+def _get_json(url: str, params: dict = None) -> dict:
+    return json.loads(_get(url, params).decode("utf-8", "replace"))
+
+
+# ================================================================ Crossref
+
+def crossref_search(query: str, days: int = 0, limit: int = 10,
+                    sort: str = "relevance") -> list:
+    """按题名/关键词检索 Crossref。days>0 时只要最近 N 天发表的（"每日文献"靠它）。"""
+    q = str(query or "").strip()
+    if not q:
+        return []
+    params = {"query.bibliographic": q,
+              "rows": max(3, min(60, int(limit) * 3)),
+              "select": "DOI,title,author,container-title,issued,type,"
+                        "is-referenced-by-count,abstract,URL"}
+    if days and int(days) > 0:
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - int(days) * 86400))
+        params["filter"] = "from-pub-date:%s" % since
+        # 注意：这里**不加** sort=published。实测加了以后排序完全变成"谁最新谁在前"，
+        # 相关性被丢光——返回的第一条是「水液压系统的速度响应」这种毫不相干的论文。
+        # Crossref 的 filter 与 query 可以共存：先按时间卡窗口，再按相关性排。
+    elif sort == "date":
+        params["sort"] = "published"
+        params["order"] = "desc"
+    em = contact_email()
+    if em:
+        params["mailto"] = em
+    try:
+        doc = _get_json(CROSSREF, params)
+    except Exception as ex:
+        raise RuntimeError("Crossref 检索失败：%s" % ex)
+    out = []
+    for it in (doc.get("message", {}).get("items") or []):
+        rec = {
+            "source": "crossref",
+            "title": _clean_title(it.get("title")),
+            "authors": _authors(it.get("author")),
+            "journal": _clean_title(it.get("container-title")),
+            "year": _year(it.get("issued")),
+            "doi": str(it.get("DOI") or "").strip(),
+            "type": str(it.get("type") or ""),
+            "cites": it.get("is-referenced-by-count") or 0,
+            "abstract": _clean(it.get("abstract") or "")[:900],
+            "url": str(it.get("URL") or "").strip(),
+        }
+        if _is_noise(rec):
+            continue
+        out.append(rec)
+    return _rerank(out, q)[:max(1, int(limit))]
+
+
+_SKIP_TYPES = {"peer-review", "grant", "dataset", "component", "reference-entry",
+               "standard", "posted-content"}
+_SKIP_TITLE = re.compile(r"^(review for|review of|referee report|decision on|"
+                         r"editorial board|correction to|erratum)\b", re.I)
+
+
+def _is_noise(rec: dict) -> bool:
+    """Crossref 里混着大量评审记录（"Review for \"...\""）和挂靠条目，对找文献全无用处。
+
+    实测 2026-11-24：查「polystyrene Hugoniot temperature」，前四条清一色是
+    「Review for "Decoupling Shape Retention from Polymerization Kinetics"」——
+    同一条评审记录还会出现三次（不同评审人）。"""
+    if rec.get("type") in _SKIP_TYPES:
+        return True
+    t = (rec.get("title") or "").strip()
+    if _SKIP_TITLE.match(t):
+        return True
+    if len(t) < 12:            # 只有标题残片/编号的条目
+        return True
+    return False
+
+
+_STOP = {"the", "of", "and", "in", "on", "for", "with", "a", "an", "to", "by", "from",
+         "at", "as", "is", "are", "study", "effect", "effects"}
+
+
+def _rerank(recs: list, query: str) -> list:
+    """按「标题命中查询词的比例」重排，再按被引数。
+
+    Crossref 的 relevance 是全文/元数据混合打分，对多词查询会偏向高频通用词：
+    实测查「quartz Hugoniot sound velocity」，前排全是《Sound Velocity in Nerve
+    Membranes》《石英音叉》这种只命中 sound velocity 的。少见的限定词（Hugoniot）
+    才是意图所在，所以这里按命中覆盖度压一遍。"""
+    terms = [t.lower() for t in re.split(r"\s+", str(query or "")) if len(t) >= 3]
+    terms = [t for t in terms if t not in _STOP]
+    if len(terms) < 2:
+        return recs
+    for r in recs:
+        hay = ((r.get("title") or "") + " " + (r.get("abstract") or "")).lower()
+        r["_hay"] = hay
+        r["_hit"] = sum(1 for t in terms if t in hay)
+    # 稀有词闸门：Hugoniot/polystyrene 这种长词才是意图所在，只命中 sound/velocity
+    # 的论文再"相关"也是跑题。留 2 条以上才启用，否则宁可不过滤。
+    rare = [t for t in terms if len(t) >= 6]
+    if rare:
+        keep = [r for r in recs if any(t in r["_hay"] for t in rare)]
+        if len(keep) >= 2:
+            recs = keep
+    for r in recs:
+        r.pop("_hay", None)
+    recs.sort(key=lambda r: (-r.get("_hit", 0), -int(r.get("cites") or 0)))
+    return recs
+
+
+def _clean(s: str) -> str:
+    s = re.sub(r"<[^>]+>", " ", str(s or ""))
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _clean_title(v) -> str:
+    if isinstance(v, list):
+        v = v[0] if v else ""
+    return _clean(v)
+
+
+def _authors(v) -> str:
+    if not isinstance(v, list) or not v:
+        return ""
+    names = []
+    for a in v[:6]:
+        n = (str(a.get("given") or "").strip() + " " + str(a.get("family") or "").strip()).strip()
+        if not n:
+            n = str(a.get("name") or "").strip()
+        if n:
+            names.append(n)
+    s = "、".join(names)
+    return s + (" 等" if len(v) > 6 else "")
+
+
+def _year(v) -> str:
+    try:
+        p = (v or {}).get("date-parts") or [[None]]
+        y = p[0][0]
+        return str(y) if y else ""
+    except Exception:
+        return ""
+
+
+# ================================================================ arXiv
+
+_ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+def arxiv_search(query: str, limit: int = 8) -> list:
+    """arXiv 预印本检索。query 里的空格转成 AND，短语用引号。"""
+    q = str(query or "").strip()
+    if not q:
+        return []
+    terms = [t for t in re.split(r"\s+", q) if t]
+    sq = " AND ".join('all:"%s"' % t if " " not in t else t for t in terms)
+    params = {"search_query": sq, "start": 0, "max_results": max(1, min(30, int(limit))),
+              "sortBy": "submittedDate", "sortOrder": "descending"}
+    try:
+        raw = _get(ARXIV, params)
+    except Exception as ex:
+        raise RuntimeError("arXiv 检索失败：%s" % ex)
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return []
+    out = []
+    for e in root.findall(_ATOM + "entry"):
+        aid = _clean(e.findtext(_ATOM + "id") or "")
+        m = re.search(r"abs/(\d{4}\.\d{4,5}(?:v\d+)?)", aid)
+        out.append({
+            "source": "arxiv",
+            "title": _clean(e.findtext(_ATOM + "title") or ""),
+            "authors": _clean(e.findtext(_ATOM + "author/" + _ATOM + "name") or ""),
+            "journal": "arXiv 预印本",
+            "year": (e.findtext(_ATOM + "published") or "")[:4],
+            "doi": "",
+            "arxiv": m.group(1) if m else "",
+            "type": "preprint",
+            "cites": 0,
+            "abstract": _clean(e.findtext(_ATOM + "summary") or "")[:900],
+            "url": aid,
+        })
+    return out
+
+
+# ================================================================ 开放获取全文
+
+def oa_pdf(doi: str = "", arxiv_id: str = "") -> str:
+    """按 DOI 或 arXiv 号找**合法开放获取**的 PDF 直链；找不到返回空串。
+
+    只走 Unpaywall（OA 数据库），不碰 Sci-Hub 这类盗版渠道——这一步是给用户省事，
+    不是绕过付费墙。查不到就让用户自己从机构订阅下载。
+    """
+    aid = str(arxiv_id or "").strip()
+    if aid:
+        return "https://arxiv.org/pdf/%s" % aid
+    d = str(doi or "").strip()
+    if not d:
+        return ""
+    em = contact_email() or "litlib@local"
+    try:
+        doc = _get_json(UNPAYWALL + urllib.parse.quote(d), {"email": em})
+    except Exception:
+        return ""
+    best = doc.get("best_oa_location") or {}
+    for k in ("url_for_pdf", "url"):
+        u = str(best.get(k) or "").strip()
+        if u.lower().endswith(".pdf") or k == "url_for_pdf":
+            if u:
+                return u
+    for loc in (doc.get("oa_locations") or []):
+        u = str(loc.get("url_for_pdf") or "").strip()
+        if u:
+            return u
+    return ""
+
+
+def download(url: str, dest_path: str) -> str:
+    """下载到指定路径（先落 .part 再改名，断了不留半截文件）。返回最终路径。"""
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    tmp = dest_path + ".part"
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r, open(tmp, "wb") as f:
+            while True:
+                chunk = r.read(65536)
+                if not chunk:
+                    break
+                f.write(chunk)
+        if os.path.getsize(tmp) < 20000:      # 太小基本是错误页/摘要页，不是 PDF
+            os.remove(tmp)
+            raise ValueError("下载到的不是有效 PDF（文件过小）")
+        os.replace(tmp, dest_path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return dest_path
+
+
+# ================================================================ 排版
+
+def format_records(recs: list, *, head: str = "") -> str:
+    if not recs:
+        return ("（库里没有，在线也没查到。可换更具体的关键词，或放宽时间范围。）")
+    lines = [head] if head else []
+    for i, r in enumerate(recs, 1):
+        bits = []
+        if r.get("year"):
+            bits.append(str(r["year"]))
+        if r.get("journal"):
+            bits.append(str(r["journal"]))
+        if r.get("cites"):
+            bits.append("被引 %s" % r["cites"])
+        if r.get("arxiv"):
+            bits.append("arXiv:" + r["arxiv"])
+        lines.append("[%d] %s" % (i, r.get("title") or "(无标题)"))
+        meta = " · ".join(bits)
+        if r.get("authors"):
+            meta = (r["authors"] + " ｜ " + meta) if meta else r["authors"]
+        if meta:
+            lines.append("    " + meta)
+        if r.get("doi"):
+            lines.append("    DOI: " + r["doi"])
+        elif r.get("url"):
+            lines.append("    " + r["url"])
+        if r.get("abstract"):
+            lines.append("    摘要: " + r["abstract"][:220])
+    return "\n".join(lines)
+
+
+# ================================================================ 每日检索订阅
+
+def _watch_file():
+    return config.desktop_data_dir() / "lit_watch.json"
+
+
+def watches() -> list:
+    try:
+        with open(_watch_file(), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def save_watches(items: list) -> None:
+    try:
+        p = _watch_file()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def add_watch(query: str, days: int = 7, name: str = "", source: str = "all") -> dict:
+    w = {"id": "w%d" % int(time.time() * 1000), "name": str(name or query)[:40],
+         "query": str(query).strip(), "days": max(1, int(days or 7)),
+         "source": source if source in ("all", "crossref", "arxiv") else "all",
+         "last_run": "", "created": time.strftime("%Y-%m-%d %H:%M")}
+    items = watches()
+    items.append(w)
+    save_watches(items)
+    return w
+
+
+def remove_watch(wid: str) -> bool:
+    items = watches()
+    keep = [w for w in items if w.get("id") != wid]
+    if len(keep) == len(items):
+        return False
+    save_watches(keep)
+    return True
+
+
+def run_watch(w: dict, limit: int = 12) -> dict:
+    """跑一条订阅：返回 {watch, records, error}，并更新 last_run。"""
+    recs, err = [], ""
+    src = w.get("source") or "all"
+    try:
+        if src in ("all", "crossref"):
+            recs += crossref_search(w["query"], days=w.get("days") or 7, limit=limit)
+        if src in ("all", "arxiv"):
+            recs += arxiv_search(w["query"], limit=max(4, limit // 2))
+    except Exception as ex:
+        err = str(ex)
+    w["last_run"] = time.strftime("%Y-%m-%d %H:%M")
+    return {"watch": w, "records": recs, "error": err}
+
+
+def due_watches() -> list:
+    """今天还没跑过的订阅（本地日期）。"""
+    today = time.strftime("%Y-%m-%d")
+    return [w for w in watches() if not str(w.get("last_run") or "").startswith(today)]
+
+
+def digest_dir():
+    from pathlib import Path
+    d = Path(str(config.library_root())) / "_文献收件箱" / "每日检索"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def render_digest(results: list) -> str:
+    """把一次订阅汇总渲染成 markdown（也直接写进库，便于日后检索/回看）。"""
+    today = time.strftime("%Y-%m-%d")
+    lines = ["# 每日文献检索 %s" % today, "",
+             "> 自动生成的候选清单，**尚未入库**。看中的用「下这篇」按开放获取取全文，",
+             "> 取不到的是付费墙，需要机构订阅。", ""]
+    total = 0
+    for r in results:
+        w, recs = r["watch"], r["records"]
+        total += len(recs)
+        lines.append("## %s（%s，窗口 %s 天）" % (w.get("name"), w.get("query"), w.get("days")))
+        if r["error"]:
+            lines.append("检索失败：%s" % r["error"])
+            lines.append("")
+            continue
+        if not recs:
+            lines.append("_没有新条目_")
+            lines.append("")
+            continue
+        for i, x in enumerate(recs, 1):
+            meta = " · ".join([b for b in (str(x.get("year") or ""), x.get("journal") or "") if b])
+            lines.append("%d. **%s**" % (i, x.get("title") or ""))
+            if meta:
+                lines.append("   %s" % meta)
+            if x.get("authors"):
+                lines.append("   作者：%s" % x["authors"])
+            if x.get("doi"):
+                lines.append("   DOI：`%s`" % x["doi"])
+            elif x.get("arxiv"):
+                lines.append("   arXiv：`%s`" % x["arxiv"])
+        lines.append("")
+    lines.append("---")
+    lines.append("本次共 %d 条候选。" % total)
+    return "\n".join(lines)
+
+
+def run_daily(force: bool = False) -> dict:
+    """跑今天还没跑的订阅，写 `_文献收件箱/每日检索/YYYY-MM-DD.md`。返回汇总。
+
+    不 force 时当天已跑过就直报"今天跑过了"，不会重复打接口——Crossref/Unpaywall
+    都是公共池，别把人家当免费算力。"""
+    ws = watches()
+    if not ws:
+        return {"ok": True, "ran": 0, "path": "", "text": "",
+                "msg": "没有文献订阅。先让 AI 用 watch_add 建一条，或手动加。"}
+    if not force:
+        due = due_watches()
+        if not due:
+            p = digest_dir() / (time.strftime("%Y-%m-%d") + ".md")
+            txt = ""
+            if p.is_file():
+                try:
+                    txt = p.read_text(encoding="utf-8")
+                except OSError:
+                    txt = ""
+            return {"ok": True, "ran": 0, "path": str(p), "text": txt,
+                    "msg": "今天的订阅都跑过了"}
+        ws = due
+    results = []
+    for w in ws:
+        results.append(run_watch(w, limit=10))
+    # run_watch 改的是传入的那个 dict；这里要把它回写到**全量**列表再落盘，
+    # 否则 save_watches(watches()) 读到的是磁盘上的旧记录，last_run 永远为空。
+    allw = watches()
+    ran = {r["watch"].get("id"): r["watch"].get("last_run") for r in results}
+    for w in allw:
+        if w.get("id") in ran and ran[w["id"]]:
+            w["last_run"] = ran[w["id"]]
+    save_watches(allw)
+    text = render_digest(results)
+    p = digest_dir() / (time.strftime("%Y-%m-%d") + ".md")
+    try:
+        p.write_text(text, encoding="utf-8")
+    except OSError:
+        pass
+    n = sum(len(r["records"]) for r in results)
+    return {"ok": True, "ran": len(results), "count": n, "path": str(p), "text": text,
+            "msg": "已跑 %d 条订阅，%d 条候选 → %s" % (len(results), n, p.name)}

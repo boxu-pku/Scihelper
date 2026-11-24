@@ -127,6 +127,11 @@ def api_ai_activity():
     return lit_json({"ok": True, **aichat.activity_snapshot(), "sort": ai.sort_brief()})
 
 
+@router.get("/api/ai/live")   # 流式增量快照（2026-11-24）：前端 200ms 轮询，seq 未变就不重渲染
+def api_ai_live():
+    return lit_json({"ok": True, **aichat.live_snapshot()})
+
+
 @router.post("/api/ai/chat/new")
 def api_ai_chat_new():
     try:

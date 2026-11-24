@@ -44,13 +44,11 @@ _MAX_TURNS = 40                    # SDK Runner 的 max_turns：模型决策轮�
 _FREE_TOOLS = {"wait", "sort_status"}   # 等待/查进度不占预算（否则轮询几下就逼停）
 _WAIT_MAX = 60                     # wait 单次最长秒数
 _TURN_ACTIVE_LIMIT = 1800          # 回合活跃用时上限（LLM＋工具，不含等待/审批）
-_SEND_HISTORY = 40                 # 送入 LLM 的最近消息条数（summary 之外；一次工具调用占 2 条）
-_HISTORY_CHARS = 40000             # 同上，字符预算（从新往旧装，防大段读取把上下文撑爆）
-_PAST_TOOL_CHARS = 1200            # 历史回合的工具结果只留开头这么多——
-                                   # 真机实测 2026-11-24：67 条消息的会话里，模型跑完
-                                   # 12 次取证工具后 final_output 直接是空（一次检索就
-                                   # 2000 字，历史里堆十几份把请求顶到超限）。旧证据本就不该
-                                   # 主导当前回答，截断比整轮失败划算。
+_SEND_HISTORY = 400                # 送入 LLM 的最近消息条数（summary 之外；一次工具调用占 2 条）
+_HISTORY_CHARS = 600000            # 同上，字符预算
+_HISTORY_GUARD = 0.75              # 超预算就自动压缩：估 token 接近模型窗口 75% 时先摘要再发
+_PAST_TOOL_CHARS = 4000            # 历史回合的工具结果只留开头这么多
+_REASONING_STORE = 4000            # 思考过程随消息留存的上限（回看用；超长的不值得占存储）
 _RESULT_CAP = 8000                 # 单个工具结果送入上下文的字符上限（读类工具单独放宽）
 _PERSIST_CAP = 200                 # 单会话落盘消息上限
 _SESSIONS_CAP = 40                 # 会话数上限（超出丢弃最旧）
@@ -61,7 +59,10 @@ _SESSIONS_CAP = 40                 # 会话数上限（超出丢弃最旧）
 # notices=后台批次结束通知的累计数（回合用它发现"思考期间有新通知到了"）。
 _state: dict = {"sessions": [], "active": "", "running": False,
                 "pending": None, "turn_error": "", "compacting": False,
-                "full_access": False, "stop": False, "activity": "", "notices": 0}
+                "full_access": False, "stop": False, "activity": "", "notices": 0,
+                # 流式实时快照：{reasoning, content, seq}。不写进 messages，回合结束清空，
+                # 由 /api/ai/live 高频轮询取走——只在确实有增量时才重建，读端做法见 live_snapshot。
+                "live": None}
 
 
 def _now():
@@ -190,6 +191,31 @@ def _append_to(sess: dict, msg: dict) -> None:
 def _set_activity(text: str) -> None:
     with _lock:
         _state["activity"] = text
+
+
+def _live_delta(kind: str, text: str) -> None:
+    """流式增量：累积到 live 快照。前端按 seq 判断是否有新内容。
+    思考与正文分开累积——一个回合里模型可能思考多次（每次工具调用后重新思考）。"""
+    with _lock:
+        live = _state["live"]
+        if live is None:
+            live = {"reasoning": "", "content": "", "seq": 0}
+            _state["live"] = live
+        if kind == "reasoning":
+            live["reasoning"] += text
+        else:
+            live["content"] += text
+        live["seq"] += 1
+
+
+def live_snapshot() -> dict:
+    """当前回合的流式快照。前端 200ms 轮询一次：seq 没变就不用重渲染。"""
+    with _lock:
+        live = _state["live"]
+        if not live:
+            return {"live": False, "reasoning": "", "content": "", "seq": 0}
+        return {"live": True, "reasoning": live["reasoning"],
+                "content": live["content"], "seq": live["seq"]}
 
 
 def _session(sid: str) -> dict | None:
@@ -472,6 +498,14 @@ def _system_prompt() -> str:
         "   ③ 多篇结论冲突时并列给出各自的条件（压力段、方法、年份），不要私自选边站；"
         "只有一篇提到某数时，补一句「仅此一篇，未见独立验证」。\n"
         "   需要核对某篇原文的上下文时，用 only=该篇相对路径；要读整页原文再用 read_pdf。",
+        "2d. **分清「库里有什么」和「世界上有什么」**：问「我库里有没有 X」用 search_evidence / "
+        "search_library；问「最近这个方向有什么新文章」「有没有人做过 X」「帮我查查这方面文献」"
+        "——那是要库外的东西，必须用 search_online（Crossref 期刊 + arXiv 预印本）。"
+        "两者结果不能混着说：说清哪条在库里、哪条是网上查到的。Google Scholar 与 Web of Science "
+        "没有开放接口，别声称能查它们；Crossref 覆盖同样的期刊 DOI 池，如实这么讲就行。\n"
+        "   要全文就用 fetch_paper（按 DOI/arXiv 号走 Unpaywall 只取**合法开放获取**的版本）；"
+        "取不到就明说是付费墙、需要机构订阅，**不要去盗版源**。做成每日追踪用 watch_add，"
+        "每天首次打开软件会自动跑，结果写在库内 `_文献收件箱/每日检索/日期.md`。",
         "3. 整理收件箱的做法：①list_inbox 看条目与 hint（若提示子文件夹里有未登记的 PDF，先用 move_path "
         "把它们移到 _文献收件箱/ 顶层，再 list_inbox 一次）；②没有 hint 的按主题判据判断，"
         "用 sort_inbox 的 hints 参数一并指定；③一次 sort_inbox 把全部条目启动：普通论文/综述 depth=full"
@@ -689,14 +723,26 @@ async def _turn_async(wake: str = "", expect_tools: bool = False, verify: bool =
         if extra:
             input_items.append({"role": "user", "content": extra})
             extra = ""
+        reasoning = []
+        with _lock:
+            _state["live"] = {"reasoning": "", "content": "", "seq": 0}
+
+        def on_delta(kind: str, text: str, _r=reasoning) -> None:
+            if kind == "reasoning":
+                _r.append(text)
+            _live_delta(kind, text)
+
         _set_activity("思考中…")
         result = await agent_tools.run_turn(
             instructions=instructions, input_items=input_items, runtime=rt,
-            max_turns=_MAX_TURNS)
+            max_turns=_MAX_TURNS, on_delta=on_delta)
         if _state["stop"]:
             raise agent_tools.StopRequested()
+        with _lock:
+            _state["live"] = None
         reply = str(getattr(result, "final_output", "") or "").strip()
         used = _count_tool_calls(result)
+        think = "".join(reasoning).strip()
         if not reply:
             # 空回复两种场景：模型压根没动（可自由重跑）；或查了一堆资料后最后一步吐空
             # （真机实测 2026-11-24：长会话里 12 次取证工具跑完，final_output 为空，
@@ -726,7 +772,10 @@ async def _turn_async(wake: str = "", expect_tools: bool = False, verify: bool =
                 nudged = True
                 extra = gap
                 continue
-        _append({"role": "assistant", "content": reply})
+        msg = {"role": "assistant", "content": reply}
+        if think:
+            msg["reasoning"] = think[:_REASONING_STORE]   # 思考过程随消息留存，前端可展开回看
+        _append(msg)
         return
 
 

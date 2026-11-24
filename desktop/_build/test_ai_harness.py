@@ -1195,9 +1195,10 @@ class AgentHarnessTests(_Base):
     def test_01_all_tools_registered_with_schema(self):
         self.assertTrue(self.at.sdk_ready()[0], "构建环境缺 openai-agents：%s" % self.at.sdk_ready()[1])
         tools = self.at.build_tools()
-        self.assertEqual(len(tools), 26)
+        self.assertEqual(len(tools), 31)
         names = {t.name for t in tools}
-        for expected in ("search_library", "search_evidence", "list_topics", "list_inbox",
+        for expected in ("search_library", "search_evidence", "search_online", "fetch_paper",
+                         "watch_add", "watch_list", "watch_run", "list_topics", "list_inbox",
                          "read_pdf", "read_file",
                          "list_dir", "refs_lookup", "sort_status", "wait", "initialize" and "sort_inbox",
                          "set_hint", "add_doi", "create_topic", "move_path", "write_file", "edit_file",
@@ -1409,6 +1410,76 @@ class EvidenceTests(_Base):
             self.assertFalse(aichat._readonly_turn(t))
         with mock.patch.object(aichat, "_turn_tools", return_value=[]):
             self.assertTrue(aichat._readonly_turn(t))
+
+
+# ================================================================ 库外文献（第 4 期）
+
+class LiteratureTests(_Base):
+    """在线文献层：噪声过滤、重排、时间窗口、每日摘要。全部离线打桩，不联网。"""
+
+    def test_01_peer_review_records_are_dropped(self):
+        from backend.domain import literature as L
+        rec = {"type": "peer-review", "title": 'Review for "Decoupling Shape Retention"'}
+        self.assertTrue(L._is_noise(rec))
+        self.assertTrue(L._is_noise({"type": "journal-article", "title": "Review for \"X\""}))
+        self.assertTrue(L._is_noise({"type": "journal-article", "title": "short"}))
+        self.assertFalse(L._is_noise(
+            {"type": "journal-article",
+             "title": "Sound Velocity and Melting of CaSiO3 Under Shock Compression"}))
+
+    def test_02_rerank_prefers_rare_term_hits(self):
+        from backend.domain import literature as L
+        recs = [
+            {"title": "A correction method for measuring sound source volume velocity",
+             "abstract": "", "cites": 0},
+            {"title": "Sound Velocity in Nerve Membranes", "abstract": "", "cites": 9},
+            {"title": "Shock Hugoniot of Quartz and Sound Velocity along the Release",
+             "abstract": "", "cites": 1},
+        ]
+        out = L._rerank(recs, "shock Hugoniot sound velocity")
+        self.assertIn("Hugoniot", out[0]["title"])     # 稀有词命中者必须排到最前
+        self.assertEqual(len(out), 3)
+
+    def test_03_format_records_has_doi_and_venue(self):
+        from backend.domain import literature as L
+        txt = L.format_records([{
+            "source": "crossref", "title": "Determination of shock Hugoniot",
+            "authors": "X Zhang、Y Xiao", "journal": "AIP Advances", "year": "2026",
+            "doi": "10.1063/5.0352604", "cites": 3, "abstract": "abstract text"}], head="头")
+        self.assertIn("10.1063/5.0352604", txt)
+        self.assertIn("AIP Advances", txt)
+        self.assertIn("[1]", txt)
+        self.assertIn("这是结论", L.format_records([]) + "这是结论")   # 空列表不抛错
+
+    def test_04_digest_render_and_idempotent_day(self):
+        from backend.domain import literature as L
+        txt = L.render_digest([{
+            "watch": {"name": "冲击声速", "query": "shock Hugoniot", "days": 7},
+            "records": [{"title": "T1", "year": "2026", "journal": "J1",
+                         "doi": "10.1/x", "authors": "A B"}], "error": ""}])
+        self.assertIn("# 每日文献检索", txt)
+        self.assertIn("冲击声速", txt)
+        self.assertIn("10.1/x", txt)
+        # 空订阅：run_daily 不该联网
+        with mock.patch.object(L, "watches", return_value=[]):
+            r = L.run_daily()
+            self.assertEqual(r["ran"], 0)
+
+    def test_05_watch_crud_roundtrip(self):
+        from backend.domain import literature as L
+        items = []
+        with mock.patch.object(L, "watches", side_effect=lambda: list(items)), \
+             mock.patch.object(L, "save_watches", side_effect=lambda x: items.clear() or items.extend(x)):
+            w = L.add_watch("shock hugoniot", days=7, name="测试")
+            self.assertTrue(w["id"])
+            self.assertEqual(items[0]["query"], "shock hugoniot")
+            self.assertTrue(L.remove_watch(w["id"]))
+            self.assertEqual(items, [])
+
+    def test_06_prompt_knows_online_and_watch(self):
+        prompt = aichat._system_prompt()
+        for k in ("search_online", "fetch_paper", "watch_add"):
+            self.assertIn(k, prompt)
 
 
 async def _deny(rt, name, args, say=""):

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from backend import config
 from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn, ai, reader
 
-app = FastAPI(title="科研通", version="0.9.1")
+app = FastAPI(title="科研通", version="0.9.2")
 
 app.include_router(api_get.router)
 app.include_router(api_post.router)
@@ -40,6 +40,43 @@ def health() -> JSONResponse:
         "pid": os.getpid(),
         "library_root_ok": root_ok,
     })
+
+
+_daily_done = {"ran": False}
+
+
+@app.on_event("startup")
+def _literature_daily() -> None:
+    """启动后跑一次「今天还没跑的文献订阅」（2026-11-24，第 4 期）。
+
+    放后台线程，不阻塞窗口拉起——Crossref 请求慢起来要十几秒。
+    只跑当天未跑过的订阅；重启软件不会重复打接口。失败只记日志，不影响启动。
+    """
+    import threading
+
+    def _run():
+        try:
+            from backend.domain import literature
+            r = literature.run_daily()
+            _daily_done["ran"] = True
+            if r.get("ran"):
+                print("[literature] 每日检索：%s" % r.get("msg"))
+        except Exception as ex:          # 网络不通/接口变更都不该拦住软件启动
+            print("[literature] 每日检索失败：%s" % ex)
+
+    threading.Thread(target=_run, name="lit-daily", daemon=True).start()
+
+
+@app.get("/api/literature/daily")
+def api_literature_daily(force: bool = False):
+    """手动触发/查看今日文献摘要（force=true 立刻重跑，不管今天跑没跑过）。"""
+    from fastapi.responses import JSONResponse
+    from backend.domain import literature
+    try:
+        r = literature.run_daily(force=bool(force))
+        return JSONResponse({"ok": True, **r})
+    except Exception as ex:
+        return JSONResponse({"ok": False, "error": str(ex)}, status_code=500)
 
 
 # 老版静态目录（老 app.js 原样指向新后端做全功能回归验收；正式前端为 frontend_dist）

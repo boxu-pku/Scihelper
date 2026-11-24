@@ -335,6 +335,121 @@ def impl_add_doi(doi: str = "") -> str:
 _CAT_CN = {"daily": "日常", "research": "科研", "meeting": "会议"}
 
 
+# ================================================================ 库外文献（第 4 期）
+
+def impl_search_online(query: str = "", days: int = 0, limit: int = 10,
+                       source: str = "all") -> str:
+    """在线检索 Crossref / arXiv，返回题录（标题、作者、期刊、年份、DOI、摘要）。"""
+    from backend.domain import literature as L
+    q = str(query or "").strip()
+    if not q:
+        raise ValueError("缺少检索词 query")
+    try:
+        lim = max(1, min(20, int(limit)))
+        d = max(0, int(days))
+    except (TypeError, ValueError):
+        lim, d = 10, 0
+    src = str(source or "all").lower()
+    if src not in ("all", "crossref", "arxiv"):
+        src = "all"
+    recs, errs = [], []
+    if src in ("all", "crossref"):
+        try:
+            recs += L.crossref_search(q, days=d, limit=lim)
+        except Exception as ex:
+            errs.append(str(ex))
+    if src in ("all", "arxiv"):
+        try:
+            recs += L.arxiv_search(q, limit=max(3, lim // 2))
+        except Exception as ex:
+            errs.append(str(ex))
+    seen, uniq = set(), []
+    for r in recs:                       # 同一篇可能同时有 DOI 与预印本，去重
+        k = (r.get("doi") or "").lower() or (r.get("title") or "").lower()[:40]
+        if k in seen:
+            continue
+        seen.add(k)
+        uniq.append(r)
+    head = "在线检索「%s」%s：%d 条" % (
+        q, ("近 %d 天" % d) if d else "不限时间", len(uniq[:lim]))
+    if errs:
+        head += "（部分源失败：%s）" % "；".join(errs)[:120]
+    head += "\n（Crossref 覆盖期刊 DOI；arXiv 是预印本。要全文就说「下这篇」，我按 OA 找合法全文。）"
+    return L.format_records(uniq[:lim], head=head)
+
+
+def impl_fetch_paper(doi: str = "", arxiv_id: str = "", name: str = "") -> str:
+    """按 DOI / arXiv 号下载**开放获取**全文并登记到收件箱。查不到 OA 就如实说。"""
+    import os
+    import tempfile
+    from backend.domain import literature as L, inbox
+    d = str(doi or "").strip()
+    aid = str(arxiv_id or "").strip()
+    if not d and not aid:
+        raise ValueError("需要 doi 或 arxiv_id 之一")
+    url = L.oa_pdf(d, aid)
+    if not url:
+        return ("《%s》没有找到合法的开放获取全文（Unpaywall 里没有 OA 版本）。"
+                "付费墙的论文需要你用机构订阅下载后拖进收件箱；我不会去盗版源取。"
+                % (d or aid))
+    base = (str(name or "").strip() or d or ("arXiv " + aid)).replace("/", "-")[:120]
+    if not base.lower().endswith(".pdf"):
+        base += ".pdf"
+    tmpdir = tempfile.mkdtemp(prefix="litlib_dl_")
+    path = os.path.join(tmpdir, base)
+    try:
+        L.download(url, path)
+        e = inbox.add_pdf_path(path)
+    finally:
+        try:
+            os.remove(path)
+            os.rmdir(tmpdir)
+        except OSError:
+            pass
+    return ("已下载并建档：id=%s 《%s》\n来源 %s（开放获取）"
+            % (e.get("id"), str(e.get("title") or base)[:80], url))
+
+
+def impl_watch_add(query: str = "", days: int = 7, name: str = "") -> str:
+    """新增一条每日文献检索订阅。"""
+    from backend.domain import literature as L
+    q = str(query or "").strip()
+    if not q:
+        raise ValueError("缺少检索式 query")
+    w = L.add_watch(q, days=days, name=name)
+    return "已订阅「%s」：每 %d 天窗口、每天首次打开软件时自动查一次（id=%s）" % (
+        w["name"], w["days"], w["id"])
+
+
+def impl_watch_list() -> str:
+    from backend.domain import literature as L
+    ws = L.watches()
+    if not ws:
+        return "还没有文献订阅。用 watch_add 建一条，例如「shock Hugoniot sound velocity」。"
+    lines = ["文献订阅 %d 条：" % len(ws)]
+    for w in ws:
+        lines.append("- id=%s 「%s」query=%s｜窗口 %s 天｜上次 %s"
+                     % (w.get("id"), w.get("name"), w.get("query"),
+                        w.get("days"), w.get("last_run") or "从未"))
+    return "\n".join(lines)
+
+
+def impl_watch_run(wid: str = "", limit: int = 10) -> str:
+    from backend.domain import literature as L
+    ws = L.watches()
+    targets = [w for w in ws if not wid or w.get("id") == wid]
+    if not targets:
+        return "没有匹配的订阅（id=%s）。先用 watch_list 看现有 id。" % wid
+    out = []
+    for w in targets:
+        r = L.run_watch(w, limit=limit)
+        out.append("【%s】%s" % (w.get("name"), ("失败：" + r["error"]) if r["error"]
+                                else "%d 条" % len(r["records"])))
+        out.append(L.format_records(r["records"][:limit]))
+    L.save_watches(ws)      # run_watch 更新了 last_run，落盘
+    return "\n".join(out)
+
+
 def _fmt_task(t: dict) -> str:
     bits = ["id=%s" % t.get("id")]
     urg = int(t.get("urgency") or 0)
@@ -569,6 +684,49 @@ def build_tools():
         return await _exec(ctx, "add_doi", True, impl_add_doi, say="按 DOI 建档", doi=doi)
 
     @function_tool(strict_mode=False)
+    async def search_online(ctx: RunContextWrapper[Runtime], query: str, days: int = 0,
+                            limit: int = 10, source: str = "all") -> str:
+        """搜**库外**的新文献（Crossref 期刊 + arXiv 预印本），返回题录与 DOI。
+        用户问「最近有什么新文章」「帮我查查这个方向有哪些论文」「有没有人做过 X」时用它——
+        它查互联网，不是查本机文献库（查库用 search_evidence / search_library）。
+        days>0 只看最近 N 天（做每日/每周追踪时填 7 或 30）；source 可选 all/crossref/arxiv。
+        注意：Google Scholar 和 Web of Science 没有可用接口，这里用 Crossref 覆盖同样的期刊
+        DOI 池；要它们的引文网络得人工查。"""
+        return await _exec(ctx, "search_online", False, impl_search_online, cap=_READ_CAP,
+                           say="在线检索「%s」" % query, query=query, days=days,
+                           limit=limit, source=source)
+
+    @function_tool(strict_mode=False)
+    async def fetch_paper(ctx: RunContextWrapper[Runtime], doi: str = "",
+                          arxiv_id: str = "", name: str = "") -> str:
+        """按 DOI 或 arXiv 号下载**合法开放获取**全文（Unpaywall）并直接建档进收件箱。
+        用户说「这篇下下来」「帮我存进来」时用。付费墙论文会明确失败，不绕盗版源。"""
+        return await _exec(ctx, "fetch_paper", True, impl_fetch_paper,
+                           say="下载全文 %s" % (doi or arxiv_id),
+                           doi=doi, arxiv_id=arxiv_id, name=name)
+
+    @function_tool(strict_mode=False)
+    async def watch_add(ctx: RunContextWrapper[Runtime], query: str, days: int = 7,
+                        name: str = "") -> str:
+        """新建一条**每日文献追踪**订阅：每天首次打开软件时自动按这个检索式查最近 N 天的新文献。
+        用户说「每天帮我盯着 X 方向」时用它，query 写英文关键词效果最好。"""
+        return await _exec(ctx, "watch_add", True, impl_watch_add,
+                           say="订阅「%s」" % (name or query), query=query, days=days, name=name)
+
+    @function_tool(strict_mode=False)
+    async def watch_list(ctx: RunContextWrapper[Runtime]) -> str:
+        """列出已有文献订阅及其上次运行时间。"""
+        return await _exec(ctx, "watch_list", False, impl_watch_list,
+                           say="查文献订阅")
+
+    @function_tool(strict_mode=False)
+    async def watch_run(ctx: RunContextWrapper[Runtime], id: str = "",
+                        limit: int = 10) -> str:
+        """立刻跑一次文献订阅（id 留空=全部）。"""
+        return await _exec(ctx, "watch_run", True, impl_watch_run, cap=_READ_CAP,
+                           say="跑文献订阅", wid=id, limit=limit)
+
+    @function_tool(strict_mode=False)
     async def create_topic(ctx: RunContextWrapper[Runtime], name: str) -> str:
         """新建主题文件夹（文献PDF/ 下，含内容简介骨架并登记总索引小节）。
         名称惯例「两位序号_名称」，序号接现有最大号。"""
@@ -657,6 +815,13 @@ def build_tools():
     _register("search_library", "全库检索（md 全文＋文件名＋PDF 正文）", "query", False, search_library)
     _register("search_evidence", "段落级取证检索（带页码的原文片段，回答具体问题用这个）",
               "query, limit=8, per_paper=2, only=", False, search_evidence)
+    _register("search_online", "在线检索 Crossref+arXiv 找库外文献", "query, days=0, limit=10, source=all",
+              False, search_online)
+    _register("fetch_paper", "按 DOI/arXiv 号下 OA 全文并建档", "doi=\"\", arxiv_id=\"\", name=\"\"",
+              True, fetch_paper)
+    _register("watch_add", "新建每日文献追踪订阅", "query, days=7, name=\"\"", True, watch_add)
+    _register("watch_list", "列出文献订阅", "无", False, watch_list)
+    _register("watch_run", "立刻跑文献订阅（id 空=全部）", "id=\"\", limit=10", True, watch_run)
     _register("list_topics", "主题列表＋各主题收录判据＋PDF 计数", "无", False, list_topics)
     _register("list_inbox", "收件箱待梳理条目＋子文件夹未登记 PDF", "无", False, list_inbox)
     _register("read_pdf", "读库内 PDF 任意连续几页（扫描页自动 OCR）", "rel, start=1, pages=3", False, read_pdf)
@@ -711,7 +876,10 @@ def build_model():
 
 def model_settings(cfg=None) -> "ModelSettings":
     cfg = cfg or config.ai_cfg()
-    kw = {"max_tokens": 8000, "temperature": 0.3,
+    # max_tokens 是**生成**上限，思考 token 也算在里面。DeepSeek 默认开思考、思考默认可到
+    # 64K；原来卡 8000 时，复杂回合里思考就能把额度吃光，content 为空 —— 打包版实测
+    # 2026-11-24 两次「API 返回了空内容」就是这个原因，不是模型没答，是没地方写了。
+    kw = {"max_tokens": 65536, "temperature": 0.3,
           "parallel_tool_calls": False}   # 串行执行：前端工具卡按顺序可读，审批也逐条
     if "open.bigmodel.cn" in cfg["base_url"]:
         kw["extra_body"] = {"thinking": {"type": "disabled"}}   # 决策类调用关思考，约省一半时间
@@ -750,8 +918,14 @@ else:  # pragma: no cover
 
 
 async def run_turn(*, instructions: str, input_items: list, runtime: Runtime,
-                   max_turns: int = 40):
-    """跑一个 agent 回合。返回 RunResult（final_output 是最终回复文本）。"""
+                   max_turns: int = 40, on_delta=None):
+    """跑一个 agent 回合。返回 RunResult（final_output 是最终回复文本）。
+
+    on_delta(kind, text)：流式增量回调，kind 为 "reasoning"（模型思考）或 "content"（正式答复）。
+    DeepSeek 默认开思考，SDK 会把 chat/completions 的 reasoning_content 映射成
+    response.reasoning_summary_text.delta 事件——不接这一步，用户只看到"思考中…"转圈，
+    看不到模型在纠结什么，长回合体感像卡死。
+    """
     if _SDK_ERROR is not None:
         raise RuntimeError("AI 依赖未安装：%s" % _SDK_ERROR)
     if not TOOLS:
@@ -761,10 +935,25 @@ async def run_turn(*, instructions: str, input_items: list, runtime: Runtime,
     try:
         agent = Agent(name="科研通助手", instructions=instructions, model=model,
                       model_settings=model_settings(cfg), tools=TOOLS)
-        return await Runner.run(
-            agent, input=input_items, context=runtime, max_turns=max_turns, hooks=_Hooks(),
-            run_config=RunConfig(tracing_disabled=True, workflow_name="科研通 AI 助手"),
-        )
+        run_config = RunConfig(tracing_disabled=True, workflow_name="科研通 AI 助手")
+        if on_delta is None:
+            return await Runner.run(agent, input=input_items, context=runtime,
+                                    max_turns=max_turns, hooks=_Hooks(), run_config=run_config)
+        stream = Runner.run_streamed(agent, input=input_items, context=runtime,
+                                     max_turns=max_turns, hooks=_Hooks(), run_config=run_config)
+        async for ev in stream.stream_events():
+            if ev.type != "raw_response_event":
+                continue
+            kind = getattr(ev.data, "type", "")
+            if kind.endswith(".delta"):
+                d = getattr(ev.data, "delta", "")
+                if not d:
+                    continue
+                if "reasoning" in kind:
+                    on_delta("reasoning", d)
+                elif kind == "response.output_text.delta":
+                    on_delta("content", d)
+        return stream            # RunResultStreaming 与 RunResult 同基类，final_output/new_items 都有
     finally:
         try:
             await client.close()
