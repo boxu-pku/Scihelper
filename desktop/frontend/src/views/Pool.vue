@@ -8,6 +8,8 @@ const pending = ref(0)
 const tab = ref("main")
 const themeF = ref("")
 const sort = ref("date")
+const msg = ref("")
+const busy = ref("")
 
 async function fetchPool() {
   const d = await apiGet("/api/pool")
@@ -16,10 +18,13 @@ async function fetchPool() {
 }
 onMounted(fetchPool)
 
-const isDl = e => e.status === "downloaded"
-const isFail = e => !isDl(e) && !!e.dl_fail
-const inMain = e => !isDl(e) && !isFail(e) && (e.rele === 0 || e.rele >= 3)
-const isLow = e => !isDl(e) && !isFail(e) && e.rele > 0 && e.rele < 3
+// 归档（archived）是 0.9.6 加的：老候选只打标记移出「池中」，不删数据。
+// 判定顺序必须是「先看归档」——否则已归档的低分条目会照旧出现在低相关栏里。
+const isArchived = e => !!e.archived
+const isDl = e => !isArchived(e) && e.status === "downloaded"
+const isFail = e => !isArchived(e) && !isDl(e) && !!e.dl_fail
+const inMain = e => !isArchived(e) && !isDl(e) && !isFail(e) && (e.rele === 0 || e.rele >= 3)
+const isLow = e => !isArchived(e) && !isDl(e) && !isFail(e) && e.rele > 0 && e.rele < 3
 
 const themes = computed(() => {
   const t = {}
@@ -32,7 +37,7 @@ const list = computed(() => {
   if (sort.value === "rel") l.sort((a, b) => (b.rele || 0) - (a.rele || 0) || (b.added || "").localeCompare(a.added || ""))
   else if (sort.value === "imp") l.sort((a, b) => (b.imp || 0) - (a.imp || 0) || (b.rele || 0) - (a.rele || 0))
   else l.sort((a, b) => (b.added || "").localeCompare(a.added || ""))
-  const f = { main: inMain, low: isLow, fail: isFail, dl: isDl, all: () => true }[tab.value]
+  const f = { main: inMain, low: isLow, fail: isFail, dl: isDl, arc: isArchived, all: () => true }[tab.value]
   return l.filter(f)
 })
 const tabs = computed(() => [
@@ -40,6 +45,7 @@ const tabs = computed(() => [
   ["low", "低相关(1–2)", pool.value.filter(isLow).length],
   ["fail", "下载失败", pool.value.filter(isFail).length],
   ["dl", "已下载", pool.value.filter(isDl).length],
+  ["arc", "已归档", pool.value.filter(isArchived).length],
   ["all", "全部", pool.value.length],
 ])
 
@@ -66,6 +72,49 @@ async function purgeLow() {
   await apiPost("/api/pool", { purge_low: true })
   await fetchPool(); await refreshData()
 }
+
+// 2026-11-24（0.9.6）：一键取全文——后端走 arXiv / Europe PMC / Unpaywall 三条 OA 通道，
+// 下到 文献PDF/_待分类 建题录，并按 DOI 把这条池条目核销成「已下载」。找不到 OA 就如实报错，
+// 不去碰付费墙，也不碰盗版源。
+async function fetchPdf(e) {
+  if (busy.value) return
+  busy.value = e.id
+  msg.value = "正在找开放获取全文…"
+  try {
+    const r = await apiPost("/api/pool/fetch", { id: e.id })
+    msg.value = r.already ? (r.message || "已入库")
+      : `已入库：${r.file}（${r.open_source}${r.suggest_topic ? "，建议归入 " + r.suggest_topic : ""}）`
+    await fetchPool(); await refreshData()
+  } catch (err) {
+    msg.value = "取全文失败：" + (err.message || "未知原因")
+  } finally {
+    busy.value = ""
+  }
+}
+async function archiveStale() {
+  if (!confirm("把 90 天以上没打过分、也没下载、没标失败的候选移进「已归档」？\n只打标记、不删数据，随时可撤销。")) return
+  try {
+    const r = await apiPost("/api/pool", { archive_stale: 90 })
+    msg.value = `已归档 ${r.archived || 0} 条（${r.cutoff} 之前的未评分候选）`
+    await fetchPool(); await refreshData()
+  } catch (err) {
+    msg.value = "归档失败：" + (err.message || "未知原因")
+  }
+}
+async function unarchive(e) {
+  await apiPost("/api/pool", { id: e.id, archived: false })
+  await fetchPool(); await refreshData()
+}
+async function unarchiveAll() {
+  if (!confirm("把全部归档条目放回池中？")) return
+  try {
+    const r = await apiPost("/api/pool", { unarchive_all: true })
+    msg.value = `已撤销 ${r.unarchived || 0} 条归档`
+    await fetchPool(); await refreshData()
+  } catch (err) {
+    msg.value = "撤销失败：" + (err.message || "未知原因")
+  }
+}
 </script>
 
 <template>
@@ -73,7 +122,7 @@ async function purgeLow() {
     <h1 class="page-title">文献池</h1>
     <p class="muted small page-sub">
       每日检索到的候选文献。评相关度（★1–5）：3 度以上留在池中并作为偏好增强检索；1–2 度进低相关归档；「已下载」由库内 DOI 自动判定。
-      也可以直接对 AI 说「帮我搜一批 X 放到池里」，它会把候选直接放进来
+      可以直接对 AI 说「帮我搜一批 X 放到池里」，它会把候选直接放进来
     </p>
     <div class="filter-bar card">
       <label>主题
@@ -96,7 +145,15 @@ async function purgeLow() {
               @click="tab = k">{{ label }} {{ c }}</button>
       <button v-if="tab === 'low'" class="small danger-btn" style="margin-left:auto"
               @click="purgeLow">🗑 清空低相关（{{ pool.filter(isLow).length }}）</button>
+      <button v-if="tab === 'main' || tab === 'all'" class="small ghost" style="margin-left:auto"
+              title="只归档「没打过分 + 90 天前进来的」；已评分、已下载、已标失败的一律不动。只打标记，不删数据，撤销在「已归档」栏"
+              @click="archiveStale">
+        🗂 归档 90 天未评分的
+      </button>
+      <button v-if="tab === 'arc'" class="small ghost" style="margin-left:auto"
+              @click="unarchiveAll">↩ 全部撤销归档</button>
     </div>
+    <p v-if="msg" class="muted small pool-msg">{{ msg }}</p>
 
     <div v-if="list.length" class="pool-list">
       <div v-for="e in list" :key="e.id" class="card pool-item">
@@ -109,6 +166,7 @@ async function purgeLow() {
         <div v-if="e.comment" class="pi-comment">💬 {{ e.comment }}</div>
         <div v-if="e.flag_doi" class="pi-warn">⚠ 链接/DOI 待核查{{ e.flag_note ? "：" + e.flag_note : "" }}</div>
         <div v-if="e.dl_fail" class="pi-warn amber">⬇ 尝试下载失败{{ e.dl_note ? "：" + e.dl_note : "" }}（已归档，可撤销）</div>
+        <div v-if="e.archived" class="pi-dim">🗂 已归档于 {{ e.archived_ts || "" }}{{ e.archived_by ? "（" + e.archived_by + "）" : "" }}</div>
         <div class="pi-foot">
           <span class="stars" @click.stop>
             <span v-for="i in 5" :key="i" class="st" :class="{ on: i <= (e.rele || 0) }"
@@ -116,8 +174,13 @@ async function purgeLow() {
           </span>
           <span class="muted small" title="AI重要度：顶刊+2、奠基/综述+1、你评3/4–5再加1/2（5分封顶）">AI重要度 {{ e.imp ?? 0 }}/5</span>
           <span v-if="isDl(e)" class="chip green">已入库{{ e.file ? "：" + e.file : "" }}</span>
+          <button v-if="!isDl(e) && !isArchived(e)" class="small primary"
+                  :disabled="busy === e.id"
+                  title="走 arXiv / Europe PMC / Unpaywall 找合法 OA 全文，下到 _待分类 并按 DOI 核销"
+                  @click="fetchPdf(e)">{{ busy === e.id ? "取全文…" : "⬇ 取全文" }}</button>
           <button class="ghost small" @click="toggleFlag(e)">{{ e.flag_doi ? "撤销核查标记" : "⚠ 链接/DOI 有误" }}</button>
-          <button class="ghost small" v-if="!isDl(e)" @click="toggleDlFail(e)">{{ e.dl_fail ? "↩ 撤销下载失败" : "⬇ 下载失败" }}</button>
+          <button class="ghost small" v-if="!isDl(e) && !isArchived(e)" @click="toggleDlFail(e)">{{ e.dl_fail ? "↩ 撤销下载失败" : "⬇ 下载失败" }}</button>
+          <button class="ghost small" v-if="isArchived(e)" @click="unarchive(e)">↩ 撤销归档</button>
         </div>
       </div>
     </div>
@@ -132,6 +195,7 @@ async function purgeLow() {
 .filter-bar label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); }
 .pool-tabs { display: flex; gap: 6px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
 .danger-btn { color: var(--danger); }
+.pool-msg { margin: -4px 0 10px; }
 .pool-list { display: flex; flex-direction: column; gap: 10px; }
 .pool-item { padding: 13px 16px; }
 .pi-head { display: flex; align-items: baseline; gap: 8px; }
@@ -141,6 +205,7 @@ async function purgeLow() {
 .pi-comment { margin-top: 6px; font-size: 12.5px; background: var(--warn-soft); border-left: 3px solid var(--warn); border-radius: 6px; padding: 4px 10px; }
 .pi-warn { margin-top: 6px; font-size: 12.5px; color: var(--danger); background: var(--danger-soft); border-left: 3px solid var(--danger); border-radius: 6px; padding: 4px 10px; }
 .pi-warn.amber { color: var(--warn); background: var(--warn-soft); border-left-color: var(--warn); }
+.pi-dim { margin-top: 6px; font-size: 12.5px; color: var(--text-3); background: var(--bg-2); border-left: 3px solid var(--text-3); border-radius: 6px; padding: 4px 10px; opacity: .8; }
 .pi-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
 .stars { cursor: pointer; user-select: none; letter-spacing: 1px; }
 .st { color: var(--text-3); opacity: .55; font-size: 14px; }

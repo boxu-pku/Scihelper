@@ -14,7 +14,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 
 APP_DIR = str(config.app_root())
 LIB_ROOT = str(config.library_root()) + os.sep
@@ -224,10 +224,14 @@ def merge_into_scan(scan):
         e["theme"] = _pool_theme(e)
         e["imp"] = _pool_imp(e)
     scan["pool"] = pool
-    # 池中（徽标数）= 非已下载 且 （未评级 或 相关度 3–5）；低相关 1–2 不计入
+    # 池中（徽标数）= 非已下载 且 非已归档 且 （未评级 或 相关度 3–5）；低相关 1–2 不计入
+    # 2026-11-24（0.9.6）：老候选长期不评会堆成 300+ 条，全是"未评级"，池页失去清单意义；
+    # 归档（archived）只是从"池中"移出、不删数据，计数口径同步排除。
     scan["pool_pending"] = sum(
         1 for e in pool if e.get("status") != "downloaded" and not e.get("dl_fail")
+        and not e.get("archived")
         and (e.get("rele", 0) == 0 or e.get("rele", 0) >= 3))
+    scan["pool_archived"] = sum(1 for e in pool if e.get("archived"))
     scan["read_log"] = doc.get("read_log", [])
     scan["queue_count"] = sum(1 for t in scan["topics"] for p in t["papers"] if p["queued"])
     return scan
@@ -509,6 +513,17 @@ def update_pool_entry(pid, patch):
                         e.pop("dl_fail", None)
                         e.pop("dl_note", None)
                     e["updated"] = _now()
+                # 2026-11-24（0.9.6）：归档标记——从「池中」移出但不删数据，可四时撤销
+                if "archived" in patch:
+                    if patch["archived"]:
+                        e["archived"] = True
+                        e["archived_ts"] = _now()
+                        e["archived_by"] = str(patch.get("archived_by") or "manual")[:40]
+                    else:
+                        e.pop("archived", None)
+                        e.pop("archived_ts", None)
+                        e.pop("archived_by", None)
+                    e["updated"] = _now()
                 if "relevance" in patch:
                     try:
                         e["rele"] = max(0, min(5, int(patch["relevance"] or 0)))
@@ -543,6 +558,84 @@ def purge_low_relevance():
         if removed:
             _save_locked(doc)
         return removed
+
+
+# ------------------------------------------------ 2026-11-24（0.9.6）：老候选归档
+# 问题：池里 394 条有 324 条是 ★0，其中都是几个月前检索进来从没评过分的。
+# 「池中」页签变成 300+ 条历史堆积，新候选被压在最底下，清单意义消失。
+# 归档只打标记（archived），数据全留，支持一键撤销——和 purge_low 的硬删除区分开。
+
+POOL_ARCHIVE_DAYS = 90
+
+
+_POOL_DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
+                    "%Y/%m/%d %H:%M", "%Y/%m/%d", "%Y-%m-%dT%H:%M:%S")
+
+
+def _parse_pool_dt(v):
+    """池日期串 → datetime；几种常见写法都认，解析不了给 None（调用方按「很老」处理）。"""
+    s = str(v or "").strip()
+    if not s:
+        return None
+    for fmt in _POOL_DT_FORMATS:
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def get_pool_entry(pid):
+    """按池 id 取单条（返回副本，调用方改它不会写回）。"""
+    with _lock:
+        for e in load().get("pool", []):
+            if e.get("id") == pid:
+                return dict(e)
+    return None
+
+
+def archive_stale(days=POOL_ARCHIVE_DAYS):
+    """归档长期未评分的候选：rele=0 且 added/updated 早于 days 天。
+
+    不动：已评分（rele>0）、已下载（status=downloaded）、已标下载失败（dl_fail）、已归档。
+    added 与 updated 都缺失的（旧版早期写入，没有日期）按过期处理——它们确实老，
+    留着只会把新候选压到列表底部。
+    """
+    days = max(0, int(days or 0))
+    cutoff = datetime.now() - timedelta(days=days)
+    n = 0
+    with _lock:
+        doc = load()
+        for e in doc.get("pool", []):
+            if e.get("archived") or e.get("status") == "downloaded" or e.get("dl_fail"):
+                continue
+            if int(e.get("rele") or 0) > 0:
+                continue
+            dt = _parse_pool_dt(e.get("added")) or _parse_pool_dt(e.get("updated"))
+            if dt is not None and dt >= cutoff:
+                continue
+            e["archived"] = True
+            e["archived_ts"] = _now()
+            e["archived_by"] = "stale:%dd" % days
+            n += 1
+        if n:
+            _save_locked(doc)
+    return {"archived": n, "days": days, "cutoff": cutoff.strftime("%Y-%m-%d")}
+
+
+def unarchive_all():
+    """撤销全部归档（一键反悔）。返回撤销条数。"""
+    n = 0
+    with _lock:
+        doc = load()
+        for e in doc.get("pool", []):
+            if e.pop("archived", None):
+                e.pop("archived_ts", None)
+                e.pop("archived_by", None)
+                n += 1
+        if n:
+            _save_locked(doc)
+    return {"unarchived": n}
 
 
 # ---------------------------------------------------------------- 速记 / 想读

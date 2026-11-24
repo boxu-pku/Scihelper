@@ -41,6 +41,17 @@ def _safe_name(name):
     return fn[:150]
 
 
+def _arxiv_of(text):
+    """从 url / DOI / 标识串里抠 arXiv 号（含新旧两种编号），抠不到返回空串。
+
+    arXiv 候选常常只有 url 没有 DOI——池核销必须也认 arXiv 号，否则预印本下载完
+    状态永远停在 pending。
+    """
+    m = re.search(r"(?:arxiv\.org/(?:abs|pdf)/|arxiv[.:])"
+                  r"([0-9]{4}\.[0-9]{4,5}|[a-z\-]+/[0-9]{7})", str(text or ""), re.I)
+    return m.group(1).lower() if m else ""
+
+
 def _dedupe(fp):
     """已存在时加「 2」「 3」…序号，返回不冲突的完整路径与最终文件名。"""
     if not os.path.isfile(fp):
@@ -64,6 +75,19 @@ def receive(name, data_url, online=True):
         blob = base64.b64decode(payload, validate=False)
     except (ValueError, TypeError):
         raise ValueError("base64 解码失败")
+    return receive_bytes(blob, name, online=online)
+
+
+def receive_bytes(blob, name, online=True, known_doi="", known_arxiv=""):
+    """已解码的 PDF 字节 → 落盘 + 建题录 + 池核销（receive 的内核）。
+
+    2026-11-24：池页「取全文」拿到的是字节流（OA 直链下载），不是拖拽的 dataURL，
+    走这里复用同一条入库链，保证 DOI 提取 / Crossref / 池核销 / 主题建议一套不落。
+    known_doi / known_arxiv 是池条目本来就带的标识——预印本 PDF 首页未必能抽出 arXiv 号，
+    不传的话这条 arXiv 候选下载完也不会被核销，会一直赖在「池中」。
+    """
+    if not blob:
+        raise ValueError("空文件")
     if not blob.startswith(b"%PDF"):
         raise ValueError("不是 PDF 文件（缺少 %PDF 头）")
     if len(blob) > MAX_MB * 1024 * 1024:
@@ -101,18 +125,28 @@ def receive(name, data_url, online=True):
         refs._save_locked(doc)
     refs.ensure_citekeys()
 
-    # ④ 池核销（同 DOI 且未核销的条目 → downloaded + file）
+    # ④ 池核销（同 DOI 或同 arXiv 且未核销的条目 → downloaded + file）
     from backend.domain import data
     settled = 0
-    doi_low = (rec.get("doi") or "").lower()
-    if doi_low:
+    doi_low = (rec.get("doi") or known_doi or "").strip().lower()
+    eid_low = (_arxiv_of(rec.get("arxiv")) or _arxiv_of(rec.get("url"))
+               or str(known_arxiv or "").strip().lower() or _arxiv_of(known_doi))
+    if doi_low or eid_low:
         with data._lock:
             d = data.load()
             for e in d.get("pool", []):
-                if e.get("status") != "downloaded" and str(e.get("doi") or "").strip().lower() == doi_low:
-                    e["status"] = "downloaded"
-                    e.setdefault("file", fn)
-                    settled += 1
+                if e.get("status") == "downloaded":
+                    continue
+                same_doi = bool(doi_low) and str(e.get("doi") or "").strip().lower() == doi_low
+                same_arxiv = bool(eid_low) and _arxiv_of(e.get("url")) == eid_low
+                if not (same_doi or same_arxiv):
+                    continue
+                e["status"] = "downloaded"
+                # 2026-11-24：原来用 setdefault，可 add_pool_entries 早就写了 file:""，
+                # 空串不是缺失 → 核销后「已入库」永远不显示文件名。改成只补空值。
+                if not e.get("file"):
+                    e["file"] = fn
+                settled += 1
             if settled:
                 data._save_locked(d)
 

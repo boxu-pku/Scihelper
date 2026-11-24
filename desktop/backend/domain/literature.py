@@ -558,6 +558,115 @@ def download(url: str, dest_path: str) -> str:
     return dest_path
 
 
+# ---------------------------------------------------------- 池条目一键取全文
+# 2026-11-24（0.9.6）：池页原来只有一个标题外链——点开跳出版社、自己下、再拖进收件箱。
+# 而 oa_pdf 的三通道（arXiv → Europe PMC → Unpaywall）本来就能拿到合规 OA 全文。
+# 这里把它和 intake 的入库链接起来：一键下进 文献PDF/_待分类，并按 DOI 核销池条目。
+
+_ARXIV_URL_RE = re.compile(
+    r"arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5}|[a-z\-]+/[0-9]{7})(?:v\d+)?", re.I)
+_ARXIV_DOI_RE = re.compile(
+    r"10\.48550/arxiv\.([0-9]{4}\.[0-9]{4,5}|[a-z\-]+/[0-9]{7})", re.I)
+_EPMC_URL_RE = re.compile(r"europepmc\.org/article/([A-Za-z]+)/([A-Za-z0-9]+)")
+
+
+def entry_ids(e: dict) -> dict:
+    """池条目 → 标识字典：从 doi / url 里抠 arXiv id 与 Europe PMC 源/号。
+
+    arXiv 有两条路径：条目 url 是 arxiv.org/abs/xxxx，或 doi 是 10.48550/arXiv.xxxx；
+    Europe PMC 的 url 形如 europepmc.org/article/MED/123456，源名与 ID 都要留着
+    （fullTextPDF 直链要这两段，不是 PMC 开头的 ID 不能当 PMCID 用）。
+    """
+    doi = str(e.get("doi") or "").strip()
+    url = str(e.get("url") or "").strip()
+    out = {"doi": doi, "arxiv": "", "epmc_src": "", "epmc_id": ""}
+    m = _ARXIV_DOI_RE.search(doi) or _ARXIV_URL_RE.search(url)
+    if m:
+        out["arxiv"] = m.group(1)
+    m2 = _EPMC_URL_RE.search(url)
+    if m2:
+        out["epmc_src"] = m2.group(1)
+        out["epmc_id"] = m2.group(2)
+    return out
+
+
+def download_bytes(url: str, timeout: int = 90, max_mb: int = 80) -> bytes:
+    """下载到内存（OA 全文通常 2–20MB）。不落盘——命名与重名去重统一交给 intake。
+
+    过小 / 缺 %PDF 头直接判失败：出版社错误页和摘要页都是 200 文本，不判就会被当成 PDF
+    存进库里，之后再怎么解析都是空的。
+    """
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    chunks, n = [], 0
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        while True:
+            chunk = r.read(65536)
+            if not chunk:
+                break
+            n += len(chunk)
+            if n > max_mb * 1024 * 1024:
+                raise ValueError("文件超过 %dMB 上限" % max_mb)
+            chunks.append(chunk)
+    blob = b"".join(chunks)
+    if len(blob) < 20000:
+        raise ValueError("下载到的不是有效 PDF（文件过小，多半是摘要页或错误页）")
+    if not blob.startswith(b"%PDF"):
+        raise ValueError("下载到的不是 PDF（缺少 %PDF 头）")
+    return blob
+
+
+def fetch_entry_pdf(pid: str, online: bool = True) -> dict:
+    """池条目 → 合规 OA 全文 → 落 _待分类 → 建题录 → 按 DOI 核销池条目。
+
+    三条通道按命中成本排序，逐个试；全失败就把各通道的失败原因带回去，
+    让用户知道是「这条真没有 OA 版」还是「网络/出版社这回抽风」。
+    只走公开 OA 数据库，不碰付费墙与盗版源。
+    """
+    from backend.domain import data as D
+    from backend.domain import intake
+
+    e = D.get_pool_entry(pid)
+    if not e:
+        raise ValueError("池里没有这条：" + str(pid))
+    if e.get("status") == "downloaded":
+        return {"ok": True, "already": True,
+                "message": "这条已经入库了" + ("：" + str(e["file"]) if e.get("file") else "")}
+
+    ids = entry_ids(e)
+    pmcid = ids["epmc_id"] if ids["epmc_id"].upper().startswith("PMC") else ""
+    tries = []
+    if ids["arxiv"]:
+        tries.append(("arXiv", "https://arxiv.org/pdf/%s" % ids["arxiv"]))
+    if ids["epmc_src"] and ids["epmc_id"]:
+        tries.append(("Europe PMC", epmc_pdf_url("", ids["epmc_src"], ids["epmc_id"])))
+    if ids["doi"]:
+        u = oa_pdf(doi=ids["doi"], pmcid=pmcid)
+        if u:
+            tries.append(("OA 全文库", u))
+    if not tries:
+        raise ValueError("这条没有 DOI / arXiv / PMC 标识，没法查 OA 全文；"
+                         "只能点标题去出版社页面自己下。")
+
+    errs = []
+    for src, url in tries:
+        try:
+            blob = download_bytes(url)
+        except Exception as ex:      # 单通道失败不该中断后续通道
+            errs.append("%s：%s" % (src, ex))
+            continue
+        name = (str(e.get("title") or "").strip() or ids["doi"] or pid)[:120]
+        res = intake.receive_bytes(blob, name + ".pdf", online=online,
+                                   known_doi=ids["doi"], known_arxiv=ids["arxiv"])
+        res["ok"] = True
+        res["open_source"] = src
+        res["bytes"] = len(blob)
+        return res
+
+    raise ValueError("这条没有合法的开放获取全文（%s）。可能要在机构网内下，"
+                     "或者先在池里标记「下载失败」。"
+                     % ("；".join(errs[-2:]) or "三条通道都不可用"))
+
+
 # ================================================================ 排版
 
 def format_records(recs: list, *, head: str = "") -> str:

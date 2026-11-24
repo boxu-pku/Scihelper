@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 
 from backend.domain import data, intake, journal, note_bundle, pdftext, reader, refs, scanner, trash
 from backend.domain.export import write_text as export_write_text
@@ -99,6 +100,16 @@ async def api_pool_post(request: Request):
         if body.get("purge_low"):
             data.purge_low_relevance()
             return lit_json({"ok": True})
+        # 2026-11-24（0.9.6）：老候选归档 / 一键撤销归档（只打 archived 标记，不删数据）
+        if "archive_stale" in body:
+            days = body.get("archive_stale")
+            res = data.archive_stale(0 if days is True else int(days or 0))
+            res["ok"] = True
+            return lit_json(res)
+        if body.get("unarchive_all"):
+            res = data.unarchive_all()
+            res["ok"] = True
+            return lit_json(res)
         if isinstance(body.get("add"), list):
             data.add_pool_entries(body["add"])
             return lit_json({"ok": True})
@@ -107,6 +118,26 @@ async def api_pool_post(request: Request):
             raise ValueError("缺少 id 参数")
         data.update_pool_entry(pid, body)
         return lit_json({"ok": True})
+    except (ValueError, OSError) as e:
+        return lit_json({"ok": False, "error": str(e)}, 500)
+
+
+@router.post("/api/pool/fetch")
+async def api_pool_fetch(request: Request):
+    """池条目一键取全文：OA 三通道（arXiv → Europe PMC → Unpaywall）下载，
+    落 文献PDF/_待分类 → 建题录 → 按 DOI 核销池条目。
+
+    下载是阻塞 IO，一条 10–30 秒，必须丢线程池，否则整个后端的请求事件循环全卡住。
+    """
+    try:
+        body = await _body(request)
+        pid = str(body.get("id") or "")
+        if not pid:
+            raise ValueError("缺少 id 参数")
+        from backend.domain import literature
+        res = await run_in_threadpool(literature.fetch_entry_pdf, pid,
+                                      bool(body.get("online", True)))
+        return lit_json(res)
     except (ValueError, OSError) as e:
         return lit_json({"ok": False, "error": str(e)}, 500)
 

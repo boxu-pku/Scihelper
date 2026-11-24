@@ -58,7 +58,8 @@ def api_pool():
     scan = data.merge_into_scan(scanner.scan_library())
     with data._lock:
         body = json.dumps({"pool": scan.get("pool", []),
-                           "pool_pending": scan.get("pool_pending", 0)},
+                           "pool_pending": scan.get("pool_pending", 0),
+                           "pool_archived": scan.get("pool_archived", 0)},
                           ensure_ascii=False)
     return Response(content=body, media_type="application/json; charset=utf-8")
 

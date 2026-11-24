@@ -1798,6 +1798,172 @@ class LiteratureTests(_Base):
         self.assertIn("Shock Hugoniot of Quartz", txt)
         self.assertIn("下载失败", txt)
 
+    # ------------------------------------------------ 0.9.6：归档 + 一键取全文
+
+    def test_25_pool_archive_stale_spares_feedback(self):
+        """长期不打分的候选要能归档，但已评分 / 刚进来的 / 数据本身都不能动。"""
+        from datetime import datetime, timedelta
+
+        from backend.domain import data as D
+        from backend.domain import literature as L
+        L.pool_add([
+            {"source": "crossref", "title": "Untouched Old Candidate", "doi": "10.9/arc1"},
+            {"source": "crossref", "title": "Rated Old Candidate", "doi": "10.9/arc2"},
+            {"source": "crossref", "title": "Fresh Candidate", "doi": "10.9/arc3"},
+        ], query="q")
+        D.update_pool_entry("doi:10.9/arc2", {"relevance": 4})
+        old = (datetime.now() - timedelta(days=120)).strftime("%Y-%m-%d")
+        with D._lock:
+            doc = D.load()
+            for e in doc["pool"]:
+                if e["id"] in ("doi:10.9/arc1", "doi:10.9/arc2"):
+                    e["added"] = old
+            D._save_locked(doc)
+
+        res = D.archive_stale(90)
+        self.assertGreaterEqual(res["archived"], 1)
+        self.assertEqual(res["days"], 90)
+        e1 = D.get_pool_entry("doi:10.9/arc1")
+        self.assertTrue(e1.get("archived"))               # 老 + 未评分 → 归档
+        self.assertEqual(e1["archived_by"], "stale:90d")
+        self.assertEqual(e1["rele"], 0)                   # 归档不动评分
+        self.assertEqual(e1["status"], "pending")         # 也不是「已下载」
+        self.assertTrue(D.get_pool_entry("doi:10.9/arc2").get("archived") is None)  # 已评分不动
+        self.assertTrue(D.get_pool_entry("doi:10.9/arc3").get("archived") is None)  # 今天的更不动
+        # 已下载 / 已标下载失败的也不该被归档盖掉
+        D.update_pool_entry("doi:10.9/arc3", {"dl_fail": True})
+        with D._lock:
+            doc = D.load()
+            for e in doc["pool"]:
+                if e["id"] == "doi:10.9/arc3":
+                    e["added"] = old
+            D._save_locked(doc)
+        D.archive_stale(90)
+        self.assertFalse(D.get_pool_entry("doi:10.9/arc3").get("archived"))
+
+    def test_26_pool_unarchive_roundtrip(self):
+        """归档只打标记，要能单条撤销，也要能一键全部撤销。"""
+        from backend.domain import data as D
+        from backend.domain import literature as L
+        L.pool_add([{"source": "crossref", "title": "Archivable", "doi": "10.9/arc4"}],
+                   query="q")
+        D.update_pool_entry("doi:10.9/arc4", {"archived": True, "archived_by": "manual"})
+        self.assertTrue(D.get_pool_entry("doi:10.9/arc4").get("archived"))
+        D.update_pool_entry("doi:10.9/arc4", {"archived": False})
+        self.assertNotIn("archived", D.get_pool_entry("doi:10.9/arc4"))
+        self.assertNotIn("archived_ts", D.get_pool_entry("doi:10.9/arc4"))
+        D.update_pool_entry("doi:10.9/arc4", {"archived": True})
+        self.assertGreaterEqual(D.unarchive_all()["unarchived"], 1)
+        self.assertNotIn("archived", D.get_pool_entry("doi:10.9/arc4"))
+
+    def test_27_entry_ids_parses_arxiv_and_epmc(self):
+        """池条目的 DOI/URL 里要能抠出 arXiv id 与 Europe PMC 源号，否则取全文中途就断了。"""
+        from backend.domain import literature as L
+        e = L.entry_ids({"doi": "10.48550/arXiv.2611.01234",
+                         "url": "https://doi.org/10.48550/arXiv.2611.01234"})
+        self.assertEqual(e["arxiv"], "2611.01234")
+        e = L.entry_ids({"url": "https://arxiv.org/abs/2411.09876v2"})
+        self.assertEqual(e["arxiv"], "2411.09876")        # 带版本号也要认
+        e = L.entry_ids({"url": "https://europepmc.org/article/MED/38123456",
+                         "doi": "10.1/x"})
+        self.assertEqual(e["epmc_src"], "MED")
+        self.assertEqual(e["epmc_id"], "38123456")
+        e = L.entry_ids({"url": "https://doi.org/10.1/y"})
+        self.assertEqual(e["arxiv"], "")
+        self.assertEqual(e["epmc_src"], "")
+
+    def test_28_fetch_entry_pdf_guards(self):
+        """取全文的三道前置：查无条目、已入库、没有可用标识——都要就地拦住，不打网络。"""
+        from backend.domain import data as D
+        from backend.domain import literature as L
+        with self.assertRaises(ValueError) as cm:
+            L.fetch_entry_pdf("doi:10.9/not-exist")
+        self.assertIn("池里没有这条", str(cm.exception))
+
+        L.pool_add([{"source": "crossref", "title": "Already In", "doi": "10.9/arc5"}],
+                   query="q")
+        D.update_pool_entry("doi:10.9/arc5", {"status": "downloaded", "file": "x.pdf"})
+        r = L.fetch_entry_pdf("doi:10.9/arc5")
+        self.assertTrue(r["already"])
+        self.assertIn("x.pdf", r["message"])
+
+        L.pool_add([{"source": "crossref", "title": "No Ident",
+                     "url": "https://example.org/no-ident"}], query="q")
+        with self.assertRaises(ValueError) as cm2:
+            L.fetch_entry_pdf("url:https://example.org/no-ident")
+        self.assertIn("没有 DOI", str(cm2.exception))
+
+    def test_29_download_bytes_rejects_html(self):
+        """出版社付费墙回的是 200 的 HTML 错误页——不能当 PDF 存进库。"""
+        from backend.domain import literature as L
+
+        class _Resp:
+            def __init__(self, data):
+                self.data = data
+
+            def read(self, n=-1):
+                chunk, self.data = self.data[:n], self.data[n:]
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        pdf = b"%PDF-1.4\n" + b"x" * 40000
+        with mock.patch.object(L.urllib.request, "urlopen", return_value=_Resp(pdf)):
+            self.assertTrue(L.download_bytes("https://example.org/a.pdf").startswith(b"%PDF"))
+        with mock.patch.object(L.urllib.request, "urlopen",
+                               return_value=_Resp(b"<html>paywall</html>" * 1200)):
+            with self.assertRaises(ValueError) as cm:
+                L.download_bytes("https://example.org/a.pdf")
+            self.assertIn("不是 PDF", str(cm.exception))
+        with mock.patch.object(L.urllib.request, "urlopen",
+                               return_value=_Resp(b"%PDF-1.4\n" + b"x" * 5000)):
+            with self.assertRaises(ValueError) as cm2:
+                L.download_bytes("https://example.org/short.pdf")
+            self.assertIn("文件过小", str(cm2.exception))
+
+    def test_30_receive_bytes_shares_intake_path(self):
+        """取全文字节流必须走和拖拽入库同一条链：落 _待分类 + 建题录 + 按 DOI 核销池条目。"""
+        from backend.domain import data as D
+        from backend.domain import intake
+        from backend.domain import literature as L
+        blob = (_FIX / "paper_text.pdf").read_bytes()
+        self.assertTrue(blob.startswith(b"%PDF"))
+        L.pool_add([{"source": "crossref", "title": "Shock Hugoniot of Quartz",
+                     "doi": "10.9/arc6"}], query="q")
+        with mock.patch.object(refs, "pdf_extract",
+                               return_value={"doi": "10.9/arc6", "arxiv": ""}):
+            r = intake.receive_bytes(blob, "从池下载的论文.pdf")
+        self.assertTrue(r["file"].endswith(".pdf"))
+        self.assertTrue((_LIB / "文献PDF" / "_待分类" / r["file"]).is_file())
+        self.assertEqual(D.get_pool_entry("doi:10.9/arc6")["status"], "downloaded")
+        self.assertEqual(D.get_pool_entry("doi:10.9/arc6")["file"], r["file"])
+        self.assertIn("文献PDF", r["path"].replace("\\", "/"))
+        with self.assertRaises(ValueError):
+            intake.receive_bytes(b"<html/>" * 3000, "假的.pdf")
+
+    def test_31_fetch_entry_pdf_settles_arxiv_entry(self):
+        """arXiv 候选没有 DOI——下载完必须按 arXiv 号核销，否则会一直赖在「池中」。"""
+        from backend.domain import data as D
+        from backend.domain import literature as L
+        blob = (_FIX / "paper_text.pdf").read_bytes()
+        L.pool_add([{"source": "arxiv", "title": "Shock Sound Velocity Preprint",
+                     "arxiv": "2611.99999", "abstract": "a"}], query="q")
+        pid = "url:https://arxiv.org/abs/2611.99999"
+        self.assertEqual(D.get_pool_entry(pid)["status"], "pending")
+        with mock.patch.object(L, "download_bytes", return_value=blob), \
+             mock.patch.object(refs, "pdf_extract", return_value={"doi": "", "arxiv": ""}):
+            r = L.fetch_entry_pdf(pid)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["open_source"], "arXiv")        # 第一通道就该命中
+        self.assertTrue((_LIB / "文献PDF" / "_待分类" / r["file"]).is_file())
+        e = D.get_pool_entry(pid)
+        self.assertEqual(e["status"], "downloaded")
+        self.assertEqual(e["file"], r["file"])             # 「已入库」要能显示文件名
+
 
 async def _deny(rt, name, args, say=""):
     return False
