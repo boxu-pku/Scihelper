@@ -1945,6 +1945,35 @@ class LiteratureTests(_Base):
         with self.assertRaises(ValueError):
             intake.receive_bytes(b"<html/>" * 3000, "假的.pdf")
 
+    def test_36_urlguard_allows_proxy_fake_ip(self):
+        """代理 fake-ip（198.18/15）必须放行，真实内网仍然拦。
+
+        2026-11-25 实测：开着 Clash 时 api.crossref.org 解析成 198.18.0.118，
+        urlguard 判成「内网/保留地址」，refs.crossref 全线失败 —— 所有入库文献
+        的题录都补不全（citekey 退化成标题首词）。
+        """
+        from backend import urlguard
+        self.assertFalse(urlguard._bad_ip("198.18.0.118"))
+        self.assertFalse(urlguard._bad_ip("198.19.255.254"))
+        for ip in ("192.168.1.1", "10.0.0.5", "127.0.0.1",
+                   "169.254.1.1", "100.64.0.1", "0.0.0.0"):
+            self.assertTrue(urlguard._bad_ip(ip), "%s 应被拒绝" % ip)
+
+    def test_37_paywalled_error_is_not_reported_as_missing_id(self):
+        """有 DOI 但查不到 OA，不能报「没有 DOI / arXiv / PMC 标识」。
+
+        这句话会让人以为池条目缺字段去修数据，而真实原因是付费墙。
+        """
+        from backend.domain import literature as L
+        L.pool_add([{"source": "crossref", "title": "Paywalled Paper",
+                     "doi": "10.1063/1.4955245"}], query="q")
+        with mock.patch.object(L, "oa_pdf", return_value=""):
+            with self.assertRaises(ValueError) as cm:
+                L.fetch_entry_pdf("doi:10.1063/1.4955245")
+        msg = str(cm.exception)
+        self.assertIn("有 DOI", msg)
+        self.assertNotIn("没有 DOI", msg)
+
     def test_35_known_doi_backfills_title_record(self):
         """预印本首页抽不出出版社 DOI：池页带来的 known_doi 必须进题录。
 

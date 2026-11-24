@@ -1,6 +1,6 @@
 ; 科研通桌面版 — 每用户安装引导程序（只安装软件，不触碰文献数据）
 #define MyAppName "科研通"
-#define MyAppVersion "0.9.8"
+#define MyAppVersion "0.9.9"
 #define MyAppPublisher "ReKang"
 #define MyAppExeName "文献库.exe"
 
@@ -92,3 +92,4 @@ begin
         '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
   end;
 end;
+

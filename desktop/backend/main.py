@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from backend import config
 from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn, ai, reader
 
-app = FastAPI(title="科研通", version="0.9.8")
+app = FastAPI(title="科研通", version="0.9.9")
 
 app.include_router(api_get.router)
 app.include_router(api_post.router)
@@ -90,3 +90,4 @@ app.mount("/manual", StaticFiles(directory=config.resource_path("manual"), html=
 _dist = config.frontend_dist()
 if (_dist / "index.html").is_file():
     app.mount("/", StaticFiles(directory=_dist, html=True), name="frontend")
+

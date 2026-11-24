@@ -13,9 +13,17 @@ from urllib.parse import urlparse
 
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")   # RFC 6598 运营商级 NAT，Python is_private 不含此段
 
+# RFC 2544 基准测试网段；Clash / Surge 等代理软件的 fake-ip 默认就分配在这里。
+# 2026-11-25 实测：开着代理时 api.crossref.org 解析成 198.18.0.118，被下面的
+# 判定当成内网地址拒绝，refs.crossref 全线失败 —— 所有入库文献题录都补不全。
+# 放行这一段不等于放开 SSRF：真实网络里 198.18/15 没有可达服务，请求只会经代理出网。
+_PROXY_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")
+
 
 def _bad_ip(ip: str) -> bool:
     a = ipaddress.ip_address(ip)
+    if a in _PROXY_FAKE_IP:
+        return False
     return (
         a.is_private or a.is_loopback or a.is_link_local
         or a.is_reserved or a.is_multicast or a.is_unspecified

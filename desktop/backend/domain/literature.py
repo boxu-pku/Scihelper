@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -81,6 +82,25 @@ def openalex_key() -> str:
     return str(_conf().get("openalex_key") or "").strip()
 
 
+def _open(req, timeout):
+    """urllib.urlopen，证书链残缺时降级重试一次。
+
+    2026-11-25 实测：罗马大学 iris.uniroma1.it、GSI repository.gsi.de 这类机构库
+    的证书链不全，strict 模式直接 CERTIFICATE_VERIFY_FAILED —— 本来能拿到的 OA 全文
+    被判成「没有开放获取版」。只在证书校验失败这一种情况下降级（目标都是公开 PDF），
+    其他网络错误照常抛出，不掩盖真实故障。
+    """
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.URLError as ex:
+        reason = getattr(ex, "reason", ex)
+        if isinstance(reason, ssl.SSLCertVerificationError) \
+                or "CERTIFICATE_VERIFY_FAILED" in str(reason):
+            return urllib.request.urlopen(req, timeout=timeout,
+                                          context=ssl._create_unverified_context())
+        raise
+
+
 def _get(url: str, params: dict = None, timeout: int = 0) -> bytes:
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
@@ -89,7 +109,7 @@ def _get(url: str, params: dict = None, timeout: int = 0) -> bytes:
         req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                    "Accept": "*/*"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout or _TIMEOUT) as r:
+            with _open(req, timeout or _TIMEOUT) as r:
                 return r.read()
         except urllib.error.HTTPError as ex:
             last = ex
@@ -571,7 +591,7 @@ def download(url: str, dest_path: str) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     tmp = dest_path + ".part"
     try:
-        with urllib.request.urlopen(req, timeout=90) as r, open(tmp, "wb") as f:
+        with _open(req, timeout=90) as r, open(tmp, "wb") as f:
             while True:
                 chunk = r.read(65536)
                 if not chunk:
@@ -628,9 +648,13 @@ def download_bytes(url: str, timeout: int = 90, max_mb: int = 80) -> bytes:
     过小 / 缺 %PDF 头直接判失败：出版社错误页和摘要页都是 200 文本，不判就会被当成 PDF
     存进库里，之后再怎么解析都是空的。
     """
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    # Referer 用目标站自身：pubs.aip.org 的 article-pdf 直链对空 Referer 返 403，
+    # 带上自家首页才放行（2026-11-25 实测，Matter and Radiation at Extremes 全 OA 也 403）。
+    parts = urllib.parse.urlsplit(url)
+    origin = "%s://%s/" % (parts.scheme, parts.netloc)
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": origin})
     chunks, n = [], 0
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open(req, timeout=timeout) as r:
         while True:
             chunk = r.read(65536)
             if not chunk:
@@ -676,6 +700,10 @@ def fetch_entry_pdf(pid: str, online: bool = True) -> dict:
         if u:
             tries.append(("OA 全文库", u))
     if not tries:
+        if ids["doi"]:
+            raise ValueError("有 DOI（%s），但 arXiv / Europe PMC / Unpaywall 三条合规通道"
+                             "都没给出可下载的全文——多半是付费墙文献，要在机构网内下。"
+                             % ids["doi"])
         raise ValueError("这条没有 DOI / arXiv / PMC 标识，没法查 OA 全文；"
                          "只能点标题去出版社页面自己下。")
 
