@@ -94,7 +94,8 @@ harness 架构（2026-11-24 换用 OpenAI Agents SDK，见下节「agent harness
 
 | 层次 | 文件 | 职责 |
 |---|---|---|
-| 工具层 | `domain/agent_tools.py` | 25 个 `@function_tool`（schema 由类型注解＋docstring 生成）、`Runtime`（审批/停止/活动跨线程注入）、`run_turn`（Runner 调用） |
+| 工具层 | `domain/agent_tools.py` | 26 个 `@function_tool`（schema 由类型注解＋docstring 生成）、`Runtime`（审批/停止/活动跨线程注入）、`run_turn`（Runner 调用） |
+| 取证层 | `domain/evidence.py` | 段落级 BM25（切块/分词/打分/持久化），给 `search_evidence` 供数；零新依赖 |
 | 会话层 | `domain/aichat.py` | 多会话持久化、斜杠命令、自动化任务、压缩、审批事件、`_turn` 线程入口 |
 | 模型 | `config.ai_cfg()` | 智谱/DeepSeek 都走 OpenAI 兼容 `chat/completions`；智谱思考开关经 `ModelSettings.extra_body` 下发 |
 
@@ -109,10 +110,25 @@ harness 架构（2026-11-24 换用 OpenAI Agents SDK，见下节「agent harness
 - **历史不再伪造协议**：助手答复是纯文本、工具卡还原成一条 user 事实陈述。伪造
   `assistant tool_calls` + `tool` 配对会让下一回合 ID 对不上而 400；
 - **两个保留的 harness 语义**：①没调过任何工具就断言库的现状 → 打回一次（只在无工具
-  执行时重试，**绝不重跑已执行过工具的回合**，否则写文件会重复）；②空回复只在无工具时
-  重试，连续两次才收尾；
+  执行时重试，**绝不重跑已执行过工具的回合**，否则写文件会重复）；②空回复：无工具、
+  或**只读回合**（没动过文件）才允许重跑一次，动过写操作就绝不重跑；
 - **检索节制**：同问题最多换 3 次关键词，无命中就如实说没有，不穷举同义词、不逐目录扫。
   真模型实测从 28 次工具/60 秒降到 1 次工具/2 秒（问"某主题几篇 PDF"）。
+
+**取证问答**（`search_evidence`，2026-11-24 第 3 期）：
+
+- 问"某材料某量是多少""这篇怎么说"时走 `search_evidence` 而不是 `search_library`：
+  它返回带**文件名＋页码＋分数**的原文片段，粒度到段而不是到页；
+- 排序有四个先验：目录块建索引时就丢掉（点线/点空格都认）、文件名命中 ×1.35、
+  区段降权（`文献PDF/` > `PHD_thesis/` > `学习资料/`）、**中英术语映射**——内置约 90 个
+  高压物理词，另从库内「中文（English）」括注自动学 bigram 键，解决"中文提问、英文原文
+  搜不到"这个最致命的问题（此前问「石英声速」，Li 2018 原文一条都进不了前四）；
+- 作答约束写在系统提示词 2c：每条数值挂真实命中的「《文件名》第 N 页」，文件名/页码
+  只能照抄检索结果，证据不足明说"库里没有"，多篇冲突并列给条件不私自选边；
+- `_evidence_gap()`：查了证据却没写任何真实出处 → 打回一次（只读回合才打回）；
+- 索引落盘 `data/desktop/evidence/index.pkl`，按缓存文件签名失效。本机实测：312 篇 /
+  100672 块 / 202188 terms，首次建 9 秒，查询 0.15–0.45 秒；「石英声速」前四是
+  Sun 2021、McCoy 2019、Li 2018（两段），全是英文原文。
 
 **打包必做**（否则打包版一用 AI 就失败，2026-11-24 实测复核）：
 
@@ -126,9 +142,14 @@ harness 架构（2026-11-24 换用 OpenAI Agents SDK，见下节「agent harness
 时看不到 traceback）。打包版出问题先用 `console=True` 的临时 spec 跑一遍看 stderr；
 `agent_tools` 在 SDK 导入失败时会把原因打到 stderr，并把 `sdk_ready()` 报给前端。
 
-回归：`_build/test_ai_harness.py`（假库，29 例实跑 + 22 例旧协议用例标注跳过；
+回归：`_build/test_ai_harness.py`（假库，60 例：38 例实跑 + 22 例旧协议用例标注跳过；
 构建脚本自动跑）；真模型实测：`_build/e2e_ai_real.py`；界面冒烟：`_build/smoke_ai_chat.py`。
 打桩测试测不出真模型的失误（重复登记、把扫描节选当重复件回收），改 agent 后两样都要跑。
+
+**上下文预算**（`aichat.py`）：`_SEND_HISTORY=40` 条 / `_HISTORY_CHARS=40000` 字符，历史回合的
+工具结果只留前 `_PAST_TOOL_CHARS=1200` 字。2026-11-24 实测教训：原来 60 条 / 72k 字符时，
+67 条消息的会话跑完 12 次取证工具后 `final_output` 直接为空——历史把输入顶到模型上限了。
+放宽预算不会更聪明，只会更容易哑火。
 
 其余 harness 要点（2026-11-24 前一轮重做的部分，仍然有效）：
 
