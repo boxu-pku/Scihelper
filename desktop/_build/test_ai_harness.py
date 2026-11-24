@@ -1481,6 +1481,41 @@ class LiteratureTests(_Base):
         for k in ("search_online", "fetch_paper", "watch_add"):
             self.assertIn(k, prompt)
 
+    def test_07_europepmc_normalizes_records(self):
+        """Europe PMC：零 key 的第三源，字段要归一化到统一形状，且 OA 标记要保住。"""
+        from backend.domain import literature as L
+        fake = {"hitCount": 2, "resultList": {"result": [
+            {"id": "123", "source": "MED", "pmcid": "PMC123", "doi": "10.1126/sciadv.x",
+             "title": "Kinetic hindrance of phase transformations",
+             "authorString": "A B, C D.", "journalTitle": "Sci Adv", "pubYear": "2026",
+             "citedByCount": 3, "isOpenAccess": "Y", "hasPDF": "Y",
+             "abstractText": "<h4>Abstract</h4>Shock induced."},
+        ]}}
+        with mock.patch.object(L, "_get_json", return_value=fake):
+            recs = L.europepmc_search("hugoniot", days=200, limit=3)
+        self.assertEqual(len(recs), 1)
+        r = recs[0]
+        self.assertEqual(r["source"], "epmc")
+        self.assertEqual(r["doi"], "10.1126/sciadv.x")
+        self.assertTrue(r["oa"])
+        self.assertEqual(r["authors"], "A B, C D")
+        self.assertNotIn("<h4>", r["abstract"])          # 摘要要剥标签
+        txt = L.format_records(recs)
+        self.assertIn("OA", txt)
+
+    def test_08_oa_pdf_prefers_pmc(self):
+        """全文三通道：arXiv 直接构造；PMC 有编号走 Europe PMC；否则再问 Unpaywall。"""
+        from backend.domain import literature as L
+        self.assertEqual(L.oa_pdf(arxiv_id="1801.00000"),
+                         "https://arxiv.org/pdf/1801.00000")
+        with mock.patch.object(L, "epmc_meta_by_doi", return_value={"pmcid": "PMC123"}):
+            u = L.oa_pdf("10.1/x")
+            self.assertIn("PMC123", u)
+            self.assertTrue(u.endswith("/fullTextPDF"))
+        with mock.patch.object(L, "epmc_meta_by_doi", return_value={}), \
+             mock.patch.object(L, "_get_json", return_value={"best_oa_location": {}}):
+            self.assertEqual(L.oa_pdf("10.1/x"), "")   # 无 OA 就该老实返回空
+
 
 async def _deny(rt, name, args, say=""):
     return False

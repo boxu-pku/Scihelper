@@ -350,7 +350,7 @@ def impl_search_online(query: str = "", days: int = 0, limit: int = 10,
     except (TypeError, ValueError):
         lim, d = 10, 0
     src = str(source or "all").lower()
-    if src not in ("all", "crossref", "arxiv"):
+    if src not in ("all", "crossref", "arxiv", "epmc"):
         src = "all"
     recs, errs = [], []
     if src in ("all", "crossref"):
@@ -363,6 +363,11 @@ def impl_search_online(query: str = "", days: int = 0, limit: int = 10,
             recs += L.arxiv_search(q, limit=max(3, lim // 2))
         except Exception as ex:
             errs.append(str(ex))
+    if src in ("all", "epmc"):
+        try:
+            recs += L.europepmc_search(q, days=d, limit=lim)
+        except Exception as ex:
+            errs.append(str(ex))
     seen, uniq = set(), []
     for r in recs:                       # 同一篇可能同时有 DOI 与预印本，去重
         k = (r.get("doi") or "").lower() or (r.get("title") or "").lower()[:40]
@@ -370,11 +375,21 @@ def impl_search_online(query: str = "", days: int = 0, limit: int = 10,
             continue
         seen.add(k)
         uniq.append(r)
+    # 多源同时命中的排前面（同一篇被 Crossref 与 Europe PMC 都收录，可信度更高）
+    dup = {}
+    for r in recs:
+        k = (r.get("doi") or "").lower() or (r.get("title") or "").lower()[:40]
+        dup[k] = dup.get(k, 0) + 1
+    for r in uniq:
+        k = (r.get("doi") or "").lower() or (r.get("title") or "").lower()[:40]
+        r["_multi"] = dup.get(k, 1)
+    uniq.sort(key=lambda r: (-r.get("_multi", 1), -int(r.get("cites") or 0)))
     head = "在线检索「%s」%s：%d 条" % (
         q, ("近 %d 天" % d) if d else "不限时间", len(uniq[:lim]))
     if errs:
         head += "（部分源失败：%s）" % "；".join(errs)[:120]
-    head += "\n（Crossref 覆盖期刊 DOI；arXiv 是预印本。要全文就说「下这篇」，我按 OA 找合法全文。）"
+    head += "\n（Crossref 期刊 DOI + arXiv 预印本 + Europe PMC 期刊库；三者去重合并，"
+    head += "多源都命中的排前面。要全文就说「下这篇」，我按 OA 找合法全文。）"
     return L.format_records(uniq[:lim], head=head)
 
 
@@ -686,12 +701,13 @@ def build_tools():
     @function_tool(strict_mode=False)
     async def search_online(ctx: RunContextWrapper[Runtime], query: str, days: int = 0,
                             limit: int = 10, source: str = "all") -> str:
-        """搜**库外**的新文献（Crossref 期刊 + arXiv 预印本），返回题录与 DOI。
+        """搜**库外**的新文献，三源合并去重：Crossref（期刊 DOI）+ arXiv（预印本）
+        + Europe PMC（3000+ 期刊，含 Nature/Science/AGU，且带 OA 全文标记）。
         用户问「最近有什么新文章」「帮我查查这个方向有哪些论文」「有没有人做过 X」时用它——
         它查互联网，不是查本机文献库（查库用 search_evidence / search_library）。
-        days>0 只看最近 N 天（做每日/每周追踪时填 7 或 30）；source 可选 all/crossref/arxiv。
-        注意：Google Scholar 和 Web of Science 没有可用接口，这里用 Crossref 覆盖同样的期刊
-        DOI 池；要它们的引文网络得人工查。"""
+        days>0 只看最近 N 天（每日/每周追踪填 7 或 30）；source 可选 all/crossref/arxiv/epmc。
+        注意：Google Scholar 和 Web of Science 没有可用接口，这里用这三个源覆盖同样的期刊
+        DOI 池；要它们的引文网络和全文相关度排序，只能人工查或接付费代理。"""
         return await _exec(ctx, "search_online", False, impl_search_online, cap=_READ_CAP,
                            say="在线检索「%s」" % query, query=query, days=days,
                            limit=limit, source=source)

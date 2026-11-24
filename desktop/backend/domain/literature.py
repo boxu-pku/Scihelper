@@ -69,17 +69,17 @@ def contact_email() -> str:
     return str(_conf().get("email") or "").strip()
 
 
-def _get(url: str, params: dict = None) -> bytes:
+def _get(url: str, params: dict = None, timeout: int = 0) -> bytes:
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                "Accept": "*/*"})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
+    with urllib.request.urlopen(req, timeout=timeout or _TIMEOUT) as r:
         return r.read()
 
 
-def _get_json(url: str, params: dict = None) -> dict:
-    return json.loads(_get(url, params).decode("utf-8", "replace"))
+def _get_json(url: str, params: dict = None, timeout: int = 0) -> dict:
+    return json.loads(_get(url, params, timeout).decode("utf-8", "replace"))
 
 
 # ================================================================ Crossref
@@ -260,18 +260,98 @@ def arxiv_search(query: str, limit: int = 8) -> list:
     return out
 
 
-# ================================================================ 开放获取全文
+# ================================================================ Europe PMC
+# 零 key、免费、覆盖 3,000+ 期刊（含 Nature/Science/AGU/Elsevier），而且**不止生物医学**：
+# 实测 2026-11-24 查 hugoniot（近半年）直接出 Sci Adv 的 MgSiO3 相变、PNAS 的超快相变、
+# Nat Commun 的 davemaoite 冲击形成——全是高压物理对口文献。这条线比预想的更有用。
 
-def oa_pdf(doi: str = "", arxiv_id: str = "") -> str:
-    """按 DOI 或 arXiv 号找**合法开放获取**的 PDF 直链；找不到返回空串。
+EPMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 
-    只走 Unpaywall（OA 数据库），不碰 Sci-Hub 这类盗版渠道——这一步是给用户省事，
+
+def europepmc_search(query: str, days: int = 0, limit: int = 10) -> list:
+    q = str(query or "").strip()
+    if not q:
+        return []
+    if days and int(days) > 0:
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - int(days) * 86400))
+        q = "%s AND (FIRST_PDATE:[%s TO %s])" % (q, since, time.strftime("%Y-%m-%d"))
+    params = {"query": q, "format": "json", "pageSize": max(3, min(50, int(limit) * 2)),
+              "resultType": "lite"}
+    try:
+        # Europe PMC 加了日期范围后查询偶发很慢（实测一次 >20s），单独放宽到 45s；
+        # 也不加 sort=CITED desc——排序参数会让服务端多一轮扫描，超时概率更高。
+        doc = _get_json(EPMC, params, timeout=45)
+    except Exception as ex:
+        raise RuntimeError("Europe PMC 检索失败：%s" % ex)
+    out = []
+    for it in ((doc.get("resultList") or {}).get("result") or []):
+        out.append({
+            "source": "epmc",
+            "title": _clean(it.get("title") or ""),
+            "authors": _clean(it.get("authorString") or "").rstrip("."),
+            "journal": _clean(it.get("journalTitle") or ""),
+            "year": str(it.get("pubYear") or ""),
+            "doi": str(it.get("doi") or "").strip(),
+            "type": "article",
+            "cites": it.get("citedByCount") or 0,
+            "abstract": _clean(it.get("abstractText") or "")[:900],
+            "url": ("https://europepmc.org/article/%s/%s" % (it.get("source"), it.get("id"))),
+            "epmc_id": str(it.get("id") or ""),
+            "epmc_src": str(it.get("source") or ""),
+            "pmcid": str(it.get("pmcid") or ""),
+            "oa": str(it.get("isOpenAccess") or "") == "Y",
+            "has_pdf": str(it.get("hasPDF") or "") == "Y",
+        })
+    return _rerank(out, query)[:max(1, int(limit))]
+
+
+def epmc_meta_by_doi(doi: str) -> dict:
+    """按 DOI 反查 Europe PMC 记录（拿 PMC 编号以取全文）。"""
+    d = str(doi or "").strip()
+    if not d:
+        return {}
+    try:
+        doc = _get_json(EPMC, {"query": 'DOI:"%s"' % d, "format": "json",
+                               "pageSize": 1, "resultType": "lite"})
+        rows = ((doc.get("resultList") or {}).get("result") or [])
+        return rows[0] if rows else {}
+    except Exception:
+        return {}
+
+
+def epmc_pdf_url(pmcid: str = "", src: str = "", eid: str = "") -> str:
+    """Europe PMC 的免费全文 PDF 直链（只在 PMC 收录、开放获取时才有）。"""
+    pid = str(pmcid or "").strip()
+    if pid:
+        if not pid.upper().startswith("PMC"):
+            pid = "PMC" + pid
+        return ("https://www.ebi.ac.uk/europepmc/webservices/rest/%s/fullTextPDF" % pid)
+    if src and eid:
+        return ("https://www.ebi.ac.uk/europepmc/webservices/rest/%s/%s/fullTextPDF"
+                % (src, eid))
+    return ""
+
+def oa_pdf(doi: str = "", arxiv_id: str = "", pmcid: str = "") -> str:
+    """找**合法开放获取**的 PDF 直链；找不到返回空串。三条合法通道依次试：
+    arXiv → Europe PMC（inPMC 免费全文）→ Unpaywall。
+
+    只走公开的 OA 数据库，不碰 Sci-Hub 这类盗版渠道——这一步是给用户省事，
     不是绕过付费墙。查不到就让用户自己从机构订阅下载。
     """
     aid = str(arxiv_id or "").strip()
     if aid:
         return "https://arxiv.org/pdf/%s" % aid
     d = str(doi or "").strip()
+    pid = str(pmcid or "").strip()
+    if d and not pid:
+        m = epmc_meta_by_doi(d)
+        pid = str(m.get("pmcid") or "")
+        if not pid and str(m.get("hasPDF") or "") == "Y":
+            return epmc_pdf_url("", str(m.get("source") or ""), str(m.get("id") or ""))
+    if pid:
+        u = epmc_pdf_url(pid)
+        if u:
+            return u
     if not d:
         return ""
     em = contact_email() or "litlib@local"
@@ -332,6 +412,8 @@ def format_records(recs: list, *, head: str = "") -> str:
             bits.append("被引 %s" % r["cites"])
         if r.get("arxiv"):
             bits.append("arXiv:" + r["arxiv"])
+        if r.get("source") == "epmc":
+            bits.append("OA" if r.get("oa") else "Europe PMC")
         lines.append("[%d] %s" % (i, r.get("title") or "(无标题)"))
         meta = " · ".join(bits)
         if r.get("authors"):
