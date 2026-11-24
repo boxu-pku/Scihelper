@@ -1195,9 +1195,10 @@ class AgentHarnessTests(_Base):
     def test_01_all_tools_registered_with_schema(self):
         self.assertTrue(self.at.sdk_ready()[0], "构建环境缺 openai-agents：%s" % self.at.sdk_ready()[1])
         tools = self.at.build_tools()
-        self.assertEqual(len(tools), 25)
+        self.assertEqual(len(tools), 26)
         names = {t.name for t in tools}
-        for expected in ("search_library", "list_topics", "list_inbox", "read_pdf", "read_file",
+        for expected in ("search_library", "search_evidence", "list_topics", "list_inbox",
+                         "read_pdf", "read_file",
                          "list_dir", "refs_lookup", "sort_status", "wait", "initialize" and "sort_inbox",
                          "set_hint", "add_doi", "create_topic", "move_path", "write_file", "edit_file",
                          "append_file", "make_dir", "trash_path", "undo_moves", "list_tasks",
@@ -1303,6 +1304,98 @@ class AgentHarnessTests(_Base):
         act = aichat.activity_snapshot()
         self.assertIn("chat", act)
         self.assertIn("pending", act)
+
+
+# ================================================================ 证据检索（第 3 期）
+
+class EvidenceTests(_Base):
+    """证据层：切块、分词、目录过滤、术语映射、出处格式。
+
+    纯函数为主，不依赖真实库内容——只有一个用例需要索引，库为空时自动跳过。"""
+
+    def test_01_tokenize_mixes_cjk_and_latin(self):
+        from backend.domain import evidence
+        t = evidence.tokenize("石英声速 sound velocity")
+        self.assertIn("石英", t)
+        self.assertIn("声速", t)
+        self.assertIn("sound", t)
+        self.assertIn("velocity", t)
+        # 连续中文按 bigram 切；整段只有一个字时保留单字
+        self.assertIn("测得", evidence.tokenize("测得的"))
+        self.assertEqual(evidence.tokenize("的"), ["的"])
+        self.assertEqual(evidence.tokenize(""), [])
+
+    def test_02_chunks_carry_page_and_respect_size(self):
+        from backend.domain import evidence
+        pages = ["\n".join(["这是一段关于冲击波与稀疏波互相作用的说明文字。"] * 40),
+                 "第二页内容，讨论 Hugoniot 曲线上的声速定义与测量方法。"]
+        ch = evidence.chunks_for_pages(pages)
+        self.assertTrue(ch)
+        self.assertEqual(ch[0]["page"], 1)
+        self.assertEqual(ch[-1]["page"], 2)
+        for c in ch:
+            self.assertLessEqual(len(c["text"]), evidence.CHUNK_MAX)
+            self.assertGreaterEqual(len(c["text"]), 30)
+
+    def test_03_toc_blocks_are_dropped(self):
+        from backend.domain import evidence
+        # 点线型目录
+        toc = "2.2 侧向卸载法：测量原理与几何反演 " + "." * 40 + " 12"
+        self.assertTrue(evidence._is_toc(toc))
+        # Work 导出的点空格型目录——曾漏网，把「温稠密物质 电导率」top1 占掉
+        self.assertTrue(evidence._is_toc("4.6 小结 " + ". " * 30))
+        self.assertTrue(evidence._is_toc("Table of Contents " + "x" * 30))
+        self.assertFalse(evidence._is_toc("我们测得石英的声速为 6.1 km/s，误差约 3%。"))
+
+    def test_04_glossary_expands_chinese_query_to_english(self):
+        from backend.domain import evidence
+        self.assertIn("quartz", evidence._BUILTIN_GLOSSARY["石英"])
+        self.assertIn("sound velocity", evidence._BUILTIN_GLOSSARY["声速"])
+        # 内置词不会重复进 gloss（省内存、也便于检查），这里用内置里没有的术语
+        docs = [{"text": "我们用探针测了电导率（conductivity），结果偏大。"},
+                {"text": "另一组也给出电导率（conductivity）随温度上升。"}]
+        g = evidence.learn_glossary(docs)
+        # 键是 2 字（与查询切分一致）：查「电导率」会切成「电导」「导率」，两格都得能映射
+        self.assertIn("电导", g)
+        self.assertIn("导率", g)
+        self.assertIn("conductivity", g["电导"])
+
+    def test_05_format_hits_and_empty_message(self):
+        from backend.domain import evidence
+        hits = [{"rel": "文献PDF/00_声速测量/Li 2018 - 石英.pdf", "file": "Li 2018 - 石英.pdf",
+                 "page": 3, "text": "sound velocity along the Hugoniot", "score": 24.2}]
+        out = evidence.format_hits(hits, head="头")
+        self.assertIn("第 3 页", out)
+        self.assertIn("Li 2018 - 石英.pdf", out)
+        empty = evidence.format_hits([])
+        self.assertIn("这是结论，不是失败", empty)
+
+    def test_06_lookup_requires_query(self):
+        from backend.domain import evidence
+        with self.assertRaises(ValueError):
+            evidence.lookup("  ")
+
+    def test_07_prompt_demands_evidence_and_citations(self):
+        prompt = aichat._system_prompt()
+        self.assertIn("2c", prompt)
+        self.assertIn("search_evidence", prompt)
+        self.assertIn("第 N 页", prompt)
+        self.assertIn("不许自己拼", prompt)
+
+    def test_08_evidence_gap_only_fires_on_missing_citation(self):
+        """查了证据却没写出处 → 打回；写了出处 → 放行；只读之外有写操作 → 不打回。"""
+        since = "2026-11-24 17:00"
+        card = {"role": "tool", "name": "search_evidence", "ts": since, "ok": True,
+                "result": "〔证据 1｜24.9 分｜第 13 页〕文献PDF/00_声速测量/Li 2018 - 石英.pdf\n正文片段"}
+        with mock.patch.object(aichat, "_turn_tools", return_value=[card]):
+            self.assertIsNotNone(aichat._evidence_gap(since, "石英声速大约 6 km/s。"))
+            self.assertIsNone(aichat._evidence_gap(since, "见《Li 2018 - 石英.pdf》第 13 页：约 6 km/s。"))
+            self.assertIsNone(aichat._evidence_gap(since, "该文第 13 页给出声速数据。"))
+        write_card = dict(card, name="write_file")
+        with mock.patch.object(aichat, "_turn_tools", return_value=[card, write_card]):
+            self.assertIsNone(aichat._evidence_gap(since, "已写入，未附出处。"))
+        with mock.patch.object(aichat, "_turn_tools", return_value=[]):
+            self.assertIsNone(aichat._evidence_gap(since, "没有调用工具"))
 
 
 async def _deny(rt, name, args, say=""):

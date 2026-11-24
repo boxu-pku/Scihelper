@@ -457,6 +457,16 @@ def _system_prompt() -> str:
         "2b. **检索要节制**：同一个问题换关键词最多查 3 次；仍然没有命中就如实说「库里没有」，"
         "不要穷举同义词、也不要为了确认不存在而逐个 list_dir 扫全部主题。要文献清单时"
         "用 list_topics 一次拿到主题与篇数，需要细节再定向 open 具体文件。",
+        "2c. **答具体物理问题要走取证流程**：问「某材料某量是多少」「这篇怎么说」"
+        "「A 和 B 谁更高」这类要落在纸面上的问题，用 search_evidence（不是 search_library）"
+        "先取证，再按下面三条作答：\n"
+        "   ① 每个数值、每条结论后面写出来源「《文件名》第 N 页」——文件名与页码只能来自"
+        "检索结果里真实出现的那一行，不许自己拼一个像样的；\n"
+        "   ② 证据不足就明说「库里没找到」，并讲清是哪个词没命中、试了哪些说法——"
+        "**不要用常识或记忆把空缺补上**，这在科研场景里等同于编数据；\n"
+        "   ③ 多篇结论冲突时并列给出各自的条件（压力段、方法、年份），不要私自选边站；"
+        "只有一篇提到某数时，补一句「仅此一篇，未见独立验证」。\n"
+        "   需要核对某篇原文的上下文时，用 only=该篇相对路径；要读整页原文再用 read_pdf。",
         "3. 整理收件箱的做法：①list_inbox 看条目与 hint（若提示子文件夹里有未登记的 PDF，先用 move_path "
         "把它们移到 _文献收件箱/ 顶层，再 list_inbox 一次）；②没有 hint 的按主题判据判断，"
         "用 sort_inbox 的 hints 参数一并指定；③一次 sort_inbox 把全部条目启动：普通论文/综述 depth=full"
@@ -594,6 +604,50 @@ def _make_runtime() -> "agent_tools.Runtime":
     )
 
 
+# 取证检索工具卡里的一行证据：「〔证据 3｜28.9 分｜第 6 页〕文献PDF/00_声速测量/Sun 2021 - ....pdf」
+_EVID_LINE = re.compile(r"〔证据 \d+｜[\d.]+ 分｜第 (\d+) 页〕([^\n]+)")
+
+
+def _turn_tools(since: str) -> list:
+    """本轮（ts >= since）执行过的工具卡，按顺序。"""
+    with _lock:
+        msgs = list(_active_session().get("messages") or [])
+    return [m for m in msgs if m.get("role") == "tool" and str(m.get("ts") or "") >= since]
+
+
+def _evidence_gap(since: str, reply: str):
+    """本轮查了证据、但答复没落到真实出处 → 返回打回理由，否则 None。
+
+    只读回合才允许打回：打回等于把整个 Runner.run 重跑一遍，检索类是纯读、重跑无害；
+    一旦本回合动过写操作，绝不重跑（那会把已执行的文件操再来一次）。
+    """
+    cards = [m for m in _turn_tools(since) if m.get("name") == "search_evidence"]
+    if not cards:
+        return None
+    if any(agent_tools.TOOL_META.get(str(m.get("name")), {}).get("write")
+           for m in _turn_tools(since)):
+        return None
+    hits = []
+    for m in cards:
+        hits += _EVID_LINE.findall(str(m.get("result") or ""))
+    if not hits:
+        return None                     # 检索本身无命中：模型说"库里没有"才是对的
+    cited = 0
+    for page, rel in hits:
+        name = rel.strip().rsplit("/", 1)[-1]
+        core = name.rsplit(".", 1)[0][:14]
+        if core and core in reply:
+            cited += 1
+        elif re.search(r"第\s*%s\s*页" % re.escape(page), reply):
+            cited += 1
+    if cited:
+        return None
+    return ("你这一轮用 search_evidence 查到了证据，但答复里没有一条落到具体出处。"
+            "请把每个数值/结论后面配上真实命中的「《文件名》第 N 页」，文件名和页码"
+            "只能照抄检索结果里出现的那一行；证据不足以支撑的部分明说库里没有，"
+            "不要用常识补。")
+
+
 async def _turn_async(wake: str = "", expect_tools: bool = False, verify: bool = True) -> None:
     """一个 agent 回合：交给 SDK Runner 跑「模型决策 → 原生 tool_calls → 结果回填」循环。
 
@@ -643,6 +697,12 @@ async def _turn_async(wake: str = "", expect_tools: bool = False, verify: bool =
             nudged = True
             extra = _NUDGE
             continue
+        if verify and not nudged and reply:
+            gap = _evidence_gap(since, reply)     # 查了证据却没写出处 → 打回一次
+            if gap:
+                nudged = True
+                extra = gap
+                continue
         _append({"role": "assistant", "content": reply})
         return
 

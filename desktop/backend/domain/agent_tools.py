@@ -160,6 +160,13 @@ def impl_search_library(query: str = "") -> str:
     return _cap("\n".join(lines))
 
 
+def impl_search_evidence(query: str = "", limit: int = 8, per_paper: int = 2,
+                         only: str = "") -> str:
+    """段落级证据检索：BM25 打分 + 中英术语映射，返回带页码的原文片段。"""
+    from backend.domain import evidence
+    return evidence.lookup(query, limit=limit, per_paper=per_paper, only=only)
+
+
 def impl_list_topics() -> str:
     topics = inbox.topic_dirs()
     if not topics:
@@ -457,6 +464,18 @@ def build_tools():
                            say="检索「%s」" % query, query=query)
 
     @function_tool(strict_mode=False)
+    async def search_evidence(ctx: RunContextWrapper[Runtime], query: str, limit: int = 8,
+                              per_paper: int = 2, only: str = "") -> str:
+        """按段落检索文库正文，返回带「文件名＋页码＋分数」的原文片段——回答具体物理问题、
+        找某篇论文里某段结论、核对数值与实验条件时用它，不要用 search_library。
+        query 给关键词（中英文都行，中文词会自动映射到库里的英文术语）。
+        per_paper 限制同一篇最多几条，默认 2，避免被一篇长报告占满。
+        only 填库内相对路径则只在该篇里找（核对「这篇里到底怎么说的」时用）。"""
+        return await _exec(ctx, "search_evidence", False, impl_search_evidence, cap=_READ_CAP,
+                           say="取证检索「%s」" % query,
+                           query=query, limit=limit, per_paper=per_paper, only=only)
+
+    @function_tool(strict_mode=False)
     async def list_topics(ctx: RunContextWrapper[Runtime]) -> str:
         """列出文献PDF/ 下全部主题文件夹、各主题的 PDF 篇数，以及各主题内容简介里的收录判据。
         归类、判断某篇论文该进哪个主题时先调它。"""
@@ -636,6 +655,8 @@ def build_tools():
                            say="删除待办 %s" % id, id=id)
 
     _register("search_library", "全库检索（md 全文＋文件名＋PDF 正文）", "query", False, search_library)
+    _register("search_evidence", "段落级取证检索（带页码的原文片段，回答具体问题用这个）",
+              "query, limit=8, per_paper=2, only=", False, search_evidence)
     _register("list_topics", "主题列表＋各主题收录判据＋PDF 计数", "无", False, list_topics)
     _register("list_inbox", "收件箱待梳理条目＋子文件夹未登记 PDF", "无", False, list_inbox)
     _register("read_pdf", "读库内 PDF 任意连续几页（扫描页自动 OCR）", "rel, start=1, pages=3", False, read_pdf)
