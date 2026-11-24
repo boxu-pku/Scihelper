@@ -442,7 +442,7 @@ def europepmc_search(query: str, days: int = 0, limit: int = 10) -> list:
     try:
         # Europe PMC 加了日期范围后查询偶发很慢（实测一次 >20s），单独放宽到 45s；
         # 也不加 sort=CITED desc——排序参数会让服务端多一轮扫描，超时概率更高。
-        doc = _get_json(EPMC, params, timeout=28)
+        doc = _get_json(EPMC, params, timeout=20)
     except Exception as ex:
         raise RuntimeError("Europe PMC 检索失败：%s" % ex)
     out = []
@@ -593,6 +593,93 @@ def format_records(recs: list, *, head: str = "") -> str:
     return "\n".join(lines)
 
 
+# ================================================================ 文献池桥接
+# 旧版（文献库浏览器）的闭环：用户写「检索需求」→ 每日任务检索 → 候选进**文献池**
+# → 用户打 ★1–5 评相关度（3 度以上算偏好，1–2 度进低相关归档）→ 次日据此修正检索。
+# 0.9.5 把这条链接回来：结果同时写文献池（data.pool）与 md 日志。
+
+def _to_pool_entry(r: dict, query: str = "", req: str = "") -> dict:
+    """一条在线检索记录 → 一条文献池条目（字段对齐 Pool.vue：title/url/doi/cite/note/theme/imp）。"""
+    from backend.domain import data as D
+    doi = str(r.get("doi") or "").strip()
+    aid = str(r.get("arxiv") or "").strip()
+    if doi:
+        url = "https://doi.org/" + doi
+    elif aid:
+        url = "https://arxiv.org/abs/" + aid
+    else:
+        url = str(r.get("url") or "")
+    src = {"arxiv": "arXiv", "epmc": "Europe PMC", "openalex": "OpenAlex"}.get(
+        r.get("source") or "", "Crossref")
+    bits = [str(r.get("authors") or ""), _venue(r), str(r.get("year") or "")]
+    if r.get("cites"):
+        bits.append("被引 %s" % r["cites"])
+    e = {
+        "title": str(r.get("title") or "")[:300],
+        "url": url,
+        "doi": doi,
+        "cite": " · ".join([b for b in bits if b])[:300],
+        "added": time.strftime("%Y-%m-%d"),
+        # note **不能**塞检索式：data._pool_theme 会扫 note，检索式里的 sound velocity
+        # 会把一篇天体激波论文判进「00_声速测量」。检索式单独放 req 字段。
+        "note": ("[%s] " % src) + (str(r.get("abstract") or "")[:480]
+                                   or "（Crossref 这条没给摘要，点标题看原文）"),
+        "kind": "search",
+        "req": str(req or query)[:200],
+    }
+    e["theme"] = D._pool_theme(e)
+    e["imp"] = D._pool_imp(e)
+    return e
+
+
+def pool_add(records: list, query: str = "", req: str = "") -> int:
+    """检索记录写进文献池（按 DOI 去重，不动已有的 rele/status/file）。返回新增条数。"""
+    from backend.domain import data as D
+    entries = [_to_pool_entry(r, query=query, req=req) for r in (records or [])]
+    entries = [e for e in entries if e.get("title") and (e.get("doi") or e.get("url"))]
+    if not entries:
+        return 0
+    try:
+        return int(D.add_pool_entries(entries) or 0)
+    except Exception:
+        return 0          # 池写失败不该让整次检索崩掉，md 日志还在
+
+
+_MUTE_MIN_BAD = 3         # 至少 3 条低相关才开始学「跑偏词」，避免个例误伤
+_MUTE_MIN_HIT = 2         # 候选词要在 ≥2 条低相关标题里出现
+
+
+def mute_words(query: str) -> list:
+    """从池里「你打低分」的条目反推跑偏词（反馈学习）。
+
+    只认标题：摘要里的偶然词会误杀。且必须是检索式里没有的词——检索式里有的词是
+    你要的，不能因为某几条低相关就把它封杀掉。"""
+    from backend.domain import data as D
+    try:
+        pool = D.load().get("pool", [])
+    except Exception:
+        return []
+    bad = [e for e in pool if int(e.get("rele") or 0) in (1, 2)]
+    if len(bad) < _MUTE_MIN_BAD:
+        return []
+    terms = {t.lower() for t in re.split(r"\s+", str(query or "")) if len(t) >= 2}
+    hits = {}
+    for e in bad:
+        for w in re.findall(r"[A-Za-z][A-Za-z\-]{3,}", str(e.get("title") or "")):
+            lw = w.lower()
+            if lw in terms or len(lw) < 4:
+                continue
+            hits[lw] = hits.get(lw, 0) + 1
+    return sorted([w for w, n in hits.items() if n >= _MUTE_MIN_HIT])
+
+
+def _apply_mute(recs: list, muted: list) -> list:
+    if not muted:
+        return recs
+    return [r for r in recs
+            if not any(m in str(r.get("title") or "").lower() for m in muted)]
+
+
 # ================================================================ 每日检索订阅
 
 def _watch_file():
@@ -623,7 +710,8 @@ def save_watches(items: list) -> None:
 def add_watch(query: str, days: int = 7, name: str = "", source: str = "all") -> dict:
     w = {"id": "w%d" % int(time.time() * 1000), "name": str(name or query)[:40],
          "query": str(query).strip(), "days": max(1, int(days or 7)),
-         "source": source if source in ("all", "crossref", "arxiv") else "all",
+         "source": source if source in ("all", "crossref", "arxiv", "epmc", "openalex")
+         else "all",
          "last_run": "", "created": time.strftime("%Y-%m-%d %H:%M")}
     items = watches()
     items.append(w)
@@ -670,14 +758,91 @@ def run_watch(w: dict, limit: int = 12) -> dict:
     # 统一按查询词命中度重排：否则各源按自己顺序拼起来，Crossref 永远霸占前几名，
     # OpenAlex 那几条（带引用数、往往是真经典）根本露不出来。
     uniq = _rerank(uniq, w["query"])
+    # 反馈学习：你在池里把这些条目的同类标题打过 1–2 分，就把反复出现的跑偏词剔掉
+    muted = w.get("mute") if isinstance(w.get("mute"), list) else mute_words(w["query"])
+    uniq = _apply_mute(uniq, muted)
     w["last_run"] = time.strftime("%Y-%m-%d %H:%M")
-    return {"watch": w, "records": uniq[:limit], "error": err}
+    return {"watch": w, "records": uniq[:limit], "error": err, "muted": muted}
 
 
 def due_watches() -> list:
     """今天还没跑过的订阅（本地日期）。"""
     today = time.strftime("%Y-%m-%d")
     return [w for w in watches() if not str(w.get("last_run") or "").startswith(today)]
+
+
+def search_requests() -> list:
+    """读「检索需求」：速记面板里 kind=search 的条目（旧版就是靠它驱动每日检索）。
+
+    返回 [{ts, text, status}]。用户写完放下就行，第二天开软件自动跑。"""
+    try:
+        from backend.domain import data as D
+        doc = D.load()
+    except Exception:
+        return []
+    out = []
+    for q in (doc.get("quick_notes") or []):
+        if str(q.get("kind") or "") != "search":
+            continue
+        txt = str(q.get("text") or "").strip()
+        if txt:
+            out.append({"ts": q.get("ts"), "text": txt, "status": q.get("status") or ""})
+    return out
+
+
+_DAYS_RE = re.compile(r"(?:近|最近|过去|last)?\s*([0-9]+|[一二两三四五六七八九十半])\s*"
+                      r"(天|日|周|月|days|day|weeks|week|months|month)")
+_UNIT_DAYS = {"天": 1, "日": 1, "周": 7, "月": 30,
+              "day": 1, "days": 1, "week": 7, "weeks": 7, "month": 30, "months": 30}
+_CN_NUM = {"半": 0.5, "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+# 这些字样说明这条「检索需求」其实是**作业指令**（建主题、整理入库、写文档、
+# 长期检索线…），机器直接拿去喂 Crossref 只会得到垃圾，必须交给 AI 在会话里办。
+_REQ_TASK_HINTS = ("【", "长期", "检索线", "整理入库", "下载入库", "新增一个主题",
+                   "新建主题", "写一个", "写个", "帮我整理", "请检索并", "解读",
+                   "告诉我", "这个里面", "这篇文章", "找找", "这本书", "本书",
+                   "我想知道", "我还希望", "如何", "有没有相关", "我希望")
+
+
+def is_query_like(text: str) -> bool:
+    """能否把这条检索需求直接当检索式自动跑。
+
+    三条闸门，任何一条不过就交给 AI：①短；②不是作业指令（建主题/整理入库/找书/求解释）；
+    ③不是中文长句——中文自然语言丢给 Crossref/OpenAlex 基本必跑偏，得要 AI 先翻成
+    干净的英文关键词。"""
+    t = str(text or "").strip()
+    if not t or len(t) > 80:
+        return False
+    if any(h in t for h in _REQ_TASK_HINTS):
+        return False
+    if len(re.findall(r"[\u4e00-\u9fff]", t)) > 20:
+        return False
+    # 至少要有英文技术词
+    return len(re.findall(r"[A-Za-z][A-Za-z\-]{2,}", t)) >= 2
+
+
+def days_from_text(text: str, default: int = 30) -> int:
+    """从「最近两周的 MgO 声速文章」这类自然语言里抠时间窗口；抠不到给默认。
+
+    中文数字（两/三/半）也认——用户写需求不会特意用阿拉伯数字。"""
+    m = _DAYS_RE.search(str(text or "").lower())
+    if not m:
+        return default
+    raw, unit = m.group(1), m.group(2).lower()
+    try:
+        n = float(raw) if raw.isdigit() else _CN_NUM.get(raw, 1)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(365, int(n * _UNIT_DAYS.get(unit, 1))))
+
+
+def req_to_watch(req: dict) -> dict:
+    """把一条检索需求转成一次性的检索任务（不落盘，避免用户删掉需求后残留订阅）。"""
+    txt = str(req.get("text") or "").strip()
+    return {"id": "req:%s" % (req.get("ts") or ""),
+            "name": txt[:40], "query": txt, "days": days_from_text(txt),
+            "source": "all", "last_run": "", "from": "request"}
 
 
 def digest_dir():
@@ -691,8 +856,9 @@ def render_digest(results: list) -> str:
     """把一次订阅汇总渲染成 markdown（也直接写进库，便于日后检索/回看）。"""
     today = time.strftime("%Y-%m-%d")
     lines = ["# 每日文献检索 %s" % today, "",
-             "> 自动生成的候选清单，**尚未入库**。看中的用「下这篇」按开放获取取全文，",
-             "> 取不到的是付费墙，需要机构订阅。", ""]
+             "> 候选已同时灌进**文献池**（软件里「文献池」页），在池里打 ★1–5 评相关度：",
+             "> 3 度以上留在池中并作为偏好增强检索，1–2 度进低相关归档，次日据此剔除跑偏词。",
+             "> 看中的点标题开原文；要全文就让 AI「下这篇」，按开放获取取，付费墙不碰。", ""]
     total = 0
     for r in results:
         w, recs = r["watch"], r["records"]
@@ -731,17 +897,20 @@ def render_digest(results: list) -> str:
 
 
 def run_daily(force: bool = False) -> dict:
-    """跑今天还没跑的订阅，写 `_文献收件箱/每日检索/YYYY-MM-DD.md`。返回汇总。
+    """跑今天还没跑的任务，写 `_文献收件箱/每日检索/YYYY-MM-DD.md`，**并灌进文献池**。
 
+    任务来源两条：
+    ① 订阅 `lit_watch.json`（AI 用 watch_add 建的长跑检索式）；
+    ② 速记面板里 kind=search 的「检索需求」——旧版就是靠它驱动，写完放下即可。
     不 force 时当天已跑过就直报"今天跑过了"，不会重复打接口——Crossref/Unpaywall
     都是公共池，别把人家当免费算力。"""
     ws = watches()
-    if not ws:
-        return {"ok": True, "ran": 0, "path": "", "text": "",
-                "msg": "没有文献订阅。先让 AI 用 watch_add 建一条，或手动加。"}
-    if not force:
-        due = due_watches()
-        if not due:
+    reqs = search_requests()
+    auto_reqs = [q for q in reqs if is_query_like(q.get("text"))]
+    due = due_watches()
+    tasks = (ws if force else due) + [req_to_watch(q) for q in auto_reqs]
+    if not tasks:
+        if ws:
             p = digest_dir() / (time.strftime("%Y-%m-%d") + ".md")
             txt = ""
             if p.is_file():
@@ -749,16 +918,24 @@ def run_daily(force: bool = False) -> dict:
                     txt = p.read_text(encoding="utf-8")
                 except OSError:
                     txt = ""
-            return {"ok": True, "ran": 0, "path": str(p), "text": txt,
-                    "msg": "今天的订阅都跑过了"}
-        ws = due
-    results = []
-    for w in ws:
-        results.append(run_watch(w, limit=10))
-    # run_watch 改的是传入的那个 dict；这里要把它回写到**全量**列表再落盘，
+            return {"ok": True, "ran": 0, "count": 0, "pool_added": 0,
+                    "need_ai": len(reqs), "path": str(p), "text": txt,
+                    "msg": "今天的订阅都跑过了"
+                    + ("；另有 %d 条检索需求是作业指令，要 AI 读后处理" % len(reqs) if reqs else "")}
+        return {"ok": True, "ran": 0, "count": 0, "pool_added": 0,
+                "need_ai": len(reqs), "path": "", "text": "", "msg":
+                "没有可自动跑的检索任务。用 watch_add 建订阅（英文关键词最准）；"
+                "速记里的作业指令（建主题/整理入库/长期检索线）需要让 AI 读后处理。"}
+    results, pool_new = [], 0
+    for w in tasks:
+        r = run_watch(w, limit=10)
+        results.append(r)
+        pool_new += pool_add(r["records"], query=w["query"], req=w.get("name") or w["query"])
+    # run_watch 改的是传入的那个 dict；回写到**全量**列表再落盘，
     # 否则 save_watches(watches()) 读到的是磁盘上的旧记录，last_run 永远为空。
     allw = watches()
-    ran = {r["watch"].get("id"): r["watch"].get("last_run") for r in results}
+    ran = {r["watch"].get("id"): r["watch"].get("last_run") for r in results
+           if not str(r["watch"].get("id") or "").startswith("req:")}
     for w in allw:
         if w.get("id") in ran and ran[w["id"]]:
             w["last_run"] = ran[w["id"]]
@@ -770,5 +947,10 @@ def run_daily(force: bool = False) -> dict:
     except OSError:
         pass
     n = sum(len(r["records"]) for r in results)
-    return {"ok": True, "ran": len(results), "count": n, "path": str(p), "text": text,
-            "msg": "已跑 %d 条订阅，%d 条候选 → %s" % (len(results), n, p.name)}
+    msg = "已跑 %d 条任务，%d 条候选（新入池 %d 条）→ %s" % (
+        len(results), n, pool_new, p.name)
+    pending = len(reqs) - len(auto_reqs)
+    if pending:
+        msg += "；另有 %d 条检索需求是作业指令（建主题/整理入库/长期检索线），要 AI 读后处理" % pending
+    return {"ok": True, "ran": len(results), "count": n, "pool_added": pool_new,
+            "need_ai": pending, "path": str(p), "text": text, "msg": msg}

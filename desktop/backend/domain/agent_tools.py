@@ -481,11 +481,144 @@ def impl_watch_run(wid: str = "", limit: int = 10) -> str:
     out = []
     for w in targets:
         r = L.run_watch(w, limit=limit)
-        out.append("【%s】%s" % (w.get("name"), ("失败：" + r["error"]) if r["error"]
-                                else "%d 条" % len(r["records"])))
+        added = L.pool_add(r["records"], query=w.get("query") or "", req=w.get("name") or w.get("query") or "")
+        out.append("【%s】%s（新入池 %d 条）" % (
+            w.get("name"), ("失败：" + r["error"]) if r["error"] else "%d 条" % len(r["records"]),
+            added))
         out.append(L.format_records(r["records"][:limit]))
     L.save_watches(ws)      # run_watch 更新了 last_run，落盘
     return "\n".join(out)
+
+
+def impl_pool_add(query: str = "", days: int = 30, limit: int = 10,
+                  source: str = "all") -> str:
+    """检索一次并把候选写进文献池（用户在「文献池」页打星、点下载）。"""
+    from backend.domain import literature as L
+    q = str(query or "").strip()
+    if not q:
+        raise ValueError("缺少检索式 query")
+    try:
+        lim = max(1, min(20, int(limit)))
+        d = max(0, int(days))
+    except (TypeError, ValueError):
+        lim, d = 10, 30
+    w = {"id": "adhoc", "name": q[:40], "query": q, "days": d, "source": source}
+    r = L.run_watch(w, limit=lim)
+    added = L.pool_add(r["records"], query=q, req=q)
+    n = len(r["records"])
+    head = "检索「%s」→ %d 条候选，新入池 %d 条" % (q, n, added)
+    if added < n:
+        head += "（%d 条池里已有，跳过了）" % (n - added)
+    if r["error"]:
+        head += "（部分源失败：%s）" % r["error"][:80]
+    if r.get("muted"):
+        head += "（按你的低分反馈剔除了跑偏词：%s）" % "、".join(r["muted"])
+    return head + "\n用户可在「文献池」页打 ★1–5 评分，3 度以上算偏好、1–2 度进低相关归档。\n" \
+           + L.format_records(r["records"], head="")
+
+
+def impl_pool_list(scope: str = "main", limit: int = 20) -> str:
+    """看文献池：main 池中 / low 低相关 / fail 下载失败 / dl 已下载 / all 全部。"""
+    from backend.domain import data as D
+    try:
+        pool = list(D.load().get("pool", []))
+    except Exception:
+        return "读不到文献池。"
+    sc = str(scope or "main").lower()
+
+    def is_dl(e):
+        return e.get("status") == "downloaded"
+
+    def is_fail(e):
+        return (not is_dl(e)) and bool(e.get("dl_fail"))
+
+    def in_main(e):
+        return (not is_dl(e)) and (not is_fail(e)) and (int(e.get("rele") or 0) == 0
+                                                       or int(e.get("rele") or 0) >= 3)
+
+    def is_low(e):
+        return (not is_dl(e)) and (not is_fail(e)) and 0 < int(e.get("rele") or 0) < 3
+
+    f = {"main": in_main, "low": is_low, "fail": is_fail, "dl": is_dl, "all": lambda e: True}.get(sc)
+    if f is None:
+        return "scope 只能是 main / low / fail / dl / all。"
+    sel = [e for e in pool if f(e)]
+    if not sel:
+        return "文献池「%s」是空的（共 %d 条）。" % (sc, len(pool))
+    sel.sort(key=lambda e: (-int(e.get("rele") or 0), str(e.get("added") or "")))
+    lines = ["文献池 %s：%d 条（全池 %d 条）" % (sc, len(sel), len(pool))]
+    for e in sel[:max(1, min(60, int(limit or 20)))]:
+        cs = []
+        if e.get("rele"):
+            cs.append("★%s" % e["rele"])
+        if e.get("imp"):
+            cs.append("重要度%s" % e["imp"])
+        if e.get("theme"):
+            cs.append(str(e["theme"]).replace("_", " ")[:24])
+        if e.get("flag_doi"):
+            cs.append("DOI待核查")
+        if e.get("dl_fail"):
+            cs.append("下载失败")
+        if is_dl(e):
+            cs.append("已入库")
+        lines.append("- [%s] %s%s" % (e.get("id"), (e.get("title") or "")[:110],
+                                      ("　" + " ".join(cs)) if cs else ""))
+        if e.get("cite"):
+            lines.append("    " + str(e["cite"])[:150])
+        if e.get("comment"):
+            lines.append("    用户批注：" + str(e["comment"])[:150])
+    return "\n".join(lines)
+
+
+def impl_pool_mark(pid: str = "", relevance: int = -1, flag_doi: str = "",
+                   dl_fail: str = "", comment: str = "") -> str:
+    """改池条目：relevance 1–5 打星；flag_doi/1 标 DOI 有误；dl_fail/1 标下载失败；comment 写批注。"""
+    from backend.domain import data as D
+    pid = str(pid or "").strip()
+    if not pid:
+        raise ValueError("缺少 id（用 pool_list 查）")
+    patch = {}
+    if int(relevance) >= 0:
+        patch["relevance"] = max(0, min(5, int(relevance)))
+    if flag_doi in ("1", "true", "True"):
+        patch["flag_doi"] = True
+        patch["flag_note"] = "AI 标记"
+    if dl_fail in ("1", "true", "True"):
+        patch["dl_fail"] = True
+        patch["dl_note"] = "AI 标记"
+    if comment:
+        patch["comment"] = str(comment)[:300]
+    if not patch:
+        return "没给任何要改的字段。"
+    try:
+        D.update_pool_entry(pid, patch)
+    except Exception as ex:
+        return "改池条目失败：%s" % ex
+    return "已更新池条目 %s：%s" % (pid, "、".join(patch.keys()))
+
+
+def impl_search_requests() -> str:
+    """读速记面板里的「检索需求」（kind=search），这些是每日检索的入口。"""
+    from backend.domain import literature as L
+    rs = L.search_requests()
+    if not rs:
+        return ("速记面板还没有「检索需求」。用户在 Notes 页写一条、类别选「检索需求」即可；"
+                "写成英文关键词式的短句明天会自动跑，长指令则需要你读后处理。")
+    auto = [q for q in rs if L.is_query_like(q.get("text"))]
+    manual = [q for q in rs if not L.is_query_like(q.get("text"))]
+    lines = ["检索需求 %d 条（可自动跑 %d 条 / 需你处理 %d 条）："
+             % (len(rs), len(auto), len(manual))]
+    if auto:
+        lines.append("■ 明天会自动跑（也可现在就 watch_add 固化成订阅）：")
+        for q in auto:
+            lines.append("  - [%s] %s　（窗口 %s 天）" % (q.get("ts"), q.get("text"),
+                                                    L.days_from_text(q.get("text"))))
+    if manual:
+        lines.append("■ 这些是作业指令，机器直接喂接口会跑偏——需要你读原文后决定动作"
+                     "（建主题/转成 watch/整理入库/写文档）：")
+        for q in manual:
+            lines.append("  - [%s] %s" % (q.get("ts"), str(q.get("text"))[:150]))
+    return "\n".join(lines)
 
 
 def _fmt_task(t: dict) -> str:
@@ -768,6 +901,49 @@ def build_tools():
                            say="跑文献订阅", wid=id, limit=limit)
 
     @function_tool(strict_mode=False)
+    async def pool_add(ctx: RunContextWrapper[Runtime], query: str, days: int = 30,
+                       limit: int = 10, source: str = "all") -> str:
+        """**检索并灌进文献池**（软件里「文献池」页的候选列表）。
+
+        用户说「帮我搜一批 X 的文献放到池里」「最近这方向有什么新文章，列到池里」时用它。
+        和 search_online 的区别：search_online 只是把结果念给他看；pool_add 会把结果
+        落进文献池，他能在页面上打 ★1–5 评分、点「下载失败」、按主题筛，
+        之后每日检索会按他的评分自动修正（低分的同类词会被剔除）。
+        已在池里的 DOI 自动跳过，重复调用不会刷屏。"""
+        return await _exec(ctx, "pool_add", True, impl_pool_add, cap=_READ_CAP,
+                           say="检索并入池「%s」" % query, query=query, days=days,
+                           limit=limit, source=source)
+
+    @function_tool(strict_mode=False)
+    async def pool_list(ctx: RunContextWrapper[Runtime], scope: str = "main",
+                        limit: int = 20) -> str:
+        """看文献池：main 池中 / low 低相关(★1–2) / fail 下载失败 / dl 已下载 / all 全部。
+        用户问「池里有什么」「哪些我打了低分」「还差哪些没下」时用它；也能拿到 id 供 pool_mark。"""
+        return await _exec(ctx, "pool_list", False, impl_pool_list, cap=_READ_CAP,
+                           say="看文献池", scope=scope, limit=limit)
+
+    @function_tool(strict_mode=False)
+    async def pool_mark(ctx: RunContextWrapper[Runtime], id: str, relevance: int = -1,
+                        flag_doi: str = "", dl_fail: str = "", comment: str = "") -> str:
+        """改一条池条目的反馈：relevance 1–5 打星、flag_doi=1 标 DOI 有误、
+        dl_fail=1 标下载失败、comment 写批注。
+
+        用户说「这条不错给 4 星」「这个 DOI 是错的」「这几条都下不下来」时用它——
+        和他在页面上手点是同一份数据。★1–2 会被学成「以后别查这类」。"""
+        return await _exec(ctx, "pool_mark", True, impl_pool_mark,
+                           say="更新池条目", pid=id, relevance=relevance,
+                           flag_doi=flag_doi, dl_fail=dl_fail, comment=comment)
+
+    @function_tool(strict_mode=False)
+    async def search_requests(ctx: RunContextWrapper[Runtime]) -> str:
+        """读「检索需求」——速记面板里类别选「检索需求」的条目，它们会驱动每日检索。
+
+        用户说「我一直等着 X 的文献」「帮我看看我之前提的检索需求」时先读这个。
+        若他只给一句话就想要每天自动跑，用 watch_add 加成长期订阅更稳。"""
+        return await _exec(ctx, "search_requests", False, impl_search_requests,
+                           say="读检索需求")
+
+    @function_tool(strict_mode=False)
     async def create_topic(ctx: RunContextWrapper[Runtime], name: str) -> str:
         """新建主题文件夹（文献PDF/ 下，含内容简介骨架并登记总索引小节）。
         名称惯例「两位序号_名称」，序号接现有最大号。"""
@@ -863,6 +1039,14 @@ def build_tools():
     _register("watch_add", "新建每日文献追踪订阅", "query, days=7, name=\"\"", True, watch_add)
     _register("watch_list", "列出文献订阅", "无", False, watch_list)
     _register("watch_run", "立刻跑文献订阅（id 空=全部）", "id=\"\", limit=10", True, watch_run)
+    _register("pool_add", "检索并把候选灌进文献池（用户在池里打星/下载）",
+              "query, days=30, limit=10, source=all", True, pool_add)
+    _register("pool_list", "看文献池：池中/低相关/下载失败/已下载",
+              "scope=main|low|fail|dl|all, limit=20", False, pool_list)
+    _register("pool_mark", "改池条目反馈：打星/标 DOI 错/标下载失败/批注",
+              "id, relevance=-1, flag_doi=\"\", dl_fail=\"\", comment=\"\"", True, pool_mark)
+    _register("search_requests", "读速记面板里的「检索需求」（驱动每日检索）",
+              "无", False, search_requests)
     _register("list_topics", "主题列表＋各主题收录判据＋PDF 计数", "无", False, list_topics)
     _register("list_inbox", "收件箱待梳理条目＋子文件夹未登记 PDF", "无", False, list_inbox)
     _register("read_pdf", "读库内 PDF 任意连续几页（扫描页自动 OCR）", "rel, start=1, pages=3", False, read_pdf)

@@ -72,7 +72,8 @@ async function purgeLow() {
   <div>
     <h1 class="page-title">文献池</h1>
     <p class="muted small page-sub">
-      每日检索到的候选文献。评相关度（★1–5）：3 度以上留在池中并作为偏好增强检索；1–2 度进低相关归档；「已下载」由库内 DOI 自动判定
+      每日检索到的候选文献。评相关度（★1–5）：3 度以上留在池中并作为偏好增强检索；1–2 度进低相关归档；「已下载」由库内 DOI 自动判定。
+      也可以直接对 AI 说「帮我搜一批 X 放到池里」，它会把候选直接放进来
     </p>
     <div class="filter-bar card">
       <label>主题

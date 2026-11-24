@@ -1195,11 +1195,12 @@ class AgentHarnessTests(_Base):
     def test_01_all_tools_registered_with_schema(self):
         self.assertTrue(self.at.sdk_ready()[0], "构建环境缺 openai-agents：%s" % self.at.sdk_ready()[1])
         tools = self.at.build_tools()
-        self.assertEqual(len(tools), 31)
+        self.assertEqual(len(tools), 35)
         names = {t.name for t in tools}
         for expected in ("search_library", "search_evidence", "search_online", "fetch_paper",
                          "watch_add", "watch_list", "watch_run", "list_topics", "list_inbox",
                          "read_pdf", "read_file",
+                         "pool_add", "pool_list", "pool_mark", "search_requests",
                          "list_dir", "refs_lookup", "sort_status", "wait", "initialize" and "sort_inbox",
                          "set_hint", "add_doi", "create_topic", "move_path", "write_file", "edit_file",
                          "append_file", "make_dir", "trash_path", "undo_moves", "list_tasks",
@@ -1646,6 +1647,156 @@ class LiteratureTests(_Base):
         txt = L.format_records([recs[0]])
         self.assertIn("预印/仓储", txt)
         self.assertNotIn("CERN", txt)
+
+
+    def test_17_pool_entry_shape(self):
+        """检索记录 → 池条目：DOI 要有 doi: 前缀式 id、cite 带作者/期刊、主题与重要度要判出来。"""
+        from backend.domain import data as D
+        from backend.domain import literature as L
+        e = L._to_pool_entry({"source": "crossref", "title": "Shock Hugoniot of Quartz",
+                              "authors": "A B、C D", "journal": "Physical Review B",
+                              "year": "2026", "doi": "10.1/x", "cites": 7,
+                              "abstract": "sound velocity of shocked quartz"},
+                             query="shock hugoniot quartz")
+        self.assertEqual(e["title"], "Shock Hugoniot of Quartz")
+        self.assertEqual(e["doi"], "10.1/x")
+        self.assertEqual(e["url"], "https://doi.org/10.1/x")
+        self.assertIn("Physical Review B", e["cite"])
+        self.assertIn("被引 7", e["cite"])
+        self.assertIn("Crossref", e["note"])
+        self.assertIn("shock hugoniot quartz", e["req"])   # 检索式单独存 req，不进 note
+        self.assertNotIn("shock hugoniot quartz", e["note"])
+        self.assertTrue(e["added"])
+        self.assertEqual(D._pool_id(e), "doi:10.1/x")
+        self.assertTrue(e["theme"])                       # 命中主题规则（声速/冲击波）
+        self.assertIsInstance(e["imp"], int)
+        # arXiv 没有 DOI，要走 arXiv 链接
+        e2 = L._to_pool_entry({"source": "arxiv", "title": "T", "arxiv": "2611.00001",
+                               "abstract": "a"})
+        self.assertEqual(e2["url"], "https://arxiv.org/abs/2611.00001")
+        self.assertEqual(D._pool_id(e2), "url:https://arxiv.org/abs/2611.00001")
+
+    def test_18_pool_add_is_idempotent_and_keeps_feedback(self):
+        """重复检索不能重复灌池，更不能把用户打的星冲掉。"""
+        from backend.domain import data as D
+        from backend.domain import literature as L
+        recs = [{"source": "crossref", "title": "Shock Hugoniot of Quartz", "doi": "10.1/x",
+                 "authors": "A B", "journal": "PRB", "year": "2026", "abstract": "x"},
+                {"source": "crossref", "title": "Sound Velocity in MgO", "doi": "10.1/y",
+                 "authors": "C D", "journal": "PRL", "year": "2026", "abstract": "y"},
+                {"source": "crossref", "title": "", "doi": "", "url": "", "abstract": ""}]
+        n1 = L.pool_add(recs, query="shock", req="冲击声速")
+        self.assertEqual(n1, 2)                         # 空标题/空链接的丢掉
+        n2 = L.pool_add(recs, query="shock", req="冲击声速")
+        self.assertEqual(n2, 0)                         # 第二次全重复
+        D.update_pool_entry("doi:10.1/x", {"relevance": 5})
+        L.pool_add(recs, query="shock", req="冲击声速")
+        e = [x for x in D.load().get("pool", []) if x.get("id") == "doi:10.1/x"][0]
+        self.assertEqual(e["rele"], 5)                  # 反馈没被冲掉
+        self.assertEqual(e["status"], "pending")
+
+    def test_19_mute_words_learns_from_low_ratings(self):
+        """低分条目标题里反复出现的词要能反推成「跑偏词」，但检索式自己的词不能被封杀。"""
+        from backend.domain import data as D
+        from backend.domain import literature as L
+        pool = [
+            {"id": "doi:1", "title": "Shock Hugoniot in Cosmology Expansion", "rele": 1},
+            {"id": "doi:2", "title": "Cosmology Shock Hugoniot Revisited", "rele": 2},
+            {"id": "doi:3", "title": "Cosmology Shock Wave in Early Universe", "rele": 1},
+            {"id": "doi:4", "title": "Shock Hugoniot of Quartz", "rele": 4},
+        ]
+        with mock.patch.object(D, "load", return_value={"pool": pool}):
+            muted = L.mute_words("shock hugoniot sound velocity")
+        self.assertIn("cosmology", muted)
+        self.assertNotIn("hugoniot", muted)            # 检索式要的词不能剔
+        self.assertNotIn("shock", muted)
+        # 低分条目不足 3 条时不该开学习
+        with mock.patch.object(D, "load", return_value={"pool": pool[:1]}):
+            self.assertEqual(L.mute_words("shock hugoniot"), [])
+        kept = L._apply_mute([{"title": "Cosmology shock"}, {"title": "Shock Hugoniot of Fe"}],
+                             ["cosmology"])
+        self.assertEqual(len(kept), 1)
+
+    def test_20_days_from_text(self):
+        """检索需求的自然语言要能抠出时间窗口，抠不到给默认。"""
+        from backend.domain import literature as L
+        self.assertEqual(L.days_from_text("最近两周的 MgO 声速文章"), 14)
+        self.assertEqual(L.days_from_text("近 30 天的冲击波文献"), 30)
+        self.assertEqual(L.days_from_text("last 3 weeks shock"), 21)
+        self.assertEqual(L.days_from_text("过去一个月"), 30)
+        self.assertEqual(L.days_from_text("帮我找 MgO 声速"), 30)     # 默认
+        self.assertEqual(L.days_from_text("近 999 天"), 365)          # 上限
+
+    def test_21_run_daily_reads_search_requests_and_fills_pool(self):
+        """速记里「检索需求」要驱动每日任务，结果落池——旧版就是这条链。"""
+        from backend.domain import data as D
+        from backend.domain import literature as L
+        recs = [{"source": "openalex", "title": "Sound Velocity and Melting of CaSiO3",
+                 "doi": "10.1029/2026jb034415", "authors": "Ye Wu", "journal": "JGR",
+                 "year": "2026", "abstract": "shock sound velocity", "cites": 1}]
+        reqs = [{"ts": "2026-11-24 20:10", "text": "MgO sound velocity shock 最近两周"}]
+        with mock.patch.object(L, "watches", return_value=[]), \
+             mock.patch.object(L, "search_requests", return_value=reqs), \
+             mock.patch.object(L, "run_watch", return_value={
+                 "watch": {"id": "req:1", "name": "x", "query": reqs[0]["text"]},
+                 "records": recs, "error": "", "muted": []}), \
+             mock.patch.object(L, "digest_dir", return_value=_ROOT):
+            r = L.run_daily()
+        self.assertEqual(r["ran"], 1)
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(r["pool_added"], 1)
+        e = [x for x in D.load().get("pool", []) if x.get("id") == "doi:10.1029/2026jb034415"]
+        self.assertEqual(len(e), 1)
+        self.assertEqual(e[0]["kind"], "search")
+        self.assertIn("MgO", e[0]["req"])              # 记住是哪条需求搜出来的
+
+    def test_23_is_query_like_separates_tasks_from_queries(self):
+        """检索需求里混着「长期检索线」「建主题」「整理入库」这种作业指令，
+        当 query 直接丢给 Crossref 只会跑偏，必须交给 AI 处理。"""
+        from backend.domain import literature as L
+        ok = ["MgO sound velocity shock 最近两周",
+              "VISAR spatial resolution sound velocity",
+              "double shock impedance matching"]
+        task = ["【长期检索线｜奠基与高被引经典】检索最新文献之外，同时纳入各主题的高被引文献",
+                "新增一个主题用于检索 double shock 相关的文献，帮我整理入库",
+                "这个里面是我写的文章，需要把 X射线照相列为一个新的主题",
+                "帮我检索一下石英的原子液体和分子液体转变的点，把相关文章和结论告诉我。",
+                "深度展开网络超快 VISAR 速度场重建"]
+        for t in ok:
+            self.assertTrue(L.is_query_like(t), t)
+        for t in task:
+            self.assertFalse(L.is_query_like(t), t)
+
+    def test_24_daily_skips_task_like_requests(self):
+        """长指令不自动跑，但要在返回值里报出来，别让用户以为被吞了。"""
+        from backend.domain import literature as L
+        reqs = [{"ts": "1", "text": "【长期检索线】不透明度相关：extFPMD 计算、光谱方法"},
+                {"ts": "2", "text": "新增一个主题用于检索 double shock 相关的文献，帮我整理入库"}]
+        with mock.patch.object(L, "watches", return_value=[]), \
+             mock.patch.object(L, "search_requests", return_value=reqs), \
+             mock.patch.object(L, "digest_dir", return_value=_ROOT):
+            r = L.run_daily()
+        self.assertEqual(r["ran"], 0)
+        self.assertEqual(r["need_ai"], 2)
+        self.assertIn("作业指令", r["msg"])
+
+    def test_22_pool_mark_writes_back(self):
+        """AI 代用户标记（打星/DOI 错/下载失败/批注）要落在同一份池数据上。"""
+        from backend.domain import agent_tools as A
+        from backend.domain import data as D
+        from backend.domain import literature as L
+        L.pool_add([{"source": "crossref", "title": "Shock Hugoniot of Quartz", "doi": "10.1/z",
+                     "abstract": "a"}], query="q")
+        out = A.impl_pool_mark(pid="doi:10.1/z", relevance=2, dl_fail="1",
+                               comment="机构订不上")
+        self.assertIn("已更新", out)
+        e = [x for x in D.load().get("pool", []) if x.get("id") == "doi:10.1/z"][0]
+        self.assertEqual(e["rele"], 2)
+        self.assertTrue(e["dl_fail"])
+        self.assertEqual(e["comment"], "机构订不上")
+        txt = A.impl_pool_list(scope="fail")
+        self.assertIn("Shock Hugoniot of Quartz", txt)
+        self.assertIn("下载失败", txt)
 
 
 async def _deny(rt, name, args, say=""):

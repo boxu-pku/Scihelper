@@ -338,7 +338,7 @@ def _build_doi_map(scan):
 POOL_THEME_RULES = [
     ("00_声速测量", ["声速测量", "声速", "sound velocity", "sound speed", "侧向稀疏", "侧卸载", "侧向卸载"]),  # 2026-09-08 issue 11:17：以 Li 2018 PRL 为核心新建，编号前置；"声速"自 05 规则移入
     ("19_HOPG与六方金刚石", ["hopg", "六方金刚石", "lonsdaleite", "纤锌矿金刚石", "石墨-金刚石", "石墨→金刚石", "石墨到金刚石"]),
-    ("20_HMX与含能材料", ["hmx", "tatb", "含能材料", "含能晶体", "炸药", "pbx", "高爆炸药", "起爆", "爆轰", "detonation", "awsd", "lx-14", "lx14", "lx-04", "lx04", "energetic material"]),  # 2026-09-29 issue 18:43：HMX 专集并入主题库（原 HMX论文文献 文件夹），含能材料线
+    ("20_HMX与含能材料", ["hmx", "tatb", "含能材料", "含能晶体", "炸药", "pbx", "高爆炸药", "起爆", "爆轰", "detonation", "awsd", "lx-14", "lx14", "lx-04", "lx04", "energetic material", "explosive", "explosives"]),  # 2026-09-29 issue 18:43：HMX 专集并入主题库（原 HMX论文文献 文件夹），含能材料线；2026-11-24 补 explosive(s)——池里 PBX 论文标题只写 polymer-bonded explosives，不含缩写 pbx
     ("18_模拟实验对照与驱动反推", ["模拟-实验", "模拟对照", "驱动反推", "驱动标定", "反推", "辐射驱动温度", "自相似", "hohlraum", "能量失配", "后shot", "postshot", "点火标度", "ignition scal", "驱动源"]),
     ("17_stopping_power", ["stopping power", "stopping", "阻止本领", "能量沉积"]),
     ("16_辐射流体弹塑性与强度", ["弹塑性", "强度模型", "本构", "屈服强度", "塑性流", "scg", "ptw", "solid 模块", "solid模块", "动载响应", "spall", "层裂"]),
