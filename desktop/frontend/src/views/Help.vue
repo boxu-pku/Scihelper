@@ -51,7 +51,7 @@
       <div class="sec-title">引用与参考文献表</div>
       <p class="muted small">从工作台的「复制引用」选择样式，或在「引用导出」生成参考文献表。六种样式均可离线使用。</p>
       <div class="sec-title">关于</div>
-      <p class="muted small">科研通 0.9.3 · PDF 阅读由 Mozilla PDF.js 提供</p>
+      <p class="muted small">科研通 0.9.4 · PDF 阅读由 Mozilla PDF.js 提供</p>
     </div>
   </div>
 </template>

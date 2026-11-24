@@ -500,9 +500,12 @@ def _system_prompt() -> str:
         "   需要核对某篇原文的上下文时，用 only=该篇相对路径；要读整页原文再用 read_pdf。",
         "2d. **分清「库里有什么」和「世界上有什么」**：问「我库里有没有 X」用 search_evidence / "
         "search_library；问「最近这个方向有什么新文章」「有没有人做过 X」「帮我查查这方面文献」"
-        "——那是要库外的东西，必须用 search_online（Crossref 期刊 + arXiv 预印本）。"
+        "——那是要库外的东西，必须用 search_online（Crossref 期刊 + arXiv 预印本 + "
+        "Europe PMC 期刊库 + OpenAlex 2.5 亿作品，四源合并去重）。"
+        "要找**经典/奠基**工作就加 by=\"cited\"，OpenAlex 按被引量排序，这最接近 Google Scholar "
+        "的「重要度」排序；要最新文章就带 days=N。"
         "两者结果不能混着说：说清哪条在库里、哪条是网上查到的。Google Scholar 与 Web of Science "
-        "没有开放接口，别声称能查它们；Crossref 覆盖同样的期刊 DOI 池，如实这么讲就行。\n"
+        "没有开放接口，别声称能查它们；这四个源覆盖同样的期刊 DOI 池，如实这么讲就行。\n"
         "   要全文就用 fetch_paper（按 DOI/arXiv 号走 Unpaywall 只取**合法开放获取**的版本）；"
         "取不到就明说是付费墙、需要机构订阅，**不要去盗版源**。做成每日追踪用 watch_add，"
         "每天首次打开软件会自动跑，结果写在库内 `_文献收件箱/每日检索/日期.md`。",

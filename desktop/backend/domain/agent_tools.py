@@ -338,8 +338,8 @@ _CAT_CN = {"daily": "日常", "research": "科研", "meeting": "会议"}
 # ================================================================ 库外文献（第 4 期）
 
 def impl_search_online(query: str = "", days: int = 0, limit: int = 10,
-                       source: str = "all") -> str:
-    """在线检索 Crossref / arXiv，返回题录（标题、作者、期刊、年份、DOI、摘要）。"""
+                       source: str = "all", by: str = "") -> str:
+    """在线检索 Crossref / arXiv / Europe PMC / OpenAlex，返回题录（标题、作者、期刊、年份、DOI）。"""
     from backend.domain import literature as L
     q = str(query or "").strip()
     if not q:
@@ -350,7 +350,7 @@ def impl_search_online(query: str = "", days: int = 0, limit: int = 10,
     except (TypeError, ValueError):
         lim, d = 10, 0
     src = str(source or "all").lower()
-    if src not in ("all", "crossref", "arxiv", "epmc"):
+    if src not in ("all", "crossref", "arxiv", "epmc", "openalex"):
         src = "all"
     recs, errs = [], []
     if src in ("all", "crossref"):
@@ -360,7 +360,7 @@ def impl_search_online(query: str = "", days: int = 0, limit: int = 10,
             errs.append(str(ex))
     if src in ("all", "arxiv"):
         try:
-            recs += L.arxiv_search(q, limit=max(3, lim // 2))
+            recs += L.arxiv_search(q, limit=max(3, lim // 2), days=d)
         except Exception as ex:
             errs.append(str(ex))
     if src in ("all", "epmc"):
@@ -368,10 +368,26 @@ def impl_search_online(query: str = "", days: int = 0, limit: int = 10,
             recs += L.europepmc_search(q, days=d, limit=lim)
         except Exception as ex:
             errs.append(str(ex))
+    if src in ("all", "openalex"):
+        try:
+            recs += L.openalex_search(q, days=d, limit=lim,
+                                     sort=("cited" if str(by or "") == "cited" else "relevance"))
+        except Exception as ex:
+            errs.append(str(ex))       # 没配 key 就只提示，不让整次检索失败
     seen, uniq = set(), []
     for r in recs:                       # 同一篇可能同时有 DOI 与预印本，去重
         k = (r.get("doi") or "").lower() or (r.get("title") or "").lower()[:40]
         if k in seen:
+            for old in uniq:             # 只被 Crossref 命中时没有被引数，用 OpenAlex 的补上
+                ok = (old.get("doi") or "").lower() or (old.get("title") or "").lower()[:40]
+                if ok == k:
+                    if not old.get("cites") and r.get("cites"):
+                        old["cites"] = r["cites"]
+                    if not old.get("abstract") and r.get("abstract"):
+                        old["abstract"] = r["abstract"]
+                    if not old.get("topics") and r.get("topics"):
+                        old["topics"] = r["topics"]
+                    break
             continue
         seen.add(k)
         uniq.append(r)
@@ -383,12 +399,19 @@ def impl_search_online(query: str = "", days: int = 0, limit: int = 10,
     for r in uniq:
         k = (r.get("doi") or "").lower() or (r.get("title") or "").lower()[:40]
         r["_multi"] = dup.get(k, 1)
-    uniq.sort(key=lambda r: (-r.get("_multi", 1), -int(r.get("cites") or 0)))
-    head = "在线检索「%s」%s：%d 条" % (
-        q, ("近 %d 天" % d) if d else "不限时间", len(uniq[:lim]))
+    uniq = L._demote_repos(uniq)          # Zenodo/DOAJ 这类仓储别冒充期刊排前面
+    if str(by or "") == "cited":
+        uniq.sort(key=lambda r: (int(r.get("_repo") or 0), -int(r.get("cites") or 0),
+                                 -r.get("_multi", 1)))
+    else:
+        uniq.sort(key=lambda r: (int(r.get("_repo") or 0), -r.get("_multi", 1),
+                                 -int(r.get("cites") or 0)))
+    head = "在线检索「%s」%s%s：%d 条" % (
+        q, ("近 %d 天" % d) if d else "不限时间",
+        "（按被引量排序）" if str(by or "") == "cited" else "", len(uniq[:lim]))
     if errs:
         head += "（部分源失败：%s）" % "；".join(errs)[:120]
-    head += "\n（Crossref 期刊 DOI + arXiv 预印本 + Europe PMC 期刊库；三者去重合并，"
+    head += "\n（Crossref 期刊 DOI + arXiv 预印本 + Europe PMC 期刊库 + OpenAlex；去重合并，"
     head += "多源都命中的排前面。要全文就说「下这篇」，我按 OA 找合法全文。）"
     return L.format_records(uniq[:lim], head=head)
 
@@ -700,17 +723,19 @@ def build_tools():
 
     @function_tool(strict_mode=False)
     async def search_online(ctx: RunContextWrapper[Runtime], query: str, days: int = 0,
-                            limit: int = 10, source: str = "all") -> str:
-        """搜**库外**的新文献，三源合并去重：Crossref（期刊 DOI）+ arXiv（预印本）
-        + Europe PMC（3000+ 期刊，含 Nature/Science/AGU，且带 OA 全文标记）。
-        用户问「最近有什么新文章」「帮我查查这个方向有哪些论文」「有没有人做过 X」时用它——
+                            limit: int = 10, source: str = "all", by: str = "") -> str:
+        """搜**库外**的新文献，四源合并去重：Crossref（期刊 DOI）+ arXiv（预印本）
+        + Europe PMC（3000+ 期刊，含 Nature/Science/AGU，带 OA 标记）
+        + OpenAlex（2.5 亿作品，带引用数与概念标签，可**按被引排序**）。
+        用户问「最近有什么新文章」「这个方向哪些论文重要」「有没有人做过 X」时用它——
         它查互联网，不是查本机文献库（查库用 search_evidence / search_library）。
-        days>0 只看最近 N 天（每日/每周追踪填 7 或 30）；source 可选 all/crossref/arxiv/epmc。
-        注意：Google Scholar 和 Web of Science 没有可用接口，这里用这三个源覆盖同样的期刊
-        DOI 池；要它们的引文网络和全文相关度排序，只能人工查或接付费代理。"""
+        days>0 只看最近 N 天；source 可选 all/crossref/arxiv/epmc/openalex；
+        by="cited" 时 OpenAlex 结果按被引量排序（找经典/奠基工作用这个）。
+        注意：Google Scholar 和 Web of Science 没有可用接口，这四个源覆盖同样的期刊 DOI 池；
+        要它们的全文相关度排序或引文网络，只能人工查或接付费代理。"""
         return await _exec(ctx, "search_online", False, impl_search_online, cap=_READ_CAP,
                            say="在线检索「%s」" % query, query=query, days=days,
-                           limit=limit, source=source)
+                           limit=limit, source=source, by=by)
 
     @function_tool(strict_mode=False)
     async def fetch_paper(ctx: RunContextWrapper[Runtime], doi: str = "",
@@ -831,8 +856,8 @@ def build_tools():
     _register("search_library", "全库检索（md 全文＋文件名＋PDF 正文）", "query", False, search_library)
     _register("search_evidence", "段落级取证检索（带页码的原文片段，回答具体问题用这个）",
               "query, limit=8, per_paper=2, only=", False, search_evidence)
-    _register("search_online", "在线检索 Crossref+arXiv 找库外文献", "query, days=0, limit=10, source=all",
-              False, search_online)
+    _register("search_online", "在线检索 Crossref+arXiv+EuropePMC+OpenAlex 找库外文献",
+              "query, days=0, limit=10, source=all, by=relevance|cited", False, search_online)
     _register("fetch_paper", "按 DOI/arXiv 号下 OA 全文并建档", "doi=\"\", arxiv_id=\"\", name=\"\"",
               True, fetch_paper)
     _register("watch_add", "新建每日文献追踪订阅", "query, days=7, name=\"\"", True, watch_add)

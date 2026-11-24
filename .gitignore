@@ -17,4 +17,5 @@ desktop/frontend/node_modules/
 desktop/frontend/dist/
 desktop/.venv-build/
 desktop/_build/work*/
+desktop/build/
 desktop/dist/

@@ -25,6 +25,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -33,7 +34,9 @@ from backend import config
 
 UA = "LitLib/1.0 (research library assistant)"
 CROSSREF = "https://api.crossref.org/works"
-ARXIV = "http://export.arxiv.org/api/query"
+ARXIV = "https://export.arxiv.org/api/query"
+# 必须 https：arXiv 现在把 http 全量 301 到 https，而 urllib 跟随 301 后请求会被判 400
+# （curl/PowerShell 跟着重定向正常，所以只在 Python 侧暴露——2026-11 踩过）。
 UNPAYWALL = "https://api.unpaywall.org/v2/"
 _TIMEOUT = 20
 
@@ -69,13 +72,33 @@ def contact_email() -> str:
     return str(_conf().get("email") or "").strip()
 
 
+def openalex_key() -> str:
+    """OpenAlex 的 API key（免费申请，$1/天额度 ≈ 1000 次调用）。
+
+    没有 key 时 OpenAlex 只给一个全网 IP 共享的 $0.10/天池子，实测直接返回 0 条——
+    所以这个源是"有 key 才启用"，不是没 key 就少几条。"""
+    return str(_conf().get("openalex_key") or "").strip()
+
+
 def _get(url: str, params: dict = None, timeout: int = 0) -> bytes:
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": UA,
-                                               "Accept": "*/*"})
-    with urllib.request.urlopen(req, timeout=timeout or _TIMEOUT) as r:
-        return r.read()
+    last = None
+    for attempt in range(2):
+        req = urllib.request.Request(url, headers={"User-Agent": UA,
+                                                   "Accept": "*/*"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or _TIMEOUT) as r:
+                return r.read()
+        except urllib.error.HTTPError as ex:
+            last = ex
+            # 502/503 是对方服务器抽风（Europe PMC 常见），退避 1 秒重试一次；
+            # 4xx 是参数或额度问题，重试没有意义。
+            if ex.code not in (502, 503, 504):
+                raise
+            if attempt == 0:
+                time.sleep(1.0)
+    raise last if last else RuntimeError("request failed")
 
 
 def _get_json(url: str, params: dict = None, timeout: int = 0) -> dict:
@@ -163,6 +186,7 @@ def _rerank(recs: list, query: str) -> list:
     实测查「quartz Hugoniot sound velocity」，前排全是《Sound Velocity in Nerve
     Membranes》《石英音叉》这种只命中 sound velocity 的。少见的限定词（Hugoniot）
     才是意图所在，所以这里按命中覆盖度压一遍。"""
+    recs = _demote_repos(recs)
     terms = [t.lower() for t in re.split(r"\s+", str(query or "")) if len(t) >= 3]
     terms = [t for t in terms if t not in _STOP]
     if len(terms) < 2:
@@ -180,13 +204,46 @@ def _rerank(recs: list, query: str) -> list:
             recs = keep
     for r in recs:
         r.pop("_hay", None)
-    recs.sort(key=lambda r: (-r.get("_hit", 0), -int(r.get("cites") or 0)))
+    recs.sort(key=lambda r: (int(r.get("_repo") or 0), -r.get("_hit", 0),
+                             -int(r.get("cites") or 0)))
     return recs
+
+
+_REPO_HINT = ("zenodo", "figshare", "research square", "ssrn", "doaj", "preprint",
+              "biorxiv", "medrxiv", "osf", "dryad", "arxiv")
+
+
+def _demote_repos(recs: list) -> list:
+    """把仓储/预印平台的条目排到同等条件的期刊论文之后。
+
+    OpenAlex 把 Zenodo、DOAJ 这类平台当成 primary_location.source，于是「研究数据集」
+    「预印本」会顶着一串正经期刊名排在前面——用户搜文献时最不想看到的就是这个。
+    只降权、不删：真正的数据集（如 MgO 声速原始数据）有时正是他要的。"""
+    def is_repo(r):
+        vt = str(r.get("venue_type") or "").lower()
+        if vt == "repository":
+            return 1
+        j = str(r.get("journal") or "").lower()
+        return 1 if any(h in j for h in _REPO_HINT) else 0
+    for r in recs:
+        r["_repo"] = is_repo(r)
+    return sorted(recs, key=lambda r: -r["_repo"]) if recs else recs
 
 
 def _clean(s: str) -> str:
     s = re.sub(r"<[^>]+>", " ", str(s or ""))
     return re.sub(r"\s+", " ", s).strip()
+
+
+def _venue(r: dict) -> str:
+    """期刊名显示：仓储平台（Zenodo/DOAJ/SSRN…）一律标成「预印/仓储」，别冒充期刊。"""
+    j = str(r.get("journal") or "").strip()
+    if not j:
+        return ""
+    if r.get("venue_type") == "repository" or any(h in j.lower() for h in _REPO_HINT):
+        short = re.split(r"[（(]", j)[0].strip()
+        return "预印/仓储" + ("（%s）" % short if short else "")
+    return j
 
 
 def _clean_title(v) -> str:
@@ -223,14 +280,19 @@ def _year(v) -> str:
 _ATOM = "{http://www.w3.org/2005/Atom}"
 
 
-def arxiv_search(query: str, limit: int = 8) -> list:
-    """arXiv 预印本检索。query 里的空格转成 AND，短语用引号。"""
+def arxiv_search(query: str, limit: int = 8, days: int = 0) -> list:
+    """arXiv 预印本检索。query 里的空格转成 AND，短语用引号。
+
+    arXiv 的 API 没有「起始日期」参数，只能取回后按 published 自己卡窗口；
+    每日追踪必须卡，否则会把 2023 年的旧预印本当成「今天的新文献」。"""
     q = str(query or "").strip()
     if not q:
         return []
     terms = [t for t in re.split(r"\s+", q) if t]
     sq = " AND ".join('all:"%s"' % t if " " not in t else t for t in terms)
-    params = {"search_query": sq, "start": 0, "max_results": max(1, min(30, int(limit))),
+    params = {"search_query": sq, "start": 0,
+              # 要时间过滤就多取一些再筛，否则筛完可能一条不剩
+              "max_results": max(1, min(60, int(limit) * (3 if days else 1))),
               "sortBy": "submittedDate", "sortOrder": "descending"}
     try:
         raw = _get(ARXIV, params)
@@ -240,16 +302,22 @@ def arxiv_search(query: str, limit: int = 8) -> list:
         root = ET.fromstring(raw)
     except ET.ParseError:
         return []
+    cutoff = ""
+    if days and int(days) > 0:
+        cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - int(days) * 86400))
     out = []
     for e in root.findall(_ATOM + "entry"):
         aid = _clean(e.findtext(_ATOM + "id") or "")
         m = re.search(r"abs/(\d{4}\.\d{4,5}(?:v\d+)?)", aid)
+        pub = _clean(e.findtext(_ATOM + "published") or "")
+        if cutoff and pub[:10] and pub[:10] < cutoff:
+            continue
         out.append({
             "source": "arxiv",
             "title": _clean(e.findtext(_ATOM + "title") or ""),
             "authors": _clean(e.findtext(_ATOM + "author/" + _ATOM + "name") or ""),
             "journal": "arXiv 预印本",
-            "year": (e.findtext(_ATOM + "published") or "")[:4],
+            "year": pub[:4],
             "doi": "",
             "arxiv": m.group(1) if m else "",
             "type": "preprint",
@@ -257,7 +325,101 @@ def arxiv_search(query: str, limit: int = 8) -> list:
             "abstract": _clean(e.findtext(_ATOM + "summary") or "")[:900],
             "url": aid,
         })
+        if len(out) >= int(limit):
+            break
     return out
+
+
+# ================================================================ OpenAlex（需 key）
+# 覆盖 2.5 亿+ 作品、带引用计数与概念标签，是"按重要度排序"的唯一免费途径。
+# 代价是 key：无 key 时只有全网 IP 共享的 $0.10/天，实测直接 0 条。
+
+OPENALEX = "https://api.openalex.org/works"
+
+
+def _abstract_from_inv(inv) -> str:
+    """OpenAlex 的摘要存成「词 → 位置列表」的倒排索引，得按位置拼回去。"""
+    if not isinstance(inv, dict):
+        return ""
+    pos = {}
+    for word, idxs in inv.items():
+        if not isinstance(idxs, list):
+            continue
+        for p in idxs:
+            try:
+                pos[int(p)] = str(word)
+            except (TypeError, ValueError):
+                continue
+    return " ".join(pos[i] for i in sorted(pos))
+
+
+def _oa_authors(v) -> str:
+    if not isinstance(v, list) or not v:
+        return ""
+    names = []
+    for a in v[:6]:
+        n = str(((a.get("author") or {}).get("display_name")) or "").strip()
+        if n:
+            names.append(n)
+    return "、".join(names) + (" 等" if len(v) > 6 else "")
+
+
+def openalex_search(query: str, days: int = 0, limit: int = 10,
+                    sort: str = "relevance") -> list:
+    """OpenAlex 检索。sort 支持 relevance / cited（被引最多）/ date（最新）。"""
+    q = str(query or "").strip()
+    if not q:
+        return []
+    key = openalex_key()
+    if not key:
+        raise RuntimeError("未配置 OpenAlex key（在 literature.json 里填 openalex_key）")
+    params = {"per-page": max(3, min(50, int(limit) * 2)),
+              "select": "id,doi,display_name,publication_year,cited_by_count,"
+                        "authorships,primary_location,abstract_inverted_index,topics",
+              "api_key": key}
+    # 千万别用 search= 参数：那是全文检索，会把「正文里提过一次 hugoniot」的
+    # FLASH 天体代码、GRB 综述一起捞上来，按被引排序后直接污染前几名。
+    # title_and_abstract.search 只扫标题+摘要，实测 24850 → 362 条且全部切题。
+    safe_q = str(q).replace(",", " ").replace(":", " ").strip()
+    filters = ["title_and_abstract.search:%s" % safe_q]
+    if days and int(days) > 0:
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - int(days) * 86400))
+        filters.append("from_publication_date:%s" % since)
+    params["filter"] = ",".join(filters)
+    if sort == "cited":
+        params["sort"] = "cited_by_count:desc"
+    elif sort == "date":
+        params["sort"] = "publication_date:desc"
+    try:
+        doc = _get_json(OPENALEX, params, timeout=40)
+    except Exception as ex:
+        raise RuntimeError("OpenAlex 检索失败：%s" % ex)
+    out = []
+    for it in (doc.get("results") or []):
+        doi = str(it.get("doi") or "").strip()
+        if doi.lower().startswith("https://doi.org/"):
+            doi = doi[16:]
+        src = ((it.get("primary_location") or {}).get("source") or {})
+        topics = [str((t or {}).get("display_name") or "")
+                  for t in (it.get("topics") or [])[:2]]
+        out.append({
+            "source": "openalex",
+            "title": _clean(it.get("display_name") or ""),
+            "authors": _oa_authors(it.get("authorships")),
+            "journal": _clean(src.get("display_name") or ""),
+            "year": str(it.get("publication_year") or ""),
+            "doi": doi,
+            "type": "article",
+            "cites": it.get("cited_by_count") or 0,
+            "abstract": _abstract_from_inv(it.get("abstract_inverted_index"))[:900],
+            "url": str(it.get("id") or ""),
+            "topics": [t for t in topics if t],
+            "venue_type": str(src.get("type") or ""),
+        })
+    if sort == "cited":
+        out.sort(key=lambda r: -int(r.get("cites") or 0))
+        return out[:max(1, int(limit))]
+    return _rerank(out, q)[:max(1, int(limit))]
 
 
 # ================================================================ Europe PMC
@@ -280,7 +442,7 @@ def europepmc_search(query: str, days: int = 0, limit: int = 10) -> list:
     try:
         # Europe PMC 加了日期范围后查询偶发很慢（实测一次 >20s），单独放宽到 45s；
         # 也不加 sort=CITED desc——排序参数会让服务端多一轮扫描，超时概率更高。
-        doc = _get_json(EPMC, params, timeout=45)
+        doc = _get_json(EPMC, params, timeout=28)
     except Exception as ex:
         raise RuntimeError("Europe PMC 检索失败：%s" % ex)
     out = []
@@ -407,13 +569,15 @@ def format_records(recs: list, *, head: str = "") -> str:
         if r.get("year"):
             bits.append(str(r["year"]))
         if r.get("journal"):
-            bits.append(str(r["journal"]))
+            bits.append(_venue(r))
         if r.get("cites"):
             bits.append("被引 %s" % r["cites"])
         if r.get("arxiv"):
             bits.append("arXiv:" + r["arxiv"])
         if r.get("source") == "epmc":
             bits.append("OA" if r.get("oa") else "Europe PMC")
+        if r.get("source") == "openalex" and r.get("topics"):
+            bits.append("/".join(r["topics"][:1]))
         lines.append("[%d] %s" % (i, r.get("title") or "(无标题)"))
         meta = " · ".join(bits)
         if r.get("authors"):
@@ -480,15 +644,34 @@ def run_watch(w: dict, limit: int = 12) -> dict:
     """跑一条订阅：返回 {watch, records, error}，并更新 last_run。"""
     recs, err = [], ""
     src = w.get("source") or "all"
-    try:
-        if src in ("all", "crossref"):
-            recs += crossref_search(w["query"], days=w.get("days") or 7, limit=limit)
-        if src in ("all", "arxiv"):
-            recs += arxiv_search(w["query"], limit=max(4, limit // 2))
-    except Exception as ex:
-        err = str(ex)
+    days = w.get("days") or 7
+    # 逐源 try：某个源抽风（Europe PMC 503、OpenAlex 额度耗尽）不该毁掉整条订阅
+    steps = [("crossref", lambda: crossref_search(w["query"], days=days, limit=limit)),
+             ("arxiv", lambda: arxiv_search(w["query"], limit=max(3, limit // 3),
+                                       days=days)),
+             ("epmc", lambda: europepmc_search(w["query"], days=days, limit=max(4, limit // 2)))]
+    if openalex_key():
+        steps.append(("openalex", lambda: openalex_search(w["query"], days=days,
+                                                          limit=max(4, limit // 2))))
+    for name, fn in steps:
+        if src not in ("all", name):
+            continue
+        try:
+            recs += fn()
+        except Exception as ex:
+            err = (err + "；" if err else "") + "%s: %s" % (name, str(ex)[:60])
+    seen, uniq = set(), []
+    for r in recs:
+        k = (r.get("doi") or "").lower() or (r.get("title") or "").lower()[:40]
+        if k in seen:
+            continue
+        seen.add(k)
+        uniq.append(r)
+    # 统一按查询词命中度重排：否则各源按自己顺序拼起来，Crossref 永远霸占前几名，
+    # OpenAlex 那几条（带引用数、往往是真经典）根本露不出来。
+    uniq = _rerank(uniq, w["query"])
     w["last_run"] = time.strftime("%Y-%m-%d %H:%M")
-    return {"watch": w, "records": recs, "error": err}
+    return {"watch": w, "records": uniq[:limit], "error": err}
 
 
 def due_watches() -> list:
@@ -515,7 +698,7 @@ def render_digest(results: list) -> str:
         w, recs = r["watch"], r["records"]
         total += len(recs)
         lines.append("## %s（%s，窗口 %s 天）" % (w.get("name"), w.get("query"), w.get("days")))
-        if r["error"]:
+        if r["error"] and not recs:
             lines.append("检索失败：%s" % r["error"])
             lines.append("")
             continue
@@ -523,8 +706,15 @@ def render_digest(results: list) -> str:
             lines.append("_没有新条目_")
             lines.append("")
             continue
+        if r["error"]:                      # 单源抽风不该把整条订阅的结果吞掉
+            lines.append("_（部分源失败：%s）_" % r["error"])
+            lines.append("")
         for i, x in enumerate(recs, 1):
-            meta = " · ".join([b for b in (str(x.get("year") or ""), x.get("journal") or "") if b])
+            src = {"arxiv": "arXiv", "epmc": "Europe PMC", "openalex": "OpenAlex"}.get(
+                x.get("source") or "", "Crossref")
+            cite = ("被引 %s" % x["cites"]) if x.get("cites") else ""
+            meta = " · ".join([b for b in (str(x.get("year") or ""), _venue(x),
+                                           cite, src) if b])
             lines.append("%d. **%s**" % (i, x.get("title") or ""))
             if meta:
                 lines.append("   %s" % meta)

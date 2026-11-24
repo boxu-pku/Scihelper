@@ -1517,6 +1517,137 @@ class LiteratureTests(_Base):
             self.assertEqual(L.oa_pdf("10.1/x"), "")   # 无 OA 就该老实返回空
 
 
+    def test_09_openalex_normalizes_and_restores_abstract(self):
+        """OpenAlex：摘要存的是「词→位置」倒排索引，必须按位置拼回去；被引数要保住。"""
+        from backend.domain import literature as L
+        fake = {"meta": {"count": 2}, "results": [
+            {"id": "https://openalex.org/W1",
+             "doi": "https://doi.org/10.1103/PhysRev.74.328",
+             "display_name": "Relativistic Rankine-Hugoniot Equations",
+             "publication_year": 1948, "cited_by_count": 648,
+             "authorships": [{"author": {"display_name": "A Taub"}}],
+             "primary_location": {"source": {"display_name": "Physical Review"}},
+             "abstract_inverted_index": {"Shock": [0], "waves": [1], "are": [2]},
+             "topics": [{"display_name": "Shock physics"}]},
+            {"id": "https://openalex.org/W2", "display_name": "T2",
+             "publication_year": 2026, "cited_by_count": 5, "doi": None,
+             "authorships": [], "primary_location": {}, "topics": []},
+        ]}
+        with mock.patch.object(L, "openalex_key", return_value="k"), \
+             mock.patch.object(L, "_get_json", return_value=fake):
+            recs = L.openalex_search("hugoniot", limit=5, sort="cited")
+        self.assertEqual(len(recs), 2)
+        self.assertEqual(recs[0]["doi"], "10.1103/PhysRev.74.328")   # 去掉 https://doi.org/ 前缀
+        self.assertEqual(recs[0]["abstract"], "Shock waves are")
+        self.assertEqual(recs[0]["journal"], "Physical Review")
+        self.assertEqual(recs[0]["cites"], 648)
+        self.assertEqual(recs[0]["source"], "openalex")
+        self.assertGreaterEqual(recs[0]["cites"], recs[1]["cites"])  # cited 模式必须降序
+        self.assertIn("Re", L.format_records(recs))                  # 不抛错即可
+
+    def test_10_openalex_without_key_says_so(self):
+        """没配置 key 时不能假装查过——要直接报错，让上层提示用户。"""
+        from backend.domain import literature as L
+        with mock.patch.object(L, "openalex_key", return_value=""):
+            with self.assertRaises(RuntimeError):
+                L.openalex_search("hugoniot")
+
+    def test_11_openalex_uses_title_abstract_filter(self):
+        """必须用 title_and_abstract.search：用 search= 是全文检索，会把 FLASH/GRB 捞进来。"""
+        from backend.domain import literature as L
+        seen = {}
+
+        def fake(url, params=None, timeout=0):
+            seen.update(params or {})
+            return {"meta": {"count": 0}, "results": []}
+        with mock.patch.object(L, "openalex_key", return_value="k"), \
+             mock.patch.object(L, "_get_json", side_effect=fake):
+            L.openalex_search("shock, hugoniot: sound velocity", days=30, limit=5)
+        self.assertNotIn("search", seen)
+        self.assertIn("title_and_abstract.search:", seen.get("filter", ""))
+        self.assertNotIn(",", seen["filter"].split(":", 1)[1].split(",")[0])  # 查询词里的逗号要清掉
+        self.assertIn("from_publication_date:", seen.get("filter", ""))
+        self.assertEqual(seen.get("api_key"), "k")
+
+    def test_12_merge_keeps_cites_from_openalex(self):
+        """同一篇先被 Crossref 命中（无被引数）、又被 OpenAlex 命中：去重后要补上被引数。"""
+        from backend.domain import agent_tools as A
+        from backend.domain import literature as L
+        cr = [{"source": "crossref", "title": "Shock Hugoniot of Quartz",
+               "doi": "10.1/x", "cites": 0, "abstract": ""}]
+        oa = [{"source": "openalex", "title": "Shock Hugoniot of Quartz",
+               "doi": "10.1/x", "cites": 77, "abstract": "full abstract"}]
+        with mock.patch.object(L, "crossref_search", return_value=cr), \
+             mock.patch.object(L, "arxiv_search", return_value=[]), \
+             mock.patch.object(L, "europepmc_search", return_value=[]), \
+             mock.patch.object(L, "openalex_search", return_value=oa):
+            out = A.impl_search_online(query="shock hugoniot quartz", limit=3)
+        self.assertEqual(out.count("Shock Hugoniot of Quartz"), 1)   # 去重
+        self.assertIn("被引 77", out)                                # 被引数没丢
+        self.assertIn("OpenAlex", out)                               # 头部说明四源
+
+
+    def test_13_arxiv_uses_https_and_filters_by_days(self):
+        """arXiv 走 http 会被 301，urllib 跟随后变 400（curl/PowerShell 不暴露）。
+        另外每日追踪必须按 published 卡窗口，否则旧预印本会冒充新文献。"""
+        from backend.domain import literature as L
+        self.assertTrue(L.ARXIV.startswith("https://"))
+        xml = ('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">'
+               '<entry><id>http://arxiv.org/abs/2401.00001v1</id><title>Old shock Hugoniot</title>'
+               '<published>2024-01-01T00:00:00Z</published><summary>old</summary></entry>'
+               '<entry><id>http://arxiv.org/abs/2611.00002v1</id><title>New shock Hugoniot</title>'
+               '<published>' + __import__("time").strftime("%Y-%m-%dT00:00:00Z") + '</published>'
+               '<summary>new</summary></entry></feed>')
+        with mock.patch.object(L, "_get", return_value=xml.encode()):
+            a = L.arxiv_search("shock hugoniot", limit=5)
+            b = L.arxiv_search("shock hugoniot", limit=5, days=30)
+        self.assertEqual(len(a), 2)                      # 不限时间两条都要
+        self.assertEqual([r["title"] for r in b], ["New shock Hugoniot"])   # 近 30 天只剩新的
+        self.assertEqual(b[0]["arxiv"], "2611.00002v1")
+
+    def test_14_digest_keeps_records_when_one_source_fails(self):
+        """单个源抽风（Europe PMC 503）不能把整条订阅的候选吞掉，只加一句注。"""
+        from backend.domain import literature as L
+        txt = L.render_digest([{
+            "watch": {"name": "冲击声速", "query": "shock hugoniot", "days": 7},
+            "records": [{"title": "T1", "year": "2026", "journal": "J1",
+                         "doi": "10.1/x", "source": "openalex", "cites": 5}],
+            "error": "epmc: HTTP Error 503"}])
+        self.assertIn("T1", txt)                 # 结果还在
+        self.assertIn("部分源失败", txt)          # 但要说明
+        self.assertIn("被引 5", txt)
+        self.assertIn("OpenAlex", txt)           # 来源要标出来
+
+    def test_15_arxiv_hits_without_date_are_kept(self):
+        """arXiv 有些条目没 published，不该被日期窗口误杀。"""
+        from backend.domain import literature as L
+        xml = ('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">'
+               '<entry><id>http://arxiv.org/abs/2601.00003v1</id><title>No date entry</title>'
+               '<summary>x</summary></entry></feed>')
+        with mock.patch.object(L, "_get", return_value=xml.encode()):
+            recs = L.arxiv_search("hugoniot", limit=3, days=30)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["year"], "")
+
+
+    def test_16_repository_venue_is_demoted_and_labelled(self):
+        """OpenAlex 把 Zenodo/DOAJ 当期刊来源，结果「研究数据集」会顶在正经期刊前面。
+        要降权，并且不能把 Zenodo 当成期刊名显示。"""
+        from backend.domain import literature as L
+        recs = [
+            {"title": "Shock Hugoniot data set", "venue_type": "repository",
+             "journal": "Zenodo (CERN European Organization for Nuclear Research)", "cites": 1},
+            {"title": "Shock Hugoniot of quartz", "journal": "Physical Review B", "cites": 1},
+        ]
+        out = L._rerank(recs, "shock hugoniot")
+        self.assertIn("Physical Review", out[0]["journal"])       # 正经期刊排前面
+        self.assertEqual(L._venue(recs[0]), "预印/仓储（Zenodo）")
+        self.assertEqual(L._venue(recs[1]), "Physical Review B")
+        txt = L.format_records([recs[0]])
+        self.assertIn("预印/仓储", txt)
+        self.assertNotIn("CERN", txt)
+
+
 async def _deny(rt, name, args, say=""):
     return False
 
