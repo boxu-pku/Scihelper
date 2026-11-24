@@ -1964,6 +1964,83 @@ class LiteratureTests(_Base):
         self.assertEqual(e["status"], "downloaded")
         self.assertEqual(e["file"], r["file"])             # 「已入库」要能显示文件名
 
+    def test_32_watch_sources_run_concurrently(self):
+        """四源必须并发：串行时 Europe PMC 一次 20 秒超时就能把整条订阅拖到 20–35 秒。"""
+        from backend.domain import literature as L
+
+        def _slow(tag):
+            def _f(*a, **kw):
+                time.sleep(0.35)
+                return [{"title": "T %s" % tag, "doi": "10.9/" + tag}]
+            return _f
+
+        def _boom(*a, **kw):
+            raise RuntimeError("503 Service Unavailable")
+
+        w = {"id": "w-test", "name": "x", "query": "shock hugoniot", "days": 7,
+             "source": "all"}
+        with mock.patch.object(L, "crossref_search", side_effect=_slow("c")), \
+             mock.patch.object(L, "arxiv_search", side_effect=_slow("a")), \
+             mock.patch.object(L, "europepmc_search", side_effect=_slow("e")), \
+             mock.patch.object(L, "openalex_key", return_value="key"), \
+             mock.patch.object(L, "openalex_search", side_effect=_slow("o")):
+            t0 = time.time()
+            r = L.run_watch(dict(w))
+            dt = time.time() - t0
+        self.assertEqual(len(r["records"]), 4)             # 四源结果一条不少
+        self.assertLess(dt, 1.0)                           # 串行要 1.4s，并发约 0.35s
+
+        # 单源 503 只影响自己，另外两源照常返回，错误记在 error 里
+        with mock.patch.object(L, "crossref_search", side_effect=_slow("c")), \
+             mock.patch.object(L, "arxiv_search", side_effect=_slow("a")), \
+             mock.patch.object(L, "europepmc_search", side_effect=_boom), \
+             mock.patch.object(L, "openalex_key", return_value=""):
+            r2 = L.run_watch(dict(w))
+        self.assertEqual(len(r2["records"]), 2)
+        self.assertIn("epmc", r2["error"])
+
+        # 单源订阅不该被塞进别的源
+        with mock.patch.object(L, "crossref_search", side_effect=_slow("c")), \
+             mock.patch.object(L, "arxiv_search", side_effect=_boom), \
+             mock.patch.object(L, "europepmc_search", side_effect=_boom), \
+             mock.patch.object(L, "openalex_key", return_value=""):
+            r3 = L.run_watch(dict(w, source="crossref"))
+        self.assertEqual(len(r3["records"]), 1)
+        self.assertEqual(r3["error"], "")
+
+    def test_33_apply_bounds_cuts_or_semantics_noise(self):
+        """Crossref 是 OR 语义：命中一个通用词就召回。must / must_all / drop 是硬闸门。"""
+        from backend.domain import literature as L
+        recs = [
+            {"title": "VISAR measurement of shock velocity", "abstract": ""},
+            {"title": "Nyheter i GOLD 2026 visar vagen", "abstract": ""},
+            {"title": "Corneal opacity in familial plasma cholesterol", "abstract": ""},
+            {"title": "Dense plasma opacity via multiple scattering", "abstract": ""},
+            {"title": "Radiation hydrodynamics of star-disc collisions", "abstract": ""},
+        ]
+        # 单词 must 挡不住同形词（visar 在瑞典语里是「显示」）——这正是要配 drop 的原因
+        self.assertEqual(len(L._apply_bounds(recs, must=["visar"])), 2)
+        self.assertEqual(len(L._apply_bounds(recs, must=["visar"], drop=["nyheter"])), 1)
+        kept = L._apply_bounds(recs, must_all=["opacity", "plasma"],
+                               drop=["corneal", "cholesterol"])
+        self.assertEqual([r["title"] for r in kept],
+                         ["Dense plasma opacity via multiple scattering"])
+        self.assertEqual(len(L._apply_bounds(recs, drop=["star", "stellar"])), 4)
+        self.assertEqual(len(L._apply_bounds(recs)), 5)        # 不传约束就原样返回
+
+    def test_34_add_watch_persists_sort_and_zero_days(self):
+        """days=0 = 不卡时间窗（挖经典）；sort=cited 必须落盘，否则下次读回来丢掉。"""
+        from backend.domain import literature as L
+        w = L.add_watch("ext-FPMD", days=0, name="t34", sort="cited",
+                        must=["ext-fpmd"], drop=["ext js"])
+        self.assertEqual(w["days"], 0)
+        self.assertEqual(w["sort"], "cited")
+        self.assertEqual(w["must"], ["ext-fpmd"])
+        got = [x for x in L.watches() if x["id"] == w["id"]][0]
+        self.assertEqual(got["sort"], "cited")
+        self.assertEqual(got["days"], 0)
+        self.assertTrue(L.remove_watch(w["id"]))
+
 
 async def _deny(rt, name, args, say=""):
     return False

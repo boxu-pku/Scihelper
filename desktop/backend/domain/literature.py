@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from backend import config
 
@@ -207,6 +208,37 @@ def _rerank(recs: list, query: str) -> list:
     recs.sort(key=lambda r: (int(r.get("_repo") or 0), -r.get("_hit", 0),
                              -int(r.get("cites") or 0)))
     return recs
+
+
+def _apply_bounds(recs: list, must=None, must_all=None, drop=None) -> list:
+    """订阅的显式词约束——比 _rerank 的排序更硬的闸门。
+
+    为什么需要它：Crossref 的 `query.bibliographic` 是 **OR 语义**，查
+    「VISAR velocity interferometer spatial resolution」会把《天然气的声速测量》
+    《MEMS 惯导速度估计》全捞回来，靠打分只能排前排、删不掉。
+    _rerank 的稀有词闸门也拦不住——velocity 本身就是个 len≥6 的通用词。
+
+    - must：任一命中即通过（专有词，如 visar / ext-fpmd）
+    - must_all：全部命中才通过（组合概念，如 opacity + plasma）
+    - drop：命中即剔除（跑偏词，如 cosmology）
+    标题与摘要都看。宁可放空也不塞垃圾——池里 82% 是 ★0 就是这么来的。
+    """
+    def _n(xs):
+        return [str(x).strip().lower() for x in (xs or []) if str(x).strip()]
+    must, must_all, drop = _n(must), _n(must_all), _n(drop)
+    if not (must or must_all or drop):
+        return recs
+    keep = []
+    for r in recs:
+        hay = ((r.get("title") or "") + " " + (r.get("abstract") or "")).lower()
+        if drop and any(d in hay for d in drop):
+            continue
+        if must and not any(m in hay for m in must):
+            continue
+        if must_all and not all(m in hay for m in must_all):
+            continue
+        keep.append(r)
+    return keep
 
 
 _REPO_HINT = ("zenodo", "figshare", "research square", "ssrn", "doaj", "preprint",
@@ -816,11 +848,19 @@ def save_watches(items: list) -> None:
         pass
 
 
-def add_watch(query: str, days: int = 7, name: str = "", source: str = "all") -> dict:
+def add_watch(query: str, days: int = 7, name: str = "", source: str = "all",
+              must=None, must_all=None, drop=None, sort: str = "relevance") -> dict:
+    """新建订阅。must/must_all/drop 是词约束（见 _apply_bounds）：
+    must=任一命中、must_all=全部命中、drop=命中即剔。空列表即不启用。
+    sort=cited 走被引数排序（挖经典）；days=0 表示不卡时间窗。"""
+    def _norm(xs):
+        return [str(x).strip()[:40] for x in (xs or []) if str(x).strip()][:8]
     w = {"id": "w%d" % int(time.time() * 1000), "name": str(name or query)[:40],
-         "query": str(query).strip(), "days": max(1, int(days or 7)),
+         "query": str(query).strip(), "days": max(0, int(days or 0)),
          "source": source if source in ("all", "crossref", "arxiv", "epmc", "openalex")
          else "all",
+         "must": _norm(must), "must_all": _norm(must_all), "drop": _norm(drop),
+         "sort": sort if sort in ("relevance", "cited", "date") else "relevance",
          "last_run": "", "created": time.strftime("%Y-%m-%d %H:%M")}
     items = watches()
     items.append(w)
@@ -838,25 +878,38 @@ def remove_watch(wid: str) -> bool:
 
 
 def run_watch(w: dict, limit: int = 12) -> dict:
-    """跑一条订阅：返回 {watch, records, error}，并更新 last_run。"""
-    recs, err = [], ""
+    """跑一条订阅：返回 {watch, records, error}，并更新 last_run。
+
+    四个源**并发**打（2026-11-24，0.9.7）：串行时 Europe PMC 一次 20 秒超时就能把
+    整条订阅拖到 20–35 秒，而四家 API 之间没有任何依赖。并发后总耗时≈最慢那个源。
+    逐源 try：某个源抽风（Europe PMC 503、OpenAlex 额度耗尽）不该毁掉整条订阅。
+    """
     src = w.get("source") or "all"
     days = w.get("days") or 7
-    # 逐源 try：某个源抽风（Europe PMC 503、OpenAlex 额度耗尽）不该毁掉整条订阅
-    steps = [("crossref", lambda: crossref_search(w["query"], days=days, limit=limit)),
+    sort = w.get("sort") or "relevance"
+    steps = [("crossref", lambda: crossref_search(w["query"], days=days, limit=limit,
+                                                  sort=sort)),
              ("arxiv", lambda: arxiv_search(w["query"], limit=max(3, limit // 3),
-                                       days=days)),
+                                            days=days)),
              ("epmc", lambda: europepmc_search(w["query"], days=days, limit=max(4, limit // 2)))]
     if openalex_key():
         steps.append(("openalex", lambda: openalex_search(w["query"], days=days,
-                                                          limit=max(4, limit // 2))))
-    for name, fn in steps:
-        if src not in ("all", name):
-            continue
-        try:
-            recs += fn()
-        except Exception as ex:
-            err = (err + "；" if err else "") + "%s: %s" % (name, str(ex)[:60])
+                                                          limit=max(4, limit // 2), sort=sort)))
+    jobs = [(n, f) for n, f in steps if src in ("all", n)]
+    got, err = {}, ""
+    if jobs:
+        with ThreadPoolExecutor(max_workers=min(4, len(jobs))) as pool:
+            futs = {pool.submit(fn): name for name, fn in jobs}
+            for fut in as_completed(futs):
+                name = futs[fut]
+                try:
+                    got[name] = fut.result()
+                except Exception as ex:
+                    got[name] = []
+                    err = (err + "；" if err else "") + "%s: %s" % (name, str(ex)[:60])
+    recs = []
+    for name, _ in jobs:      # 按声明顺序拼回：并发不改变拼接顺序，重排前的行为与串行一致
+        recs += got.get(name) or []
     seen, uniq = set(), []
     for r in recs:
         k = (r.get("doi") or "").lower() or (r.get("title") or "").lower()[:40]
@@ -867,6 +920,12 @@ def run_watch(w: dict, limit: int = 12) -> dict:
     # 统一按查询词命中度重排：否则各源按自己顺序拼起来，Crossref 永远霸占前几名，
     # OpenAlex 那几条（带引用数、往往是真经典）根本露不出来。
     uniq = _rerank(uniq, w["query"])
+    # 显式词约束（订阅自带的必含/排除词）：Crossref 是 OR 语义，排序只能压前排、删不掉垃圾。
+    # 宁可这一栏今天空着，也不把《天然气的声速测量》灌进池里——池里 82% 的 ★0 就这么来的。
+    pre = len(uniq)
+    uniq = _apply_bounds(uniq, w.get("must"), w.get("must_all"), w.get("drop"))
+    if pre and not uniq:
+        err = (err + "；" if err else "") + "必要词约束过严，%d 条候选全被滤掉" % pre
     # 反馈学习：你在池里把这些条目的同类标题打过 1–2 分，就把反复出现的跑偏词剔掉
     muted = w.get("mute") if isinstance(w.get("mute"), list) else mute_words(w["query"])
     uniq = _apply_mute(uniq, muted)
