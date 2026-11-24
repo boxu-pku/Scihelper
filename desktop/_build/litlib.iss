@@ -39,6 +39,12 @@ Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; GroupDescripti
 [Files]
 Source: "..\dist\文献库\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+; 2026-11-24：前端产物是内容哈希文件名（index-<hash>.js），每次构建都会换名。
+; 只覆盖不删除的话，历次升级会在安装目录里堆下十几个 1.2MB 的死 chunk
+; （0.9.6 升到 0.9.6 时实测已积 17 个、约 20MB）。安装前先清空 assets，再由 [Files] 重写。
+Type: filesandordirs; Name: "{app}\_internal\frontend_dist\assets"
+
 [Icons]
 Name: "{autoprograms}\科研通"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 Name: "{autoprograms}\科研通待办"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--float"; WorkingDir: "{app}"
