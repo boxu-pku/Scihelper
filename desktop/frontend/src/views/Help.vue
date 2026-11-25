@@ -48,10 +48,16 @@
         <li>阅读记录随库保存在 文献库浏览器\data\reading.sqlite3。工具栏的「外部打开（WPS）」可调用本机阅读软件。</li>
         <li>在摘录面板或探索笔记点击「导出带图笔记 ZIP」。解压后用 Markdown 阅读器打开「笔记.md」即可查看图框、批注与出处。</li>
       </ul>
+      <div class="sec-title">配套详解</div>
+      <ul>
+        <li>详解 md 与同名 PDF 放在同一主题文件夹。文献卡片底部和右侧详情面板都有「📖 详解」按钮——该篇有详解时才出现。</li>
+        <li>点「📖 详解」直接进工作台的「📖 详解」页签，按 Markdown 渲染（公式、表格、图片）；详情面板的「📝 源文件」用系统默认程序打开磁盘上的 md。</li>
+        <li>详解正文也能被全局检索（Ctrl+K）搜到，结果标 📖 详解。</li>
+      </ul>
       <div class="sec-title">引用与参考文献表</div>
       <p class="muted small">从工作台的「复制引用」选择样式，或在「引用导出」生成参考文献表。六种样式均可离线使用。</p>
       <div class="sec-title">关于</div>
-      <p class="muted small">科研通 0.9.10 · PDF 阅读由 Mozilla PDF.js 提供</p>
+      <p class="muted small">科研通 0.9.11 · PDF 阅读由 Mozilla PDF.js 提供</p>
     </div>
   </div>
 </template>

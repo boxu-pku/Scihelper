@@ -87,6 +87,8 @@ async function del() { await deletePaperFlow(props.paper) }
 
     <div class="pc-foot" @click.stop>
       <button class="primary small" @click="nav(readerHref(paper.path))">精读 PDF</button>
+      <button v-if="paper.detail" class="small d-on" title="打开本篇配套详解（Markdown，工作台渲染）"
+              @click="nav(workbenchHref(paper) + '&tab=detail')">📖 详解</button>
       <button class="small" @click="openPdf">WPS 打开</button>
       <button class="small" @click="preview">预览</button>
       <button class="ghost small" @click="nav(workbenchHref(paper))">工作台</button>
@@ -108,6 +110,7 @@ async function del() { await deletePaperFlow(props.paper) }
     <td><span class="chip" :class="statusMeta.cls">{{ statusMeta.label }}</span></td>
     <td class="muted pr-file mono" :title="paper.file">{{ paper.file }}</td>
     <td class="pr-act">
+      <button v-if="paper.detail" class="ghost small" title="打开详解" @click.stop="nav(workbenchHref(paper) + '&tab=detail')">📖</button>
       <button class="ghost small" :title="paper.queued ? '移出阅读队列' : '加入阅读队列'" @click.stop="toggleQueue">{{ paper.queued ? "📥✓" : "📥" }}</button>
       <button class="ghost small pc-del" title="删除（移入回收站，可还原）" @click.stop="del">🗑</button>
     </td>
@@ -164,6 +167,7 @@ export default { name: "PaperCard" }
 }
 .pc-foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
 .q-on { background: var(--primary-soft); color: var(--primary); }
+.d-on { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); }
 .pc-del:hover { color: var(--danger); border-color: var(--danger); }
 .pr-act { white-space: nowrap; }
 .pr-act .pc-del { margin-left: 2px; }

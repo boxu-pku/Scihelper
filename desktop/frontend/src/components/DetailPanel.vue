@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue"
 import { state, nav } from "../store"
+import { apiGet } from "../api"
 import { openPaper, readerHref, workbenchHref } from "../openPaper"
 
 const paper = computed(() => {
@@ -29,6 +30,18 @@ function openPdf() {
 function preview() {
   if (paper.value?.path) window.open("/file/" + encodeURIComponent(paper.value.path), "_blank")
 }
+// 详解（2026-11-25 issue：卡片/详情面板此前无入口，只能进工作台再点 tab）
+function openDetail() {
+  if (!paper.value?.detail) return
+  nav(workbenchHref(paper.value) + "&tab=detail")
+}
+function openDetailFile() {
+  if (!paper.value?.detail) return
+  const dir = (paper.value.path || "").replace(/[^/]*$/, "")
+  apiGet("/open?path=" + encodeURIComponent(dir + paper.value.detail))
+    .then(d => { if (d.ok === false) alert("打开失败：" + (d.error || "")) })
+    .catch(e => alert("打开失败：" + (e.message || e)))
+}
 </script>
 
 <template>
@@ -43,6 +56,8 @@ function preview() {
 
     <div class="dp-ops">
       <button class="primary small" @click="nav(readerHref(paper.path))">精读 PDF</button>
+      <button v-if="paper.detail" class="small d-on" title="打开配套详解（工作台渲染）" @click="openDetail">📖 详解</button>
+      <button v-if="paper.detail" class="small" title="用系统默认程序打开 Markdown 源文件" @click="openDetailFile">📝 源文件</button>
       <button class="small" @click="nav(workbenchHref(paper) + '&tab=matrix')">阅读矩阵</button>
       <button class="small" @click="openPdf">WPS 打开</button>
       <button class="small" @click="preview">浏览器预览</button>
@@ -112,7 +127,8 @@ function preview() {
   flex: 1; font-weight: 700; font-size: 15px; line-height: 1.45;
 }
 .dp-topic { font-size: 12px; margin-top: 2px; }
-.dp-ops { display: flex; gap: 6px; margin: 12px 0; }
+.dp-ops { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.d-on { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); }
 .dp-sec { margin-top: 14px; }
 .dp-sec-title {
   font-size: 11.5px; color: var(--text-3);
