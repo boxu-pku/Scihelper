@@ -199,7 +199,8 @@ def activate_window(title: str, pid: int | None = None) -> bool:
                 if owner.value != pid:
                     return True
             n = u32.GetWindowTextLengthW(hwnd)
-            if n > 0 and u32.IsWindowVisible(hwnd):
+            # 2026-11-25：主窗口可被收进托盘（IsWindowVisible=False），激活时要能找回
+            if n > 0:
                 buf = ctypes.create_unicode_buffer(n + 1)
                 u32.GetWindowTextW(hwnd, buf, n + 1)
                 if buf.value == title:

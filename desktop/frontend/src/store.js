@@ -196,7 +196,7 @@ export async function refreshTasks() {
   try {
     const d = await apiGet("/api/tasks")
     state.tasks = d.tasks
-    state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
+    state.dueAlert = (d.overdue || 0)   // 2026-11-25：当天到期不算逾期（当天晚上还要做），次日才计入
   } catch (e) { /* keep last state */ }
 }
 

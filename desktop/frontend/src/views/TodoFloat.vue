@@ -176,7 +176,7 @@ async function patch(t, p) {
   try {
     const d = await apiPost("/api/tasks", { action: "update", id: t.id, patch: p })
     state.tasks = d.tasks
-    state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
+    state.dueAlert = (d.overdue || 0)   // 当天到期不算逾期
     const saved = d.tasks.find(x => x.id === t.id) || null
     if (saved) syncDraft(saved, p)
     return saved

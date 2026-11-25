@@ -163,7 +163,7 @@ onMounted(() => {
     <div v-if="intakeMsg || intakeBusy" class="intake-toast">{{ intakeBusy ? "入库中…" : intakeMsg }}</div>
     <div v-if="menuMsg" class="intake-toast" @click="menuMsg = ''">{{ menuMsg }}</div>
     <div v-if="showDueBanner" class="due-banner" @click="nav('/todos')">
-      <span>⏰ {{ state.dueAlert }} 项待办已到期，去看看</span>
+      <span>⏰ {{ state.dueAlert }} 项待办已逾期，去看看</span>
       <button class="due-x" title="今天不再提醒" @click.stop="dismissDue">✕</button>
     </div>
     <header class="topbar">

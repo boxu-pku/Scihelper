@@ -1,10 +1,11 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import engineUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url"
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"
 import viewerUrl from "pdfjs-dist/legacy/web/pdf_viewer.mjs?url"
 import "pdfjs-dist/legacy/web/pdf_viewer.css"
 import { openPaper } from "../openPaper"
+import { apiPost } from "../api"
 import ExcerptPanel from "../components/ExcerptPanel.vue"
 import { usePdfExcerpts } from "../pdfExcerpts"
 import { usePdfNavigation } from "../pdfNavigation"
@@ -22,7 +23,7 @@ const error = ref("")
 const saveError = ref("")
 const title = computed(() => (attachment.value?.path || props.path || "").split(/[\\/]/).pop())
 const lifetime = new AbortController()
-let viewer, loadingTask, observer, saveTimer, pendingPosition, lastPosition
+let viewer, loadingTask, observer, saveTimer, pendingPosition, lastPosition, pdfDoc
 let lastWrite = -Infinity
 const excerpts = usePdfExcerpts(viewport, () => viewer, attachment)
 const marks = excerpts.state
@@ -83,6 +84,97 @@ function changeZoom(event) {
   flush()
 }
 
+// ---- 对照译文 + 划词气泡（2026-11-25）------------------------------------
+// 左 PDF 右译文：按"当前页"整页翻译，localStorage 按附件+页码缓存，避免重复计费。
+// 划词：点选段的「翻译」后，在选区位置弹译文气泡（不再只往右侧摘录面板里塞）。
+const transOn = ref(false)
+const transSrc = ref("")
+const transOut = ref("")
+const transBusy = ref(false)
+const transErr = ref("")
+const transCache = new Map()
+
+const lastAnchor = ref(null)
+watch(() => marks.selection?.anchor, a => { if (a) lastAnchor.value = { x: a.x, y: a.y } }, { immediate: true })
+
+const showTransBubble = computed(() => !!(lastAnchor.value && marks.draft && marks.draft.kind === "text" &&
+  (marks.translating || marks.draft.translation || marks.translateError)))
+const bubbleX = computed(() => Math.max(12, Math.min(lastAnchor.value?.x || 12, window.innerWidth - 400)))
+const bubbleY = computed(() => Math.max(12, Math.min((lastAnchor.value?.y || 12) + 16, window.innerHeight - 280)))
+
+function transKey(n) { return "trans:" + (attachment.value?.id || "x") + ":" + n }
+
+async function pageTextOf(n) {
+  if (!pdfDoc) return ""
+  const page = await pdfDoc.getPage(n)
+  const content = await page.getTextContent()
+  const rows = []
+  for (const item of content.items) {
+    if (!item.str || !item.str.trim()) continue
+    const x = item.transform[4], y = item.transform[5]
+    const hit = rows.find(r => Math.abs(r.y - y) <= 2)
+    if (hit) hit.parts.push({ x, s: item.str })
+    else rows.push({ y, parts: [{ x, s: item.str }] })
+  }
+  rows.sort((a, b) => b.y - a.y)
+  const lines = rows
+    .map(r => ({ y: r.y, text: r.parts.sort((a, b) => a.x - b.x).map(p => p.s).join("").replace(/\s+/g, " ").trim() }))
+    .filter(l => l.text)
+  if (!lines.length) return ""
+  const gaps = lines.slice(1).map((l, i) => Math.abs(lines[i].y - l.y)).filter(g => g > 0)
+  const base = gaps.length ? gaps.sort((a, b) => a - b)[Math.floor(gaps.length / 2)] : 12
+  const paras = []
+  let buf = []
+  lines.forEach((l, i) => {
+    if (i && Math.abs(lines[i - 1].y - l.y) > base * 1.8 && buf.length) { paras.push(buf.join(" ")); buf = [] }
+    buf.push(l.text)
+  })
+  if (buf.length) paras.push(buf.join(" "))
+  return paras.join("\n\n")
+}
+
+async function loadTrans(n, force = false) {
+  if (!transOn.value || !attachment.value) return
+  transBusy.value = true
+  transErr.value = ""
+  try {
+    const hit = transCache.get(n)
+    if (hit && !force) { transSrc.value = hit.src; transOut.value = hit.out; return }
+    if (!force) {
+      try {
+        const raw = localStorage.getItem(transKey(n))
+        if (raw) {
+          const o = JSON.parse(raw)
+          transCache.set(n, o); transSrc.value = o.src; transOut.value = o.out
+          return
+        }
+      } catch { /* 缓存坏了就当没有 */ }
+    }
+    const src = await pageTextOf(n)
+    transSrc.value = src
+    if (!src) { transOut.value = "这一页没有可提取的文字（扫描页或纯图片）。"; return }
+    const r = await apiPost("/api/reader/" + attachment.value.id + "/translate", { text: src }, lifetime.signal)
+    transOut.value = r.translation
+    const o = { src, out: r.translation }
+    transCache.set(n, o)
+    try { localStorage.setItem(transKey(n), JSON.stringify(o)) } catch { /* 超额就算了 */ }
+  } catch (err) {
+    if (err.name !== "AbortError") transErr.value = err.message
+  } finally {
+    transBusy.value = false
+  }
+}
+
+function toggleTrans() {
+  transOn.value = !transOn.value
+  if (transOn.value) loadTrans(pageNumber.value)
+}
+
+watch(pageNumber, n => { if (transOn.value && ready.value) loadTrans(n) })
+
+const transParas = computed(() => (transOut.value || "").split(/\n{2,}/).map(s => s.trim()).filter(Boolean))
+const transSrcParas = computed(() => (transSrc.value || "").split(/\n{2,}/).map(s => s.trim()).filter(Boolean))
+
 onMounted(async () => {
   const signal = lifetime.signal
   try {
@@ -139,6 +231,7 @@ onMounted(async () => {
     })
     const pdf = await loadingTask.promise
     if (signal.aborted) return
+    pdfDoc = pdf
     pageCount.value = pdf.numPages
     linkService.setDocument(pdf)
     viewer.setDocument(pdf)
@@ -182,6 +275,7 @@ onBeforeUnmount(() => {
         <button data-use-selection :disabled="!!marks.draft || marks.picking" @mousedown.prevent @click="excerpts.selectText('note')">高亮选文</button>
         <button :disabled="!!marks.draft || marks.picking || !!marks.relocating" @click="excerpts.beginArea">框选图表</button>
         <button :aria-expanded="marks.shown" @mousedown.prevent @click="marks.shown = !marks.shown">摘录 ({{ marks.items.length }})</button>
+        <button :class="{ 't-on': transOn }" :aria-pressed="transOn" title="左侧保持 PDF 原文，右侧显示当前页简体中文译文" @click="toggleTrans">{{ transOn ? '收起译文' : '对照译文' }}</button>
       </div>
       <button v-if="attachment || path" @click="openPaper(attachment?.path || path)">外部打开（WPS）</button>
     </header>
@@ -199,6 +293,30 @@ onBeforeUnmount(() => {
         <button v-if="links.linkError" class="reader-status" @click="links.linkError = ''">{{ links.linkError }} · 关闭</button>
         <button v-if="saveError" class="reader-status" @click="save">{{ saveError }} · 重试</button>
       </div>
+      <aside v-if="transOn" class="trans-pane" aria-label="对照译文">
+        <div class="tp-head">
+          <span>第 {{ pageNumber }} 页 · 简体中文</span>
+          <span class="tp-ops">
+            <button class="ghost small" :disabled="transBusy" @click="loadTrans(pageNumber, true)">{{ transBusy ? "翻译中…" : "重译" }}</button>
+            <button class="ghost small" @click="transOn = false">收起</button>
+          </span>
+        </div>
+        <div v-if="transErr" class="tp-err">
+          {{ transErr }}
+          <button class="ghost small" @click="loadTrans(pageNumber, true)">重试</button>
+        </div>
+        <div v-else class="tp-body">
+          <p v-if="transBusy" class="muted">正在翻译本页…</p>
+          <template v-else-if="transParas.length">
+            <p v-for="(para, i) in transParas" :key="i" class="tp-para">{{ para }}</p>
+          </template>
+          <p v-else class="muted">打开后自动翻译当前页。</p>
+        </div>
+        <details v-if="transSrcParas.length" class="tp-src">
+          <summary>原文（从 PDF 提取）</summary>
+          <p v-for="(para, i) in transSrcParas" :key="i">{{ para }}</p>
+        </details>
+      </aside>
       <ExcerptPanel v-if="ready && marks.shown" :marks="marks" :attachment="attachment" :actions="excerpts"
                     @close="marks.shown = false" @focus="excerpts.focus" @save="excerpts.saveDraft" @cancel="excerpts.cancel" />
     </div>
@@ -213,6 +331,21 @@ onBeforeUnmount(() => {
         <button title="将这段原文发送给已配置的模型，译为简体中文" @click="excerpts.selectText('translate')">翻译</button>
       </template>
     </div>
+    <aside v-if="showTransBubble" class="quick-trans" role="dialog" aria-label="划词翻译">
+      <div class="qt-head">
+        <span>译 · 简体中文</span>
+        <span class="qt-ops">
+          <button class="ghost small" :disabled="marks.translating" @click="excerpts.translate()">{{ marks.draft.translation ? "重译" : "翻译" }}</button>
+          <button class="ghost small" @click="excerpts.cancel()">✕</button>
+        </span>
+      </div>
+      <div v-if="marks.translateError" class="qt-err">{{ marks.translateError }}</div>
+      <div v-else class="qt-body">{{ marks.translating ? "正在翻译…" : marks.draft.translation }}</div>
+      <div v-if="!marks.translateError" class="qt-foot">
+        <button class="primary small" :disabled="marks.saving || marks.translating" @click="excerpts.saveDraft()">保存为批注</button>
+        <button class="small" @click="marks.shown = true">在面板里编辑</button>
+      </div>
+    </aside>
     <div v-if="marks.menu" class="selection-tools mark-tools" role="toolbar" aria-label="批注操作"
          :style="{ left: marks.menu.x + 'px', top: marks.menu.y + 'px' }" @mousedown.prevent>
       <button @click="excerpts.edit(marks.menu.item)">编辑批注</button>
@@ -259,9 +392,25 @@ onBeforeUnmount(() => {
 .selection-tools button { flex: 1; padding: 5px 4px; border: 0; background: transparent; color: var(--text); }
 .selection-tools button:hover, .selection-tools button:focus-visible { background: var(--primary-soft); color: var(--primary); }
 .selection-tools .remove-mark { color: var(--danger, #ab3845); }
+/* 对照译文（2026-11-25）：右侧整页译文栏 + 划词翻译气泡 */
+button.t-on { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); }
+.trans-pane { flex: 0 0 auto; width: min(44%, 560px); display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: var(--bg-card); }
+.tp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-2); }
+.tp-ops { display: flex; gap: 4px; }
+.tp-body { flex: 1; overflow: auto; padding: 12px 16px; line-height: 1.8; }
+.tp-para { margin: 0 0 12px; }
+.tp-src { border-top: 1px solid var(--border); padding: 6px 12px 10px; max-height: 28%; overflow: auto; font-size: 12px; color: var(--text-2); }
+.tp-src p { margin: 4px 0; }
+.tp-err { padding: 10px 14px; color: var(--danger, #ab3845); }
+.quick-trans { position: fixed; z-index: 120; width: min(380px, calc(100vw - 24px)); background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 28px #0003; }
+.qt-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-2); }
+.qt-ops { display: flex; gap: 2px; }
+.qt-body { padding: 10px 12px; max-height: 240px; overflow: auto; line-height: 1.75; }
+.qt-err { padding: 10px 12px; color: var(--danger, #ab3845); }
+.qt-foot { display: flex; gap: 6px; padding: 0 10px 10px; }
 .reader-viewport :deep(.excerpt-mark.area) { border: 2px solid #177968; background: rgb(46 190 151 / 13%); }
 .reader-viewport :deep(.excerpt-mark.current) { outline: 1.5px solid #ad6400; outline-offset: -1px; }
-@media (max-width: 650px) { .reader-workspace { flex-direction: column; } }
+@media (max-width: 650px) { .reader-workspace { flex-direction: column; } .trans-pane { width: 100%; border-left: 0; border-top: 1px solid var(--border); } }
 .reader-status { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 8px 14px; }
 .selection-hint { top: auto; bottom: 16px; pointer-events: none; }
 </style>

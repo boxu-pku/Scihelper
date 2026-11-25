@@ -27,7 +27,12 @@ async def _body(request: Request) -> dict:
 
 
 def _due_stats(tasks: list) -> dict:
-    """到期统计（提醒横幅/徽标口径）：未完成且 due <= 今天。"""
+    """到期统计（2026-11-25 口径调整）：due_today 只做列表标记，不参与提醒。
+
+    当天到期的待办往往安排在当晚做，当天就报「已过期」属于误报；
+    提醒（顶栏横幅 / 徽标 / 悬浮球红点）一律只认 overdue = due < 今天，
+    也就是到期次日起才算逾期。前面各端读取时用 overdue，不要再把 due_today 加进去。
+    """
     today = date.today().isoformat()
     open_t = [t for t in tasks if not t.get("done")]
     due_today = sum(1 for t in open_t if t.get("due") == today)

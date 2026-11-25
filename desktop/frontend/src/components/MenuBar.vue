@@ -36,12 +36,26 @@ async function pdftextBuild() {
   catch (e) { emit("action", "✗ " + e.message) }
 }
 
+// 2026-11-25：窗口右上角 ✕ 改为收进托盘（服务常驻，悬浮球/待办继续可用）；
+// 「退出软件」必须走 pywebview js_api，否则 window.close() 会被托盘逻辑拦成隐藏。
+function quitApp() {
+  const api = window.pywebview && window.pywebview.api
+  if (api && api.exit_app) { api.exit_app(); return }
+  window.close()
+}
+function hideToTray() {
+  const api = window.pywebview && window.pywebview.api
+  if (api && api.hide_to_tray) { api.hide_to_tray(); return }
+  window.close()
+}
+
 // 菜单定义（Zotero 7 风格分组；sep=分隔线）
 const MENUS = [
   { key: "file", label: "文件", items: [
     { label: "导出（BibTeX/RIS/参考文献表）", go: "#/export" },
     { sep: true },
-    { label: "退出软件", act: () => { if (confirm("退出科研通？")) window.close() } },
+    { label: "退出软件", act: () => { if (confirm("退出科研通？（窗口右上角 ✕ 只会收进托盘）")) quitApp() } },
+    { label: "收进托盘", act: () => hideToTray() },
   ]},
   { key: "edit", label: "编辑", items: [
     { label: "全局搜索（Ctrl+K）", act: () => document.querySelector(".global-search")?.focus() },

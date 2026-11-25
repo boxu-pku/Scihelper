@@ -227,7 +227,7 @@ async function patchTask(t, patch) {
   try {
     const d = await apiPost("/api/tasks", { action: "update", id: t.id, patch })
     state.tasks = d.tasks
-    state.dueAlert = (d.due_today || 0) + (d.overdue || 0)
+    state.dueAlert = (d.overdue || 0)   // 当天到期不算逾期
     const saved = d.tasks.find(x => x.id === t.id) || null
     if (saved) syncDraft(saved, patch)
     return saved
@@ -313,7 +313,7 @@ const sysTodos = computed(() => state.data?.todos || [])
     <div class="t-head">
       <h1 class="page-title">{{ view === "todo" ? "我的待办" : "科研日记" }}</h1>
       <span v-if="view === 'todo'" class="w-chip soft">未完成 {{ open_.length }}</span>
-      <span v-if="view === 'todo' && state.dueAlert" class="w-chip hot" title="今天到期与逾期的未完成待办">⏰ {{ state.dueAlert }} 项到期</span>
+      <span v-if="view === 'todo' && state.dueAlert" class="w-chip hot" title="已逾期的未完成待办（当天到期的不算，次日才计入）">⏰ {{ state.dueAlert }} 项逾期</span>
       <span v-if="view === 'diary'" class="w-chip soft">共 {{ diaryTotal }} 条记录</span>
       <span style="flex:1"></span>
       <button v-if="view === 'todo' && autoStartKnown" class="w-tab" :class="{ on: autoStart }"
