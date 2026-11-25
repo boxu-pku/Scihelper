@@ -13,6 +13,7 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from datetime import datetime, timedelta
 
@@ -108,11 +109,36 @@ def load():
         return doc
 
 
+def atomic_write_text(path, text):
+    """写临时文件再原子替换；Windows 上目标被其它进程占用时退避重试。
+
+    2026-11-25 事故：批量取全文脚本与桌面主进程同时写 userdata.json，
+    固定名 .tmp 会被两个进程互相覆盖，os.replace 又因目标被占用报
+    [WinError 5] 拒绝访问。故 tmp 名带 pid，替换失败时退避重试而不是立刻抛。
+    """
+    tmp = "%s.tmp.%d.%d" % (path, os.getpid(), threading.get_ident())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        for i in range(12):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if i == 11:
+                    raise
+                time.sleep(0.04 * (i + 1))
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
 def _save_locked(doc):
     os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = USERDATA + ".tmp"
-    Path(tmp).write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, USERDATA)
+    atomic_write_text(USERDATA, json.dumps(doc, ensure_ascii=False, indent=1))
 
 
 # ---------------------------------------------------------------- 论文元数据

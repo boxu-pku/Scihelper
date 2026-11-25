@@ -1974,6 +1974,53 @@ class LiteratureTests(_Base):
         self.assertIn("有 DOI", msg)
         self.assertNotIn("没有 DOI", msg)
 
+    def test_38_safe_name_keeps_title_with_slash(self):
+        """标题里的 `/` 不能被当成路径切分（2026-11-25 批量取全文踩到）。
+
+        旧实现先 basename 再替换非法字符，于是
+        「温稠密物质电子密度响应综述（RPA/局域场修正/TDDFT/PIMC）」
+        入库后只剩「PIMC）.pdf」；「碳五相（金刚石/BC8/液体）」只剩「液体）.pdf」。
+        真路径仍须取末段；长名截断必须保住 .pdf。
+        """
+        from backend.domain import intake
+        title = "温稠密物质电子密度响应综述（RPA/局域场修正/TDDFT/PIMC）"
+        for fn in (intake._safe_name(title), refs._safe_pdf_name(title)):
+            self.assertIn("温稠密物质", fn)
+            self.assertIn("PIMC", fn)
+            self.assertNotIn("/", fn)
+            self.assertTrue(fn.endswith(".pdf"))
+        for fn in (intake._safe_name(r"D:\tmp\a.pdf"), refs._safe_pdf_name("dir/a.pdf")):
+            self.assertEqual(fn, "a.pdf")
+        long_name = intake._safe_name("碳" * 200)
+        self.assertTrue(long_name.endswith(".pdf"))
+        self.assertLessEqual(len(long_name), 150)
+        self.assertGreater(len(long_name), 100)
+
+    def test_39_atomic_write_survives_concurrent_writers(self):
+        """并发写同一份 JSON：tmp 名不能撞，失败不能留残骸。
+
+        2026-11-25 事故：桌面主进程与批量脚本同时写 userdata.json，
+        固定名 .tmp 互相覆盖，os.replace 报 [WinError 5] 拒绝访问。
+        """
+        from backend.domain import data as D
+        from concurrent.futures import ThreadPoolExecutor
+        target = str(Path(D.DATA_DIR) / "_probe_atomic.json")
+        errors = []
+
+        def w(i):
+            try:
+                D.atomic_write_text(target, json.dumps({"i": i}, ensure_ascii=False))
+            except Exception as ex:      # noqa: BLE001 —— 收集所有异常用于断言
+                errors.append(repr(ex))
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            list(ex.map(w, range(48)))
+        self.assertEqual(errors, [])
+        self.assertIn("i", json.loads(Path(target).read_text(encoding="utf-8")))
+        leftovers = [f for f in os.listdir(D.DATA_DIR) if f.startswith("_probe_atomic.json.tmp")]
+        self.assertEqual(leftovers, [], "临时文件必须自行清理")
+        os.remove(target)
+
     def test_35_known_doi_backfills_title_record(self):
         """预印本首页抽不出出版社 DOI：池页带来的 known_doi 必须进题录。
 

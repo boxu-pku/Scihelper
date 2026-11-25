@@ -30,15 +30,34 @@ def _confine(path, root):
     return full
 
 
+_SEP_RX = re.compile(r"[\\/]")
+
+
 def _safe_name(name):
-    """入库文件名净化：去路径、去非法字符、必须 .pdf 结尾。"""
-    fn = os.path.basename(str(name or "")).strip()
-    fn = re.sub(r'[\\/:*?"<>|]', "_", fn)
-    if not fn:
+    """入库文件名净化：真路径只取末段；标题里的分隔符整体保留、替换为「-」。
+
+    历史坑（2026-11-25 批量取全文时踩到）：旧实现先 basename 再替换非法字符，
+    标题里带 `/`（如 "RPA/局域场修正"、"金刚石/BC8/液体"）会被当成路径切分，
+    只剩斜杠之后那一段，产出 "液体）.pdf" / "PIMC）.pdf" 这类残片。
+    区别对待的办法：末段本身以 .pdf 结尾才算路径，否则整串都当标题。
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        raise ValueError("文件名为空")
+    tail = _SEP_RX.split(raw)[-1]
+    if _SEP_RX.search(raw) and tail.lower().endswith(".pdf"):
+        fn = tail                               # C:/dir/a.pdf → a.pdf
+    else:
+        fn = _SEP_RX.sub("-", raw)              # 标题里的斜杠 → 连字符，不切分
+    fn = re.sub(r'[:*?"<>|]', "_", fn).strip()
+    fn = re.sub(r"[.]{3,}", "..", fn)           # 折叠连续的裸点，避免怪异名
+    if fn in ("", ".", ".."):
         raise ValueError("文件名为空")
     if not fn.lower().endswith(".pdf"):
         fn += ".pdf"
-    return fn[:150]
+    if len(fn) > 150:                           # 截断时保住扩展名
+        fn = fn[:-4][:146].rstrip("-_. ") + ".pdf"
+    return fn
 
 
 def _arxiv_of(text):

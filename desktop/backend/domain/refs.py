@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import unicodedata
 import urllib.request
 from datetime import datetime
@@ -92,10 +93,26 @@ def _write_json(path, obj):
 
 
 def _save_locked(doc):
+    """与 data._save_locked 同一策略：tmp 名带 pid，替换被占用时退避重试。"""
     os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = _confine(os.path.join(DATA_DIR, "refs.json.tmp"), DATA_DIR)
+    tmp = _confine(os.path.join(
+        DATA_DIR, "refs.json.tmp.%d.%d" % (os.getpid(), threading.get_ident())), DATA_DIR)
     _write_json(tmp, doc)
-    os.replace(tmp, REFS_FILE)
+    try:
+        for i in range(12):
+            try:
+                os.replace(tmp, REFS_FILE)
+                break
+            except PermissionError:
+                if i == 11:
+                    raise
+                time.sleep(0.04 * (i + 1))
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
     global _cache_mtime
     _cache_mtime = os.path.getmtime(REFS_FILE)
 
@@ -881,13 +898,21 @@ def rename_paper(old_fn, new_name, rel=None):
 
 
 def _safe_pdf_name(name):
-    fn = os.path.basename(str(name or "").strip())
-    fn = re.sub(r'[\\/:*?"<>|]', "_", fn)
-    if not fn:
+    """与 intake._safe_name 同一口径：真路径取末段，标题里的 `/` 替换为「-」而不是切分。"""
+    raw = str(name or "").strip()
+    if not raw:
         raise ValueError("新文件名为空")
+    tail = re.split(r"[\\/]", raw)[-1]
+    if re.search(r"[\\/]", raw) and tail.lower().endswith(".pdf"):
+        fn = tail
+    else:
+        fn = re.sub(r"[\\/]", "-", raw)
+    fn = re.sub(r'[:*?"<>|]', "_", fn).strip()
     if not fn.lower().endswith(".pdf"):
         fn += ".pdf"
-    return fn[:150]
+    if len(fn) > 150:
+        fn = fn[:-4][:146].rstrip("-_. ") + ".pdf"
+    return fn
 
 
 def _stem_prefix(stem):
