@@ -432,6 +432,12 @@ def main() -> None:
             os._exit(0)
 
         def _open_main() -> None:
+            # 先走 pywebview 原生 restore（WinForms WindowState 同步回 Normal），
+            # 再置顶；外部 ShowWindow 恢复会让 WinForms 状态脱节。
+            try:
+                window.restore()
+            except Exception:
+                pass
             try:
                 platform.activate_window(main_title)
             except Exception:
@@ -446,50 +452,6 @@ def main() -> None:
             except Exception:
                 pass
 
-        def _main_hwnd() -> int:
-            """主窗口 HWND（按标题精确匹配）。最小化时 IsWindowVisible 仍为 1，照样命中。"""
-            if platform.IS_MAC:
-                return 0
-            import ctypes
-            from ctypes import wintypes
-            u32 = ctypes.windll.user32
-            hit = ctypes.c_void_p()
-
-            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-            def _cb(hwnd, _):
-                n = u32.GetWindowTextLengthW(hwnd)
-                if n > 0 and u32.IsWindowVisible(hwnd):
-                    buf = ctypes.create_unicode_buffer(n + 1)
-                    u32.GetWindowTextW(hwnd, buf, n + 1)
-                    if buf.value == main_title:
-                        hit.value = hwnd
-                        return False
-                return True
-
-            u32.EnumWindows(_cb, 0)
-            return hit.value or 0
-
-        def _minimize_main() -> bool:
-            """收进任务栏，用 Win32 SW_MINIMIZE 而不是 pywebview 的 minimize()。
-
-            2026-11-25 实测（pid 15112 / hwnd 1120854）：window.minimize() 走的是
-            WinForms WindowState，SW_RESTORE 回来之后 WebView2 内容区整片白屏；
-            改成 ShowWindow(SW_MINIMIZE=6) 后，最小化→恢复，页面内容完整保留。
-            两者 GetWindowRect 都会短暂变成 (-16000,-16000)，那是 Windows 对最小化
-            窗口的标准占位坐标，不是被挪走。"""
-            if not platform.IS_MAC:
-                hwnd = _main_hwnd()
-                if hwnd:
-                    import ctypes
-                    from ctypes import wintypes
-                    ctypes.windll.user32.ShowWindow(wintypes.HWND(hwnd), 6)  # SW_MINIMIZE
-                    return True
-            try:
-                window.minimize()
-                return True
-            except Exception:
-                return False
-
         try:
             class _MainApi:
                 """前端「文件 → 退出软件」走这里：真退，不是变成收托盘。"""
@@ -499,7 +461,11 @@ def main() -> None:
                     return True
 
                 def hide_to_tray(self):
-                    return _minimize_main()
+                    try:
+                        window.minimize()
+                        return True
+                    except Exception:
+                        return False
 
             window = webview.create_window(ui["title"], url,
                                            width=ui["width"], height=ui["height"],
@@ -507,19 +473,19 @@ def main() -> None:
                                            maximized=True, js_api=_MainApi())   # 启动即最大化；width/height 保留为还原尺寸
 
             def _on_closing():
-                """2026-11-25：点 ✕ 不再杀进程——收进任务栏常驻，服务继续给悬浮球/待办供数。
+                """2026-11-25：点 ✕ 不杀进程——WinForms 标准最小化到任务栏常驻，服务继续给悬浮球/待办供数。
 
-                必须用 Win32 SW_MINIMIZE（_minimize_main），不能用 window.minimize()：
-                后者恢复后 WebView2 白屏。托盘起不来时保持老语义（关窗即退），
-                不做半吊子常驻。"""
+                必须走 pywebview 原生 window.minimize()（WinForms WindowState=Minimized），
+                不能外部 ShowWindow(SW_MINIMIZE)：外部动 Win32 而 WinForms 内部状态留在 Normal，
+                任务栏会把这个按钮撤掉，只剩进程在后台、找不到入口。恢复走 window.restore()，
+                两边状态同步，WebView2 才不会白屏。托盘起不来时保持老语义（关窗即退）。"""
                 if state["quitting"] or state["tray"] is None:
                     return True
-                if not _minimize_main():
-                    return True
                 try:
-                    state["tray"].notify("科研通已收进任务栏常驻；托盘图标或任务栏可恢复窗口")
+                    window.minimize()
+                    state["tray"].notify("科研通已最小化常驻；任务栏图标或托盘可恢复窗口")
                 except Exception:
-                    pass
+                    return True
                 return False
 
             window.events.closing += _on_closing
