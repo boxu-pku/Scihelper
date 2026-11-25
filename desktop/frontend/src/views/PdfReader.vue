@@ -105,32 +105,59 @@ const bubbleY = computed(() => Math.max(12, Math.min((lastAnchor.value?.y || 12)
 function transKey(n) { return "trans:" + (attachment.value?.id || "x") + ":" + n }
 
 async function pageTextOf(n) {
+  // 2026-11-25：双栏论文按栏切分再归行。同一 y 的左右栏文本块若一起归行会被拼成一句，
+  // 译文就串栏。判据：左右两侧字符量都超过全页 25% 即视为双栏，先左栏整段再右栏整段。
   if (!pdfDoc) return ""
   const page = await pdfDoc.getPage(n)
   const content = await page.getTextContent()
-  const rows = []
-  for (const item of content.items) {
-    if (!item.str || !item.str.trim()) continue
-    const x = item.transform[4], y = item.transform[5]
-    const hit = rows.find(r => Math.abs(r.y - y) <= 2)
-    if (hit) hit.parts.push({ x, s: item.str })
-    else rows.push({ y, parts: [{ x, s: item.str }] })
+  const vp = page.getViewport({ scale: 1 })
+  const items = content.items.filter(it => it.str && it.str.trim())
+  if (!items.length) return ""
+
+  const mid = vp.width / 2
+  let leftChars = 0
+  let rightChars = 0
+  let totalChars = 0
+  for (const it of items) {
+    const len = it.str.trim().length
+    totalChars += len
+    if (it.transform[4] < mid) leftChars += len
+    else rightChars += len
   }
-  rows.sort((a, b) => b.y - a.y)
-  const lines = rows
-    .map(r => ({ y: r.y, text: r.parts.sort((a, b) => a.x - b.x).map(p => p.s).join("").replace(/\s+/g, " ").trim() }))
-    .filter(l => l.text)
-  if (!lines.length) return ""
-  const gaps = lines.slice(1).map((l, i) => Math.abs(lines[i].y - l.y)).filter(g => g > 0)
-  const base = gaps.length ? gaps.sort((a, b) => a - b)[Math.floor(gaps.length / 2)] : 12
-  const paras = []
-  let buf = []
-  lines.forEach((l, i) => {
-    if (i && Math.abs(lines[i - 1].y - l.y) > base * 1.8 && buf.length) { paras.push(buf.join(" ")); buf = [] }
-    buf.push(l.text)
-  })
-  if (buf.length) paras.push(buf.join(" "))
-  return paras.join("\n\n")
+  const twoCol = leftChars > totalChars * 0.25 && rightChars > totalChars * 0.25
+
+  const toLines = list => {
+    const rows = []
+    for (const item of list) {
+      const x = item.transform[4], y = item.transform[5]
+      const hit = rows.find(r => Math.abs(r.y - y) <= 2)
+      if (hit) hit.parts.push({ x, s: item.str })
+      else rows.push({ y, parts: [{ x, s: item.str }] })
+    }
+    rows.sort((a, b) => b.y - a.y)
+    return rows
+      .map(r => ({ y: r.y, text: r.parts.sort((a, b) => a.x - b.x).map(p => p.s).join("").replace(/\s+/g, " ").trim() }))
+      .filter(l => l.text)
+  }
+
+  const toParas = lines => {
+    if (!lines.length) return []
+    const gaps = lines.slice(1).map((l, i) => Math.abs(lines[i].y - l.y)).filter(g => g > 0)
+    const base = gaps.length ? gaps.sort((a, b) => a - b)[Math.floor(gaps.length / 2)] : 12
+    const paras = []
+    let buf = []
+    lines.forEach((l, i) => {
+      if (i && Math.abs(lines[i - 1].y - l.y) > base * 1.8 && buf.length) { paras.push(buf.join(" ")); buf = [] }
+      buf.push(l.text)
+    })
+    if (buf.length) paras.push(buf.join(" "))
+    return paras
+  }
+
+  if (!twoCol) return toParas(toLines(items)).join("\n\n")
+  const left = items.filter(it => it.transform[4] < mid)
+  const right = items.filter(it => it.transform[4] >= mid)
+  return [...toParas(toLines(left)), ...toParas(toLines(right))].join("\n\n")
 }
 
 async function loadTrans(n, force = false) {
