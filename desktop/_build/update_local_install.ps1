@@ -20,12 +20,63 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "无法读取桌面服务端口" }
 } finally { Pop-Location }
 
-$instances = @(Get-Process -Name "文献库" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installedExe })
-foreach ($instance in $instances) {
-    if (-not $instance.HasExited) { [void]$instance.CloseMainWindow() }
+# 关闭现用实例（2026-11-25 修）：0.9.9→0.9.10 时 CloseMainWindow 后会留下无窗口僵尸进程，
+# 旧写法 WaitForExit(20000) 假超时直接 throw，装不上。现在三级降级：
+#   ① CloseMainWindow（仅有窗口的） → ② Stop-Process -Force → ③ OpenProcess+TerminateProcess，
+# 每一步都以「Get-Process 里 PID 真正消失」为准，而不是信 WaitForExit 的返回值。
+function Get-RunningApp([string]$ExePath) {
+    @(Get-Process -Name "文献库" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ExePath })
 }
-foreach ($instance in $instances) {
-    if (-not $instance.WaitForExit(20000)) { throw "现用窗口仍在运行，请先在窗口内保存并关闭。" }
+
+$instances = Get-RunningApp $installedExe
+if ($instances.Count) {
+    Write-Host "关闭现用窗口（$($instances.Count) 个进程）…"
+    foreach ($instance in $instances) {
+        if ($instance.MainWindowHandle -ne 0) { try { [void]$instance.CloseMainWindow() } catch {} }
+    }
+    $graceDeadline = [DateTime]::UtcNow.AddSeconds(12)
+    while ($instances.Count -and [DateTime]::UtcNow -lt $graceDeadline) {
+        Start-Sleep -Milliseconds 400
+        $instances = Get-RunningApp $installedExe
+    }
+    if ($instances.Count) {
+        Write-Host "未在 12 秒内退出，强制结束 PID $($instances.Id -join ',')"
+        foreach ($p in $instances) {
+            try { Stop-Process -Id $p.Id -Force -ErrorAction Stop }
+            catch { Write-Warning "Stop-Process $($p.Id) 失败：$($_.Exception.Message)" }
+        }
+        $forceDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ($instances.Count -and [DateTime]::UtcNow -lt $forceDeadline) {
+            Start-Sleep -Milliseconds 300
+            $instances = Get-RunningApp $installedExe
+        }
+        if ($instances.Count) {
+            Write-Host "Stop-Process 拿不下（PID $($instances.Id -join ',')），改用 TerminateProcess"
+            if (-not ("LitLibKill.Native" -as [type])) {
+                Add-Type -Namespace LitLibKill -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
+public static extern System.IntPtr OpenProcess(uint access, bool inherit, int pid);
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
+public static extern bool TerminateProcess(System.IntPtr handle, uint code);
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
+public static extern bool CloseHandle(System.IntPtr handle);
+'@
+            }
+            foreach ($p in $instances) {
+                $handle = [LitLibKill.Native]::OpenProcess(0x0001, $false, $p.Id)
+                if ($handle -ne [IntPtr]::Zero) {
+                    [void][LitLibKill.Native]::TerminateProcess($handle, 1)
+                    [void][LitLibKill.Native]::CloseHandle($handle)
+                }
+            }
+            Start-Sleep -Seconds 2
+            $instances = Get-RunningApp $installedExe
+            if ($instances.Count) {
+                throw "残留进程无法结束（PID $($instances.Id -join ',')），请手动结束「文献库.exe」后重试。"
+            }
+        }
+    }
+    Write-Host "现用实例已全部退出"
 }
 Write-Host "正在将 $($previous.DisplayVersion) 升级为 $version"
 $options = @("/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS",
