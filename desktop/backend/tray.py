@@ -1,6 +1,6 @@
 """backend/tray.py — Windows 系统托盘图标（ctypes 实现，零第三方依赖）。
 
-只做三件事：放一个图标到通知区、右键弹菜单、双击回调。消息循环跑在独立
+只做三件事：放一个图标到通知区、右键弹菜单、左键单击回调。消息循环跑在独立
 线程里，不碰 pywebview 的 GUI 线程（托盘线程只调 Win32，不直接摸 Window 对象）。
 
 所有失败都静默：托盘起不来最多是「关窗后找不到恢复入口」，不能连带主程序崩溃。
@@ -20,6 +20,7 @@ WM_TRAY = 0x0401          # WM_USER + 1，托盘回调消息
 WM_COMMAND = 0x0111
 WM_CLOSE = 0x0010
 WM_DESTROY = 0x0002
+WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 
@@ -92,12 +93,12 @@ class Tray:
 
     def __init__(self, *, title: str, icon_path: str | None = None,
                  items: list[tuple[int | None, str]] | None = None,
-                 on_command=None, on_double=None, tooltip: str | None = None):
+                 on_command=None, on_click=None, tooltip: str | None = None):
         self.title = title
         self.icon_path = icon_path
         self.items = items or []
         self.on_command = on_command
-        self.on_double = on_double
+        self.on_click = on_click
         self.tooltip = (tooltip or title)[:127]
         self._hwnd = None
         self._hicon = None
@@ -246,8 +247,10 @@ class Tray:
     def _wndproc(self, hwnd, msg, wparam, lparam):
         try:
             if msg == WM_TRAY:
-                if lparam == WM_LBUTTONDBLCLK and self.on_double:
-                    self.on_double()
+                # 2026-11-27：微信/QQ 都是单击图标就把窗口叫出来，这里跟 WM_LBUTTONUP
+                # （双击的第一下也会先到 UP，所以单击/双击都能唤起，不必再等 DBLCLK）。
+                if lparam in (WM_LBUTTONUP, WM_LBUTTONDBLCLK) and self.on_click:
+                    self.on_click()
                 elif lparam == WM_RBUTTONUP:
                     self._show_menu(hwnd)
                 return 0

@@ -479,7 +479,7 @@ def main() -> None:
                 return
             _startup_note("service alive but window not attached; aborting duplicate start")
             _alert("科研通已经在后台运行，但主窗口找不回来。\n\n"
-                   "可在右下角托盘图标上双击恢复窗口；要彻底重启请右键托盘选「退出」后再启动。")
+                   "可在右下角托盘图标上单击恢复窗口；要彻底重启请右键托盘选「退出」后再启动。")
             raise SystemExit(0)
         # 端口有人占、但健康检查不应答：要么是自家僵死实例，要么是别的程序
         if _port_in_use(port):
@@ -564,7 +564,7 @@ def main() -> None:
             os._exit(0)
 
         def _open_main() -> None:
-            """托盘双击/菜单、二次启动都走这里：把窗口从托盘里拉回来。
+            """托盘单击/菜单、二次启动都走这里：把窗口从托盘里拉回来。
 
             微信/QQ 式：关窗只是隐藏（Form.Visible=False），所以先 window.show()
             让 WinForms 自己恢复可见性（最大化状态不丢）。随后 focus_window 负责
@@ -624,7 +624,7 @@ def main() -> None:
                 if tray is not None and not state.get("hide_tip_shown"):
                     state["hide_tip_shown"] = True
                     try:
-                        tray.notify("科研通已收进托盘；托盘双击可恢复，右键选「退出」彻底关闭")
+                        tray.notify("科研通已收进托盘；单击托盘图标恢复，右键选「退出」彻底关闭")
                     except Exception:
                         pass
                 return True
@@ -677,10 +677,10 @@ def main() -> None:
                             _quit_app()
 
                     tray = tray_mod.Tray(title=main_title, icon_path=_app_icon(),
-                                         tooltip="科研通 · 双击恢复窗口",
+                                         tooltip="科研通 · 单击恢复窗口",
                                          items=[(1, "显示主窗口"), (2, "待办悬浮球"),
                                                 (None, ""), (3, "退出")],
-                                         on_command=_on_cmd, on_double=_open_main)
+                                         on_command=_on_cmd, on_click=_open_main)
                     if tray.start():
                         state["tray"] = tray
                     else:
