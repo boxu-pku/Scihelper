@@ -218,6 +218,74 @@ def activate_window(title: str, pid: int | None = None) -> bool:
         return False
 
 
+def allow_foreground(pid: int) -> bool:
+    """把"允许置前"的权限授予另一个进程（ASFW_ANY 之外的正规做法）。
+
+    第二次启动的实例是用户点快捷方式拉起来的，本身有前台权限；它可以把这份权限
+    转授给正在托盘里的老实例，让老实例自己 SetForegroundWindow 成功。"""
+    if not pid:
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.AllowSetForegroundWindow(int(pid)))
+    except Exception:
+        return False
+
+
+def focus_window(title: str, pid: int | None = None) -> bool:
+    """把已存在的窗口提到前台，且**不改窗口大小状态**。
+
+    和 activate_window 的区别：不用 SW_RESTORE——主窗口是最大化的，SW_RESTORE 会
+    把它缩回还原尺寸。这里只在最小化时发 SC_RESTORE（等同点任务栏按钮），
+    再用 AttachThreadInput 借前台线程的输入队列强行置前（Windows 不允许后台进程
+    直接抢前台，这是通行解法）。"""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        hit = ctypes.c_void_p()
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _cb(hwnd, _):
+            if pid:
+                owner = wintypes.DWORD()
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+                if owner.value != pid:
+                    return True
+            n = u32.GetWindowTextLengthW(hwnd)
+            if n > 0:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                u32.GetWindowTextW(hwnd, buf, n + 1)
+                if buf.value == title:
+                    hit.value = hwnd
+                    return False
+            return True
+
+        u32.EnumWindows(_cb, 0)
+        if not hit.value:
+            return False
+        hwnd = wintypes.HWND(hit.value)
+        if u32.IsIconic(hwnd):
+            u32.SendMessageW(hwnd, 0x0112, 0xF120, 0)       # WM_SYSCOMMAND / SC_RESTORE
+        u32.ShowWindow(hwnd, 5)                              # SW_SHOW（不改最大化状态）
+        u32.BringWindowToTop(hwnd)
+        u32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002)  # HWND_TOPMOST, 不移动不缩放
+        u32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, 0x0001 | 0x0002)  # HWND_NOTOPMOST
+        fg = u32.GetForegroundWindow()
+        if not u32.SetForegroundWindow(hwnd) and fg:
+            tid_fg = u32.GetWindowThreadProcessId(fg, None)
+            tid_me = k32.GetCurrentThreadId()
+            if tid_fg and tid_fg != tid_me:
+                u32.AttachThreadInput(tid_me, tid_fg, True)
+                u32.BringWindowToTop(hwnd)
+                u32.SetForegroundWindow(hwnd)
+                u32.AttachThreadInput(tid_me, tid_fg, False)
+        return True
+    except Exception:
+        return False
+
+
 def bring_float_to_front(title: str = "科研通待办", delay: float = 2.0) -> None:
     """Win32 延时置顶悬浮窗（沿用原 launcher._topmost_window 逻辑）。"""
     import ctypes

@@ -36,8 +36,8 @@ async function pdftextBuild() {
   catch (e) { emit("action", "✗ " + e.message) }
 }
 
-// 2026-11-25：窗口右上角 ✕ 改为收进托盘（服务常驻，悬浮球/待办继续可用）；
-// 「退出软件」必须走 pywebview js_api，否则 window.close() 会被托盘逻辑拦成隐藏。
+// 2026-11-27：窗口右上角 ✕ = 微信/QQ 语义，关窗口不退出软件（进程常驻托盘）；
+// 「退出软件」必须走 pywebview js_api——os._exit 前会先撤托盘图标。
 function quitApp() {
   const api = window.pywebview && window.pywebview.api
   if (api && api.exit_app) { api.exit_app(); return }

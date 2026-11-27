@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from backend import config
 from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn, ai, reader
 
-app = FastAPI(title="科研通", version="0.9.16")
+app = FastAPI(title="科研通", version="0.9.17")
 
 app.include_router(api_get.router)
 app.include_router(api_post.router)
@@ -43,6 +43,30 @@ def health() -> JSONResponse:
 
 
 _daily_done = {"ran": False}
+
+
+# ---- 桌面壳（launcher）回调 -------------------------------------------------
+# 主窗口收进托盘后，别的进程（第二次启动的快捷方式）只能通过 HTTP 让窗口自己
+# 恢复——外部 ShowWindow 会把 WinForms 内部状态弄脱节（任务栏按钮被撤/白屏）。
+_desktop_hooks: dict = {"show": None, "quit": None}
+
+
+def set_desktop_hooks(*, show=None, quit=None) -> None:
+    _desktop_hooks["show"] = show
+    _desktop_hooks["quit"] = quit
+
+
+@app.post("/api/desktop/show")
+def desktop_show() -> JSONResponse:
+    """把主窗口从托盘/最小化状态恢复到前台。没有桌面壳（headless）时返回 409。"""
+    hook = _desktop_hooks.get("show")
+    if hook is None:
+        return JSONResponse({"ok": False, "reason": "headless"}, status_code=409)
+    try:
+        hook()
+    except Exception as exc:
+        return JSONResponse({"ok": False, "reason": str(exc)}, status_code=500)
+    return JSONResponse({"ok": True})
 
 
 @app.on_event("startup")

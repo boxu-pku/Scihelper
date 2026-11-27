@@ -100,6 +100,21 @@ def _attach_main_window(host: str, port: int) -> None:
     os._exit(0)
 
 
+def _ask_running_to_show(host: str, port: int) -> bool:
+    """让正在运行的那个实例自己把窗口恢复出来（进程内调用 pywebview）。
+
+    比外部 ShowWindow 干净：窗口的 WinForms 状态由它自己改，任务栏按钮/WebView2
+    内容都不会出问题。"""
+    import http.client
+    try:
+        c = http.client.HTTPConnection(host, port, timeout=4)
+        c.request("POST", "/api/desktop/show")
+        resp = c.getresponse()
+        return resp.status == 200
+    except Exception:
+        return False
+
+
 def _activate_running(host: str, port: int) -> bool:
     """端口上是本软件（/health app=desktop）时，把已有窗口置顶并返回 True。"""
     import http.client
@@ -119,6 +134,20 @@ def _activate_running(host: str, port: int) -> bool:
         Path(config.desktop_data_dir() / "activate.log").write_text(
             "probe-fail: " + traceback.format_exc(), encoding="utf-8")
         return False
+    # 转授前台权限：本进程是用户点快捷方式拉起来的，有前台权；老实例在托盘里
+    # 自己没有权限抢焦点，拿到这份授权后才能把窗口压到最前。
+    try:
+        platform.allow_foreground(server_pid)
+    except Exception:
+        pass
+    if _ask_running_to_show(host, port):
+        Path(config.desktop_data_dir() / "activate.log").write_text(
+            "asked running instance to show window", encoding="utf-8")
+        try:
+            platform.focus_window(str(config.ui_cfg().get("title", "科研通")), server_pid)
+        except Exception:
+            pass
+        return True
     try:
         # 主窗口标题（config [ui] title，默认「科研通」）。平台抽象以应用名/窗口标题
         # 精确激活；macOS 上按进程名，Windows 上按 HWND 精确标题，避免误命中悬浮窗。
@@ -156,6 +185,83 @@ def _probe_desktop(host: str, port: int) -> bool:
         return d.get("app") == "desktop"
     except Exception:
         return False
+
+
+def _port_in_use(port: int, host: str = "127.0.0.1") -> bool:
+    """端口上有没有人在 LISTEN（不关心是谁）。"""
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def _port_owner_pid(port: int) -> int:
+    """用 netstat 反查监听该端口的 PID（比 psutil.net_connections 省权限）。"""
+    try:
+        out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True,
+                             text=True, timeout=8, errors="replace",
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except Exception:
+        return 0
+    for line in out.splitlines():
+        parts = line.split()
+        # Proto  Local  Foreign  State  PID
+        if len(parts) < 5 or parts[0].upper() != "TCP" or parts[3].upper() != "LISTENING":
+            continue
+        if parts[1].rsplit(":", 1)[-1] == str(port):
+            try:
+                return int(parts[4])
+            except ValueError:
+                continue
+    return 0
+
+
+def _is_our_process(pid: int) -> bool:
+    """该 PID 是不是本软件（安装版 文献库.exe / 打包 exe / 源码 python launcher）。"""
+    if not pid:
+        return False
+    try:
+        import psutil
+        proc = psutil.Process(pid)
+        name = proc.name() or ""
+        cmd = " ".join(proc.cmdline() or [])
+    except Exception:
+        return False
+    return "文献库" in name or "科研通" in name or "文献库" in cmd or "launcher.py" in cmd
+
+
+def _reclaim_stale_port(port: int) -> bool:
+    """端口被自家僵死实例占着（该实例健康检查不应答）→ 结束它，把端口让出来。
+
+    2026-11-27 真实事故：上一版点 ✕ 常驻后进程处于"已退出但句柄未释放"的僵尸态，
+    仍占着 8790；新启动探测 /health 超时 → 直接去 bind → 失败 → 弹"端口被占用"，
+    用户看到的现象就是"软件打不开了"。这里在 bind 之前先把自家僵尸干掉。"""
+    pid = _port_owner_pid(port)
+    if not pid or not _is_our_process(pid):
+        return False
+    try:
+        import psutil
+        psutil.Process(pid).kill()
+    except Exception:
+        return False
+    for _ in range(60):            # 最多等 15s 让 socket 释放
+        if not _port_in_use(port):
+            return True
+        time.sleep(0.25)
+    return not _port_in_use(port)
+
+
+def _startup_note(text: str) -> None:
+    """启动关键决策留痕（data/desktop/startup.log 滚动保留最近 20 条）。"""
+    try:
+        p = Path(config.desktop_data_dir() / "startup.log")
+        lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
+        lines.append("%s %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), text))
+        p.write_text("\n".join(lines[-20:]) + "\n", encoding="utf-8")
+    except Exception:
+        pass
 
 
 def _topmost_window(title_keyword: str, delay: float = 2.0) -> None:
@@ -367,9 +473,22 @@ def main() -> None:
     host, port = sc["host"], args.port or sc["port"]
 
     # 正常桌面重复启动先激活旧窗口，不再初始化一份后端和触发端口绑定错误。
-    if not args.float and not args.headless and _probe_desktop(host, port):
-        if _activate_running(host, port):
-            return
+    if not args.float and not args.headless:
+        if _probe_desktop(host, port):
+            if _activate_running(host, port):
+                return
+            _startup_note("service alive but window not attached; aborting duplicate start")
+            _alert("科研通已经在后台运行，但主窗口找不回来。\n\n"
+                   "可在右下角托盘图标上双击恢复窗口；要彻底重启请右键托盘选「退出」后再启动。")
+            raise SystemExit(0)
+        # 端口有人占、但健康检查不应答：要么是自家僵死实例，要么是别的程序
+        if _port_in_use(port):
+            pid = _port_owner_pid(port)
+            if _reclaim_stale_port(port):
+                _startup_note("reclaimed stale port %d (pid %s, our process, health dead)" % (port, pid))
+            else:
+                _startup_note("port %d busy, owner pid=%s ours=%s, not reclaimed"
+                              % (port, pid, _is_our_process(pid)))
 
     _log("[launcher] 库根: %s" % lib)
 
@@ -402,15 +521,15 @@ def main() -> None:
             server.should_exit = True
         return
 
-    # 桌面窗口（2026-10-26 定稿）：默认 pywebview 原生窗口——窗口即本进程窗口，
-    # 点 ✕ 即整进程退出（closed → os._exit，正牌桌面语义）。--browser 走
-    # Edge --app 应用窗口（带 ?app=1 心跳看门狗，关窗数秒后自动退出）作备选。
+    # 桌面窗口：pywebview 原生窗口，微信/QQ 语义——点 ✕ 只隐藏窗口、进程与
+    # 服务保持常驻（托盘可恢复/退出），托盘不可用时退化为"关窗即退"。
+    # --browser 走 Edge --app 应用窗口（带 ?app=1 心跳看门狗，关窗数秒后自动退出）作备选。
     use_webview = "--webview" in sys.argv or "--browser" not in sys.argv
     if use_webview:
         import webview
         ui = config.ui_cfg()
         main_title = str(ui.get("title", "科研通"))
-        state = {"tray": None, "quitting": False}
+        state = {"tray": None, "quitting": False, "hiding": False, "hide_tip_shown": False}
 
         def _kill_floats() -> None:
             """退出时连带关掉 --float 子进程，避免留下连不上服务的空壳窗口。"""
@@ -427,19 +546,39 @@ def main() -> None:
                 pass
 
         def _quit_app() -> None:
+            """真退出：先撤托盘图标（NIM_DELETE），再连坐关掉悬浮球，最后硬退。
+
+            顺序不能反：os._exit 会跳过一切清理，托盘图标就变成"点了没反应"的幽灵
+            （要等鼠标划过才消失）。"""
+            if state["quitting"]:
+                return
             state["quitting"] = True
+            tray = state.get("tray")
+            if tray is not None:
+                try:
+                    tray.stop()          # PostMessage(WM_CLOSE) → Shell_NotifyIcon(NIM_DELETE)
+                except Exception:
+                    pass
             _kill_floats()
+            time.sleep(0.2)
             os._exit(0)
 
         def _open_main() -> None:
-            # 先走 pywebview 原生 restore（WinForms WindowState 同步回 Normal），
-            # 再置顶；外部 ShowWindow 恢复会让 WinForms 状态脱节。
+            """托盘双击/菜单、二次启动都走这里：把窗口从托盘里拉回来。
+
+            微信/QQ 式：关窗只是隐藏（Form.Visible=False），所以先 window.show()
+            让 WinForms 自己恢复可见性（最大化状态不丢）。随后 focus_window 负责
+            "真的跳到最前"：被最小化时发 SC_RESTORE（WinForms 状态同步），再用
+            AttachThreadInput 借前台队列抢焦点——后台进程直接 SetForegroundWindow
+            是会被 Windows 拒绝的。"""
             try:
-                window.restore()
+                window.show()
             except Exception:
                 pass
+            # 置前：别用 platform.activate_window（它走 SW_RESTORE，会把最大化的主窗口
+            # 缩回还原尺寸）。focus_window 只发 SC_RESTORE + 借前台线程输入队列抢焦点。
             try:
-                platform.activate_window(main_title)
+                platform.focus_window(main_title)
             except Exception:
                 pass
 
@@ -461,37 +600,68 @@ def main() -> None:
                     return True
 
                 def hide_to_tray(self):
-                    try:
-                        window.minimize()
-                        return True
-                    except Exception:
-                        return False
+                    """前端「文件 → 收进托盘」：同点 ✕，隐藏窗口、进程继续跑。"""
+                    _hide_main()
+                    return True
 
             window = webview.create_window(ui["title"], url,
                                            width=ui["width"], height=ui["height"],
                                            min_size=(ui["min_width"], ui["min_height"]),
                                            maximized=True, js_api=_MainApi())   # 启动即最大化；width/height 保留为还原尺寸
 
-            def _on_closing():
-                """2026-11-25：点 ✕ 不杀进程——WinForms 标准最小化到任务栏常驻，服务继续给悬浮球/待办供数。
+            def _hide_main() -> bool:
+                """把主窗口收进托盘：WinForms 原生 Hide（Visible=False）。
 
-                必须走 pywebview 原生 window.minimize()（WinForms WindowState=Minimized），
-                不能外部 ShowWindow(SW_MINIMIZE)：外部动 Win32 而 WinForms 内部状态留在 Normal，
-                任务栏会把这个按钮撤掉，只剩进程在后台、找不到入口。恢复走 window.restore()，
-                两边状态同步，WebView2 才不会白屏。托盘起不来时保持老语义（关窗即退）。"""
+                隐藏后任务栏按钮消失、只剩托盘图标——这就是微信/QQ 的行为。
+                注意不要在 FormClosing 里同步调用：那是在窗体关闭事件内部，
+                再进去隐藏容易和取消关闭打架。所以 _on_closing 先取消关闭，
+                隔 60ms 由后台线程再隐藏。"""
+                try:
+                    window.hide()
+                except Exception:
+                    return False
+                tray = state.get("tray")
+                if tray is not None and not state.get("hide_tip_shown"):
+                    state["hide_tip_shown"] = True
+                    try:
+                        tray.notify("科研通已收进托盘；托盘双击可恢复，右键选「退出」彻底关闭")
+                    except Exception:
+                        pass
+                return True
+
+            def _on_closing():
+                """2026-11-27：点 ✕ = 关窗口，不退出软件（微信/QQ 语义）。
+
+                pywebview 的 closing 事件是同步回调，返回 False 表示"取消关闭"。
+                这里先取消，再异步隐藏，避免在 FormClosing 栈里动窗体。
+                托盘起不来 / 正在退出时返回 True，保持"关窗即退"的老语义。"""
                 if state["quitting"] or state["tray"] is None:
                     return True
-                try:
-                    window.minimize()
-                    state["tray"].notify("科研通已最小化常驻；任务栏图标或托盘可恢复窗口")
-                except Exception:
-                    return True
+                if state.get("hiding"):
+                    return False
+                state["hiding"] = True
+
+                def _defer():
+                    try:
+                        time.sleep(0.06)
+                        _hide_main()
+                    finally:
+                        state["hiding"] = False
+
+                threading.Thread(target=_defer, name="litlib-hide", daemon=True).start()
                 return False
 
             window.events.closing += _on_closing
             window.events.closed += lambda: setattr(server, "should_exit", True)
             # 任务栏/Dock 图标：独立 AppUserModelID（Windows）+ start(icon=) 窗口图标
             platform.set_app_id("ReKang.LitLib")
+
+            # 让后端能反过来叫壳层：POST /api/desktop/show（第二次启动的快捷方式走这条路）
+            try:
+                from backend import main as backend_main
+                backend_main.set_desktop_hooks(show=_open_main, quit=_quit_app)
+            except Exception:
+                pass
 
             def _after_start():
                 try:
@@ -508,7 +678,7 @@ def main() -> None:
 
                     tray = tray_mod.Tray(title=main_title, icon_path=_app_icon(),
                                          tooltip="科研通 · 双击恢复窗口",
-                                         items=[(1, "打开科研通"), (2, "待办悬浮球"),
+                                         items=[(1, "显示主窗口"), (2, "待办悬浮球"),
                                                 (None, ""), (3, "退出")],
                                          on_command=_on_cmd, on_double=_open_main)
                     if tray.start():

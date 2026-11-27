@@ -160,6 +160,16 @@ def activate_window(title: str, pid: int | None = None) -> bool:
     return bool(out) or True
 
 
+def allow_foreground(pid: int) -> bool:
+    """Windows 专属的前台权限转授；macOS 无对应概念。"""
+    return False
+
+
+def focus_window(title: str, pid: int | None = None) -> bool:
+    """macOS 上等同 activate_window（不涉及窗口大小状态）。"""
+    return activate_window(title, pid)
+
+
 def bring_float_to_front(title: str = "科研通待办", delay: float = 2.0) -> None:
     """延时激活悬浮窗；置顶由 pywebview on_top 承担。"""
     import threading

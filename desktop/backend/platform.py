@@ -40,6 +40,8 @@ ask_library_choice = _impl.ask_library_choice
 # --- 窗口 ---
 set_app_id = _impl.set_app_id
 activate_window = _impl.activate_window
+allow_foreground = _impl.allow_foreground
+focus_window = _impl.focus_window
 bring_float_to_front = _impl.bring_float_to_front
 make_window_topmost = _impl.make_window_topmost
 float_resize = _impl.float_resize

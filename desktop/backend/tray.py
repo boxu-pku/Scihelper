@@ -132,6 +132,17 @@ class Tray:
             pass
 
     def stop(self) -> None:
+        """撤托盘图标：NIM_DELETE 直接在调用者线程执行，不依赖托盘线程再泵消息。
+
+        2026-11-27：退出时托盘线程正阻塞在 TrackPopupMenu→on_command 里，此时
+        PostMessage(WM_CLOSE) 只有等它回到消息循环才会被处理；而 launcher 紧接着
+        就 os._exit（0.2s），于是 NIM_DELETE 常常没执行——图标变成"幽灵"，要等鼠标
+        划过才消失。所以先把图标同步删掉，再顺手关消息窗（能关就关）。"""
+        if self._hwnd and self._shell32:
+            try:
+                self._shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid()))
+            except Exception:
+                pass
         if self._hwnd and self._user32:
             try:
                 self._user32.PostMessageW(self._hwnd, WM_CLOSE, 0, 0)
