@@ -243,10 +243,10 @@ function askRemove(t) {
       <span class="f-tb-btns" @mousedown.stop>
         <button v-if="autoStartKnown" class="f-tb" :title="autoStart ? '开机自启：开（点击关闭）' : '开机自启：关（点击开启）'"
                 @click="toggleAutoStart">🚀</button>
-        <button v-if="hasApi" class="f-tb" title="最小化到任务栏" @click="minimizeWin">—</button>
+        <button v-if="hasApi" class="f-tb" title="隐藏到托盘" @click="minimizeWin">—</button>
         <button v-if="hasApi" class="f-tb" title="收成悬浮球" @click="shrinkToBall">⚪</button>
         <button v-if="hasApi" class="f-tb" :title="topped ? '取消置顶' : '窗口置顶'" @click="toggleTop">{{ topped ? "📌" : "📌̸" }}</button>
-        <button v-if="hasApi" class="f-tb f-tb-x" title="关闭悬浮窗" @click="closeApp">✕</button>
+        <button v-if="hasApi" class="f-tb f-tb-x" title="隐藏到托盘（彻底退出用托盘菜单）" @click="closeApp">✕</button>
       </span>
     </div>
     <div class="f-head">

@@ -264,6 +264,65 @@ def _startup_note(text: str) -> None:
         pass
 
 
+def _find_window_by_title(title: str, require_visible: bool = False) -> int:
+    """按标题精确找窗口 HWND（默认不筛可见性：隐藏/最小化时也要能找回）。"""
+    if platform.IS_MAC:
+        return 0
+    import ctypes
+    from ctypes import wintypes
+    u32 = ctypes.windll.user32
+    hit = ctypes.c_void_p()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _cb(hwnd, _):
+        n = u32.GetWindowTextLengthW(hwnd)
+        if n > 0 and (not require_visible or u32.IsWindowVisible(hwnd)):
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u32.GetWindowTextW(hwnd, buf, n + 1)
+            if buf.value == title:
+                hit.value = hwnd
+                return False
+        return True
+
+    u32.EnumWindows(_cb, 0)
+    return int(hit.value or 0)
+
+
+def _strip_taskbar(title: str, timeout: float = 4.0) -> bool:
+    """把窗口从任务栏/Alt-Tab 摘掉（WS_EX_TOOLWINDOW），悬浮球只留托盘入口。
+
+    2026-11-27 用户要求：悬浮球启动后不应占任务栏按钮。pywebview 不暴露
+    ShowInTaskbar，所以直接改扩展样式再 SWP_FRAMECHANGED 刷新——只动 ex-style，
+    不碰 WindowState/可见性，不会重演之前 minimize 那一串状态脱节。"""
+    if platform.IS_MAC:
+        return False
+    import ctypes
+    from ctypes import wintypes
+    u32 = ctypes.windll.user32
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_APPWINDOW = 0x00040000
+    hwnd = 0
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        hwnd = _find_window_by_title(title)
+        if hwnd:
+            break
+        time.sleep(0.15)
+    if not hwnd:
+        return False
+    try:
+        get_long = getattr(u32, "GetWindowLongPtrW", None) or u32.GetWindowLongW
+        set_long = getattr(u32, "SetWindowLongPtrW", None) or u32.SetWindowLongW
+        ex = get_long(wintypes.HWND(hwnd), GWL_EXSTYLE)
+        set_long(wintypes.HWND(hwnd), GWL_EXSTYLE, (ex & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW)
+        # SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_FRAMECHANGED
+        u32.SetWindowPos(wintypes.HWND(hwnd), None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020)
+        return True
+    except Exception:
+        return False
+
+
 def _topmost_window(title_keyword: str, delay: float = 2.0) -> None:
     """延时后把悬浮小窗置顶（平台抽象）。"""
     platform.bring_float_to_front(title_keyword, delay)
@@ -283,24 +342,7 @@ class _FloatApi:
         """按精确标题找悬浮窗 HWND（仅 Windows；macOS 返回 None）。"""
         if platform.IS_MAC:
             return None
-        import ctypes
-        from ctypes import wintypes
-        u32 = ctypes.windll.user32
-        hit = ctypes.c_void_p()
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def _cb(hwnd, _):
-            n = u32.GetWindowTextLengthW(hwnd)
-            if n > 0 and u32.IsWindowVisible(hwnd):
-                buf = ctypes.create_unicode_buffer(n + 1)
-                u32.GetWindowTextW(hwnd, buf, n + 1)
-                if buf.value == "科研通待办":
-                    hit.value = hwnd
-                    return False
-            return True
-
-        u32.EnumWindows(_cb, 0)
-        return hit.value or None
+        return _find_window_by_title("科研通待办") or None
 
     def _set_top(self, top: bool) -> None:
         if platform.IS_MAC:
@@ -368,10 +410,10 @@ class _FloatApi:
         self._smart_resize(78, 78)
 
     def minimize(self):
-        """最小化到任务栏（2026-11-01；点任务栏图标恢复）。"""
+        """隐藏到托盘（2026-11-27）：悬浮球不占任务栏，最小化没意义。"""
         try:
             if self._win:
-                self._win.minimize()
+                self._win.hide()
         except Exception:
             pass
 
@@ -390,12 +432,19 @@ class _FloatApi:
         return self._top
 
     def close_app(self):
-        os._exit(0)
+        """前端 ✕：隐藏到托盘（真正的退出在悬浮球自己的托盘菜单里）。"""
+        try:
+            if self._win:
+                self._win.hide()
+        except Exception:
+            pass
+        return True
 
 
 def _run_float(host: str, port: int) -> None:
-    """待办悬浮小窗（2026-10-27）：优先连接已运行的本软件服务，否则自起服务。
-    无边框自绘标题栏；可收成 78×78 悬浮球；置顶可切换；关窗即整进程退出。"""
+    """待办悬浮小窗（2026-10-27 / 2026-11-27 改）：无边框自绘标题栏，可收成 78×78
+    悬浮球。**不占任务栏**（WS_EX_TOOLWINDOW），唯一入口是它自己的托盘菜单：
+    显示待办 / 收成悬浮球 / 退出。前端 ✕ 只隐藏到托盘，真正退出走托盘「退出」。"""
     server = None
     if not _probe_desktop(host, port):
         server = _create_server(host, port)
@@ -407,18 +456,106 @@ def _run_float(host: str, port: int) -> None:
                 raise SystemExit(1)
             time.sleep(0.05)
     url = "http://%s:%d/" % (host, port)
+    title = "科研通待办"
+    state = {"quitting": False, "tray": None, "hiding": False}
     try:
         import webview
         # 独立 AppUserModelID：与主窗口分开分组（仅 Windows 有意义）
         platform.set_app_id("ReKang.LitLib.Float")
         api = _FloatApi(url)
-        window = webview.create_window("科研通待办", url + "#/todofloat", js_api=api,
+        window = webview.create_window(title, url + "#/todofloat", js_api=api,
                                        width=400, height=640, min_size=(78, 78),
                                        frameless=True, on_top=True)
         api._win = window
+
+        def _quit_float() -> None:
+            if state["quitting"]:
+                return
+            state["quitting"] = True
+            tray = state.get("tray")
+            if tray is not None:
+                try:
+                    tray.stop()          # 同步 NIM_DELETE，别留幽灵图标
+                except Exception:
+                    pass
+            time.sleep(0.2)
+            os._exit(0)
+
+        def _show_float(kind: str = "expand") -> None:
+            try:
+                window.show()
+            except Exception:
+                pass
+            try:
+                (api.expand if kind == "expand" else api.shrink)()
+            except Exception:
+                pass
+            try:
+                platform.focus_window(title)
+            except Exception:
+                pass
+
+        def _hide_float() -> bool:
+            try:
+                window.hide()
+            except Exception:
+                return False
+            return True
+
+        def _on_closing():
+            """前端 ✕：只隐藏到托盘，不退出（与主窗口同一套语义）。"""
+            if state["quitting"] or state["tray"] is None:
+                return True
+            if state.get("hiding"):
+                return False
+            state["hiding"] = True
+
+            def _defer():
+                try:
+                    time.sleep(0.06)
+                    _hide_float()
+                finally:
+                    state["hiding"] = False
+
+            threading.Thread(target=_defer, name="litlib-float-hide", daemon=True).start()
+            return False
+
+        window.events.closing += _on_closing
         window.events.closed += lambda: os._exit(0)
-        _topmost_window("科研通待办")
-        webview.start(icon=_app_icon())
+
+        def _on_cmd(cid):
+            if cid == 1:
+                _show_float("expand")
+            elif cid == 2:
+                _show_float("ball")
+            elif cid == 3:
+                _quit_float()
+
+        def _after_start():
+            # 1) 摘掉任务栏/Alt-Tab 入口；2) 起托盘菜单；3) 置顶
+            try:
+                _strip_taskbar(title)
+            except Exception:
+                pass
+            try:
+                from backend import tray as tray_mod
+                tray = tray_mod.Tray(title=title, icon_path=_app_icon(),
+                                     tooltip="科研通待办 · 单击显示",
+                                     items=[(1, "显示待办"), (2, "收成悬浮球"),
+                                            (None, ""), (3, "退出")],
+                                     on_command=_on_cmd, on_click=lambda: _show_float("expand"))
+                if tray.start():
+                    state["tray"] = tray
+            except Exception:
+                import traceback
+                try:
+                    Path(config.desktop_data_dir() / "tray.log").write_text(
+                        "float: " + traceback.format_exc(), encoding="utf-8")
+                except Exception:
+                    pass
+
+        _topmost_window(title)
+        webview.start(icon=_app_icon(), func=_after_start)
     except Exception:
         import traceback
         try:
