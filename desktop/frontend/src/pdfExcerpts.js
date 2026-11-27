@@ -13,6 +13,21 @@ function onPage(vp, [left, bottom, right, top]) {
   return ordered(...point(left, bottom), ...point(right, top))
 }
 
+// 同一行的碎片矩形（上标、连字符断行、符号）并成一条，避免出现 3–4px 宽的窄条色块。
+function mergeRect(rects, kind) {
+  if (!rects?.length) return rects || []
+  if (kind !== "text") return rects
+  const rows = []
+  for (const rect of [...rects].sort((a, b) => (a[3] - b[3]) || (a[0] - b[0]))) {
+    const row = rows.find(r => Math.min(r[3], rect[3]) - Math.max(r[1], rect[1]) > (rect[3] - rect[1]) * 0.6)
+    if (row && rect[0] - row[2] < 4 && row[0] - rect[2] < 4) {
+      row[0] = Math.min(row[0], rect[0]); row[1] = Math.min(row[1], rect[1])
+      row[2] = Math.max(row[2], rect[2]); row[3] = Math.max(row[3], rect[3])
+    } else rows.push([...rect])
+  }
+  return rows
+}
+
 export function usePdfExcerpts(container, getViewer, attachment) {
   const state = reactive({ shown: false, items: [], selected: "", draft: null, picking: false, saving: false, message: "",
     selection: null, menu: null, relocating: null, replaced: false, removed: null, translating: false, translateError: "", conflict: false })
@@ -71,16 +86,18 @@ export function usePdfExcerpts(container, getViewer, attachment) {
         }
         rects = pageText.get(view)?.(item) || rects
       }
-      for (const rect of rects) {
+      for (const rect of mergeRect(rects, item.kind)) {
         const [left, top, right, bottom] = onPage(view.viewport, rect)
         const mark = document.createElement("span")
         mark.dataset.excerpt = item.id
         mark.dataset.color = item.color || "yellow"
         mark.dataset.style = item.style || "highlight"
         mark.className = "excerpt-mark " + item.kind + (item.id === state.selected || item === state.draft ? " current" : "")
+        // 文字高亮的色带比字形框上下各放宽 0.7px：贴住笔画又不压到相邻行。
+        const inset = item.kind === "text" && (item.style || "highlight") === "highlight" ? -0.7 : 0
         Object.assign(mark.style, {
-          left: left / view.viewport.width * 100 + "%", top: top / view.viewport.height * 100 + "%",
-          width: (right - left) / view.viewport.width * 100 + "%", height: (bottom - top) / view.viewport.height * 100 + "%",
+          left: left / view.viewport.width * 100 + "%", top: (top + inset) / view.viewport.height * 100 + "%",
+          width: (right - left) / view.viewport.width * 100 + "%", height: (bottom - top - inset * 2) / view.viewport.height * 100 + "%",
         })
         fragment.append(mark)
       }

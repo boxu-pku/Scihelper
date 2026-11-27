@@ -150,7 +150,8 @@ async function saveToNote() {
 </template>
 
 <style scoped>
-.excerpt-panel { flex: 0 0 clamp(235px, 24vw, 340px); min-width: 0; overflow-y: auto; padding: 14px; border-left: 1px solid var(--border); background: var(--bg-card); font-size: 13px; }
+.excerpt-panel { position: relative; z-index: 7; flex: 0 0 clamp(290px, 27vw, 380px); min-width: 0; overflow-y: auto;
+  padding: 14px; border-left: 1px solid var(--border); background: var(--bg-card); font-size: 13px; }
 header, .actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 h2 { margin: 0; font-size: 17px; }
 h2 small, .citation, .excerpt-list small { color: var(--text-2); font-size: 12px; }
@@ -165,8 +166,8 @@ textarea, input, select { width: 100%; min-width: 0; }
 blockquote, .comment { margin: 4px 0; padding-left: 9px; border-left: 3px solid var(--primary); white-space: pre-wrap; overflow-wrap: anywhere; }
 blockquote { max-height: 26vh; overflow-y: auto; }
 .excerpt-list { padding: 0; list-style: none; }
-.excerpt-list li { margin-bottom: 7px; border: 1px solid var(--border); border-radius: var(--radius-s); }
-.excerpt-list li > button { width: 100%; display: grid; gap: 3px; text-align: left; padding: 8px; border: none; }
+.excerpt-list li { margin-bottom: 7px; border: 1px solid var(--border); border-radius: var(--radius-s); overflow: hidden; }
+.excerpt-list li > button { width: 100%; min-width: 0; display: grid; gap: 3px; text-align: left; padding: 8px; border: none; }
 .excerpt-list li > button[aria-pressed=true] { background: var(--primary-soft); }
 .excerpt-list li > button span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .source-actions { padding: 9px; }
@@ -176,7 +177,7 @@ blockquote { max-height: 26vh; overflow-y: auto; }
 .citation, .notice { margin: 4px 0; overflow-wrap: anywhere; }
 .notice { padding: 7px 0; }
 .notice a { color: var(--primary); }
-@media (max-width: 650px) {
-  .excerpt-panel { flex: 0 0 auto; max-height: 36vh; border-left: none; border-top: 1px solid var(--border); }
+@media (max-width: 760px) {
+  .excerpt-panel { width: 100%; border-left: none; border-top: 1px solid var(--border); box-shadow: 0 -10px 28px #0001; }
 }
 </style>

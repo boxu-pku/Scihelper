@@ -1,13 +1,14 @@
 """科研通内置阅读器。文件由 Starlette 按需返回字节范围。"""
 from datetime import datetime
 from math import isfinite
+import re
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from backend.domain import ai, excerpts, note_bundle, reader
+from backend.domain import ai, excerpts, note_bundle, pdfblocks, reader, transcache
 from backend.domain.export import write_text
 
 
@@ -179,6 +180,94 @@ def translate_selection(key: str, body: SelectedText):
         raise HTTPException(422, str(err))
     except (RuntimeError, OSError) as err:
         raise HTTPException(502, str(err))
+
+
+# ---- 版面分块 + 块级翻译（2026-11-27，对标 NeoRead） ------------------------
+class BlockText(BaseModel):
+    id: str = Field(max_length=64)
+    text: str = Field(min_length=1, max_length=16000)
+    type: str = Field(default="paragraph", max_length=16)
+
+
+class BlockBatch(BaseModel):
+    page: int = Field(ge=1, le=10_000_000)
+    blocks: list[BlockText] = Field(min_length=1, max_length=40)
+
+
+MARKER = re.compile(r"⟦\s*(\d+)\s*⟧")
+BLOCK_SYSTEM = (
+    "你是科研论文的翻译引擎。用户给出的段落以 ⟦n⟧ 开头，n 是编号（从 1 开始）。\n"
+    "要求：1) 逐段译成简体中文，语义准确、术语统一、语句通顺，不要合并或拆分段落；\n"
+    "2) 数值、单位、公式、变量符号、文献引用编号（如 [12]）原样保留；\n"
+    "3) 输出格式：每段以同一个 ⟦n⟧ 标记开头，后接译文；段间空行；\n"
+    "4) 只输出译文，不要任何解释、标题、Markdown 或编号以外的文字。"
+)
+
+
+def _translate_batch(texts: list[str]) -> dict[int, str]:
+    """一次请求翻多段；返回 {序号: 译文}。解析不全时由调用方逐段兜底。"""
+    payload = "\n\n".join("⟦%d⟧ %s" % (i + 1, t) for i, t in enumerate(texts))
+    raw = ai.chat([{"role": "system", "content": BLOCK_SYSTEM}, {"role": "user", "content": payload}],
+                  max_tokens=min(8192, max(1024, int(sum(len(t) for t in texts) * 2.2))),
+                  temperature=0.2, thinking=False, require_complete=True)
+    out = {}
+    hits = [(m.start(), int(m.group(1))) for m in MARKER.finditer(raw)]
+    for pos, (start, num) in enumerate(hits):
+        end = hits[pos + 1][0] if pos + 1 < len(hits) else len(raw)
+        body = MARKER.sub("", raw[start:end]).strip()
+        if 1 <= num <= len(texts) and body:
+            out[num] = body
+    return out
+
+
+def _translate_one(text: str) -> str:
+    return ai.chat([{"role": "system", "content": "把下面的科研文献段落译成简体中文。保留数值、单位、公式、变量与文献引用编号，"
+                     "不分段不解释，只输出译文。"},
+                    {"role": "user", "content": text}],
+                   max_tokens=min(4096, max(512, len(text) * 2)), temperature=0.2, thinking=False, require_complete=True)
+
+
+@router.get("/{key}/pages/{number}/blocks")
+def page_blocks(key: str, number: int):
+    _, path = _resolve(key, verify=True)
+    try:
+        return pdfblocks.blocks(path, number)
+    except (ValueError, RuntimeError) as err:
+        raise HTTPException(422, str(err))
+
+
+@router.post("/{key}/translate-blocks")
+def translate_blocks(key: str, body: BlockBatch):
+    _resolve(key, verify=True)
+    todo = [b for b in body.blocks if b.type not in ("figure", "table", "formula", "margin", "label")]
+    if not todo:
+        return {"items": {}, "failed": [], "cached": 0}
+    items, cached, pending = {}, 0, []
+    for b in todo:
+        hit = transcache.get(key, body.page, b.id, b.text)
+        if hit:
+            items[b.id] = hit
+            cached += 1
+        else:
+            pending.append(b)
+    if not pending:
+        return {"items": items, "failed": [], "cached": cached}
+    try:
+        mapping = _translate_batch([b.text for b in pending])
+    except (RuntimeError, ValueError, OSError):
+        mapping = {}
+    failed = []
+    for i, b in enumerate(pending, start=1):
+        text = mapping.get(i)
+        if not text:
+            try:
+                text = _translate_one(b.text)
+            except (RuntimeError, ValueError, OSError):
+                failed.append(b.id)
+                continue
+        items[b.id] = text
+        transcache.put(key, body.page, b.id, b.text, text)
+    return {"items": items, "failed": failed, "cached": cached}
 
 
 @router.post("/{key}/excerpts")
