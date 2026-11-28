@@ -105,6 +105,8 @@ def cmd_dedupe(args):
                     i += 1
                     dst = dst.with_name("%s (%d)%s" % (Path(f["rel"]).stem, i, Path(f["rel"]).suffix))
                 shutil.move(str(src), str(dst))
+                # 副本上若挂着阅读记录，改指保留的那份（内容相同，笔记跟人走）
+                _repoint_attachment(f["rel"], keep["rel"])
                 with catalog.connection() as db:
                     db.execute("DELETE FROM files WHERE rel=?", (f["rel"],))
                     db.commit()
@@ -124,7 +126,9 @@ def cmd_store(args):
     store = catalog.pdf_root() / catalog.STORE_DIR
     plan = []
     with catalog.connection() as db:
-        rows = db.execute("SELECT rel, paper_id FROM files WHERE role='primary'").fetchall()
+        rows = db.execute(
+            "SELECT rel, paper_id FROM files WHERE role='primary' AND paper_id NOT IN "
+            "(SELECT paper_id FROM files WHERE role='store')").fetchall()
     for r in rows:
         rel = r["rel"]
         parts = rel.split("/")
@@ -132,7 +136,7 @@ def cmd_store(args):
             continue
         plan.append((rel, r["paper_id"]))
     print("待搬正本 %d 个" % len(plan))
-    moved = 0
+    moved, failed = 0, 0
     for rel, paper in plan:
         src = catalog.root() / rel
         dst = store / Path(rel).name
@@ -147,38 +151,63 @@ def cmd_store(args):
             i += 1
             dst = dst.with_name("%s (%d)%s" % (Path(rel).stem, i, Path(rel).suffix))
         # 同卷 os.replace = 原子改名（不复制，不占空间）
-        os.replace(src, dst)
+        try:
+            os.replace(src, dst)
+        except OSError as err:
+            print("MOVEFAIL", rel, err)
+            failed += 1
+            continue
+        linked = True
         try:
             os.link(dst, src)   # 原位置留硬链接镜像
         except OSError as err:
+            linked = False
             print("LINKFAIL", rel, err)
         new_rel = dst.relative_to(catalog.root()).as_posix()
         with catalog.connection() as db:
-            db.execute("DELETE FROM files WHERE rel=?", (rel,))
             st = dst.stat()
-            db.execute("INSERT OR REPLACE INTO files(rel,paper_id,size,mtime,role) VALUES (?,?,?,?, 'primary')",
+            # 原主题路径仍是 primary（现在它是硬链接镜像，路径不变 → 阅读记录/前端链接都不用改）；
+            # `_正本` 那份单独记 role='store'，不参与去重判定也不进扫描。
+            db.execute("INSERT OR REPLACE INTO files(rel,paper_id,size,mtime,role) VALUES (?,?,?,?, 'store')",
                        (new_rel, paper, st.st_size, st.st_mtime))
-            db.execute("INSERT OR REPLACE INTO files(rel,paper_id,size,mtime,role) VALUES (?,?,?,?, 'mirror')",
-                       (rel, paper, st.st_size, st.st_mtime))
+            db.execute("UPDATE files SET size=?, mtime=? WHERE rel=?", (st.st_size, st.st_mtime, rel))
             db.commit()
-        # 阅读记录跟随（attachments 以 path 记录位置）
-        _repoint_attachment(rel, new_rel)
+        # 阅读记录跟随：镜像还在原路径 → attachments.path 不用改（改到 _正本 反而会
+        # 掉出文献索引，因为扫描剪枝跳过 _正本）。只有建链接失败才改指正本。
+        if not linked:
+            _repoint_attachment(rel, new_rel)
         moved += 1
     print("已搬 %d 个（镜像保留在原主题目录）" % moved)
 
 
-def _repoint_attachment(old_rel: str, new_rel: str) -> None:
-    """阅读记录（reading.sqlite3）以 path 记位置：搬正本后同步改写，笔记/摘录不丢。"""
+def _repoint_attachment(old_rel: str, new_rel: str) -> int:
+    """阅读记录（reading.sqlite3）以 path 记位置：搬动后同步改写，笔记/摘录不丢。
+
+    目标路径已有同 digest 记录时（UNIQUE(path, digest) 冲突），把摘录挂到既有
+    attachment 上再删重复行，避免报 IntegrityError 丢笔记。
+    """
     dbf = catalog.config.data_dir() / "reading.sqlite3"
     if not dbf.is_file():
-        return
+        return 0
     import sqlite3
     try:
         with sqlite3.connect(dbf) as db:
-            db.execute("UPDATE attachments SET path=? WHERE path=?", (new_rel, old_rel))
+            rows = db.execute("SELECT id, digest FROM attachments WHERE path=?", (old_rel,)).fetchall()
+            touched = 0
+            for aid, digest in rows:
+                keep = db.execute("SELECT id FROM attachments WHERE path=? AND digest=? AND id<>?",
+                                  (new_rel, digest, aid)).fetchone()
+                if keep:
+                    db.execute("UPDATE excerpts SET attachment_id=? WHERE attachment_id=?", (keep[0], aid))
+                    db.execute("DELETE FROM attachments WHERE id=?", (aid,))
+                else:
+                    db.execute("UPDATE attachments SET path=? WHERE id=?", (new_rel, aid))
+                touched += 1
             db.commit()
-    except sqlite3.Error:
-        pass
+            return touched
+    except sqlite3.Error as err:
+        print("REPOINTFAIL", old_rel, err)
+        return 0
 
 
 def main():

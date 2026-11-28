@@ -24,6 +24,8 @@ $env:PYTHONPATH = $Desktop
 if ($LASTEXITCODE -ne 0) { throw "隔离配置测试失败" }
 & $Python -X utf8 (Join-Path $Desktop "_build\test_ai_harness.py")
 if ($LASTEXITCODE -ne 0) { throw "AI 助手回归测试失败（harness/库内文件工具/扫描版兜底）" }
+& $Python -X utf8 (Join-Path $Desktop "_build\test_catalog.py")
+if ($LASTEXITCODE -ne 0) { throw "目录库回归测试失败（扫描/多主题链接/交叉引用渲染）" }
 
 $Index = Join-Path $Desktop "frontend_dist\index.html"
 $SourceFiles = @()

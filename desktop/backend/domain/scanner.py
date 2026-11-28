@@ -63,6 +63,7 @@ def _finfo(path):
 _WALK_SKIP_DIRS = {
     "文献库浏览器", "node_modules", "__pycache__", "_report_work", "dist-info",
     "_文献回收站", "_主题回收站", "_回收站", "_重复副本", "_系统垃圾（可删）",
+    "_正本",   # 2026-11-28：正本目录与主题硬链接镜像同 inode，索引只认主题镜像
 }
 _WALK_SKIP_FILES = {"thumbs.db", "desktop.ini", ".ds_store"}
 

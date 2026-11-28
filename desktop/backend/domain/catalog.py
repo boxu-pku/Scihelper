@@ -210,18 +210,26 @@ def _copy_penalty(name: str) -> tuple:
 
 
 def _assign_roles(db) -> None:
-    """每个 sha 组里挑一个「正本」：命名最干净的 primary，其余标 copy（步骤 2/3 依据）。"""
-    for g in db.execute("SELECT paper_id FROM files GROUP BY paper_id").fetchall():
-        rows = db.execute("SELECT rel FROM files WHERE paper_id=?", (g["paper_id"],)).fetchall()
+    """每个 sha 组里挑一个「正本」：命名最干净的 primary，其余标 copy（步骤 2/3 依据）。
+
+    `_正本/` 里的 store 行是集中存放点，不参与 primary/copy 判定。
+    """
+    for g in db.execute("SELECT paper_id FROM files WHERE role IN ('primary','copy') "
+                        "GROUP BY paper_id").fetchall():
+        rows = db.execute("SELECT rel FROM files WHERE paper_id=? AND role IN ('primary','copy')",
+                          (g["paper_id"],)).fetchall()
         if not rows:
             continue
-        if len(rows) == 1:
-            db.execute("UPDATE files SET role='primary' WHERE rel=?", (rows[0]["rel"],))
-            continue
-        best = min(rows, key=lambda r: _copy_penalty(os.path.basename(r["rel"])) + (r["rel"],))
+        best = rows[0]["rel"] if len(rows) == 1 else min(
+            rows, key=lambda r: _copy_penalty(os.path.basename(r["rel"])) + (r["rel"],))["rel"]
         for r in rows:
             db.execute("UPDATE files SET role=? WHERE rel=?",
-                       ("primary" if r["rel"] == best["rel"] else "copy", r["rel"]))
+                       ("primary" if r["rel"] == best else "copy", r["rel"]))
+        # 去重后 papers.filename 可能还挂着已进回收站的副本名 → 换成存活正本的文件名
+        names = {os.path.basename(r["rel"]) for r in rows}
+        fn = db.execute("SELECT filename FROM papers WHERE id=?", (g["paper_id"],)).fetchone()
+        if fn and fn["filename"] not in names:
+            db.execute("UPDATE papers SET filename=? WHERE id=?", (os.path.basename(best), g["paper_id"]))
 
 
 def _papers_with_other_file(db, paper_id: str, rel: str) -> bool:
@@ -643,26 +651,30 @@ def resync_topic(topic: str) -> None:
 def stats() -> dict:
     with connection() as db:
         papers = db.execute("SELECT COUNT(*) c FROM papers").fetchone()["c"]
-        files = db.execute("SELECT COUNT(*) c FROM files").fetchone()["c"]
+        files = db.execute("SELECT COUNT(*) c FROM files WHERE role IN ('primary','copy')").fetchone()["c"]
+        stored = db.execute("SELECT COUNT(*) c FROM files WHERE role='store'").fetchone()["c"]
         dup_groups = db.execute(
-            "SELECT COUNT(*) c FROM (SELECT paper_id FROM files GROUP BY paper_id HAVING COUNT(*)>1)").fetchone()["c"]
+            "SELECT COUNT(*) c FROM (SELECT paper_id FROM files WHERE role IN ('primary','copy') "
+            "GROUP BY paper_id HAVING COUNT(*)>1)").fetchone()["c"]
         topics = db.execute("SELECT COUNT(*) c FROM topics").fetchone()["c"]
         links = db.execute("SELECT COUNT(*) c FROM links WHERE role='secondary'").fetchone()["c"]
         primary = db.execute("SELECT COUNT(*) c FROM links WHERE role='primary'").fetchone()["c"]
-    return {"papers": papers, "files": files, "dup_groups": dup_groups,
+    return {"papers": papers, "files": files, "stored": stored, "dup_groups": dup_groups,
             "topics": topics, "primary_links": primary, "secondary_links": links,
             "db": str(db_path())}
 
 
 def duplicates() -> list[dict]:
-    """同 sha 多份物理文件的分组清单（步骤 2 去重用）。"""
+    """同 sha 多份物理文件的分组清单（步骤 2 去重用；_正本 的 store 行不算）。"""
     with connection() as db:
         groups = db.execute(
-            "SELECT paper_id, COUNT(*) n FROM files GROUP BY paper_id HAVING n>1 ORDER BY n DESC").fetchall()
+            "SELECT paper_id, COUNT(*) n FROM files WHERE role IN ('primary','copy') "
+            "GROUP BY paper_id HAVING n>1 ORDER BY n DESC").fetchall()
         out = []
         for g in groups:
             rows = db.execute(
-                "SELECT rel, role, size FROM files WHERE paper_id=? ORDER BY role='primary' DESC, rel",
+                "SELECT rel, role, size FROM files WHERE paper_id=? AND role IN ('primary','copy') "
+                "ORDER BY role='primary' DESC, rel",
                 (g["paper_id"],)).fetchall()
             out.append({"sha": g["paper_id"][:16], "count": g["n"], "files": [dict(r) for r in rows]})
     return out
