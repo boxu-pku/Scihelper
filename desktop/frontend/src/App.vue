@@ -23,6 +23,7 @@ import Help from "./views/Help.vue"
 import Smart from "./views/Smart.vue"
 import Trash from "./views/Trash.vue"
 import Inbox from "./views/Inbox.vue"
+import Daily from "./views/Daily.vue"
 import MenuBar from "./components/MenuBar.vue"
 import Placeholder from "./components/Placeholder.vue"
 import AIChat from "./components/AIChat.vue"
@@ -32,7 +33,7 @@ import { state, initRouter, refreshData, refreshTasks, syncUi, applyTheme, toggl
 const searchQ = ref("")
 const PdfReader = defineAsyncComponent(() => import("./views/PdfReader.vue"))
 const view = computed(() => state.route.view)
-const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "notes", "feedback", "todofloat", "todoball", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash", "inbox"]
+const known = ["dashboard", "topic", "all", "search", "pool", "workbench", "todos", "notes", "feedback", "todofloat", "todoball", "export", "journal", "docs", "authors", "dupes", "missing", "help", "smart", "trash", "inbox", "daily"]
 const active = computed(() => known.includes(view.value) ? view.value : "")
 const QUICK = [
   { key: "dashboard", label: "总览", hash: "#/dashboard" },
@@ -224,12 +225,13 @@ onMounted(() => {
           <Smart v-else-if="view === 'smart'" />
           <Trash v-else-if="view === 'trash'" />
           <Inbox v-else-if="view === 'inbox'" />
+          <Daily v-else-if="view === 'daily'" />
           <Placeholder v-else :view="view" />
         </template>
         <div v-else class="empty-box">正在加载文献库数据…</div>
       </main>
       <!-- 探索笔记右侧无文献详情可言（2026-10-27 用户反馈白占地方），仅论文相关页显示 -->
-      <DetailPanel v-show="!state.hideNav && !['reader', 'manual', 'journal', 'todos', 'notes', 'feedback', 'help', 'inbox'].includes(view)" />
+      <DetailPanel v-show="!state.hideNav && !['reader', 'manual', 'journal', 'todos', 'notes', 'feedback', 'help', 'inbox', 'daily'].includes(view)" />
     </div>
     <!-- 2026-11-10：全局 AI 对话抽屉（fixed 右侧，不占布局流） -->
     <AIChat />

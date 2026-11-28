@@ -818,17 +818,24 @@ _MUTE_MIN_BAD = 3         # 至少 3 条低相关才开始学「跑偏词」，�
 _MUTE_MIN_HIT = 2         # 候选词要在 ≥2 条低相关标题里出现
 
 
-def mute_words(query: str) -> list:
+def mute_words(query: str, req: str = "") -> list:
     """从池里「你打低分」的条目反推跑偏词（反馈学习）。
 
     只认标题：摘要里的偶然词会误杀。且必须是检索式里没有的词——检索式里有的词是
-    你要的，不能因为某几条低相关就把它封杀掉。"""
+    你要的，不能因为某几条低相关就把它封杀掉。
+    req 给定时只看这条订阅灌进池的条目（池条目用 req 记录来源订阅名），
+    避免 A 订阅的低分条目把 B 订阅的检索式污染掉。"""
     from backend.domain import data as D
     try:
         pool = D.load().get("pool", [])
     except Exception:
         return []
     bad = [e for e in pool if int(e.get("rele") or 0) in (1, 2)]
+    if req:
+        key = str(req).strip().lower()
+        scoped = [e for e in bad if str(e.get("req") or "").strip().lower() in (key, "")]
+        if len(scoped) >= _MUTE_MIN_BAD:      # 该订阅自己的低分样本够用才按订阅过滤
+            bad = scoped
     if len(bad) < _MUTE_MIN_BAD:
         return []
     terms = {t.lower() for t in re.split(r"\s+", str(query or "")) if len(t) >= 2}
@@ -876,24 +883,110 @@ def save_watches(items: list) -> None:
         pass
 
 
-def add_watch(query: str, days: int = 7, name: str = "", source: str = "all",
-              must=None, must_all=None, drop=None, sort: str = "relevance") -> dict:
-    """新建订阅。must/must_all/drop 是词约束（见 _apply_bounds）：
-    must=任一命中、must_all=全部命中、drop=命中即剔。空列表即不启用。
-    sort=cited 走被引数排序（挖经典）；days=0 表示不卡时间窗。"""
-    def _norm(xs):
-        return [str(x).strip()[:40] for x in (xs or []) if str(x).strip()][:8]
-    w = {"id": "w%d" % int(time.time() * 1000), "name": str(name or query)[:40],
-         "query": str(query).strip(), "days": max(0, int(days or 0)),
-         "source": source if source in ("all", "crossref", "arxiv", "epmc", "openalex")
-         else "all",
-         "must": _norm(must), "must_all": _norm(must_all), "drop": _norm(drop),
-         "sort": sort if sort in ("relevance", "cited", "date") else "relevance",
-         "last_run": "", "created": time.strftime("%Y-%m-%d %H:%M")}
+_WATCH_SOURCES = ("all", "crossref", "arxiv", "epmc", "openalex")
+_WATCH_TERM_MAX = 12
+
+
+def _as_terms(xs, limit: int = _WATCH_TERM_MAX) -> list:
+    """词约束统一成 list：界面传逗号/分号/换行分隔的字符串，AI 传 list。"""
+    if isinstance(xs, str):
+        xs = re.split(r"[,，;；\n]+", xs)
+    out = []
+    for x in xs or []:
+        s = str(x).strip().strip('"').strip("'")[:60]
+        if not s:
+            continue
+        if any(s.lower() == o.lower() for o in out):
+            continue
+        out.append(s)
+    return out[:limit]
+
+
+def _norm_watch(w: dict) -> dict:
+    """补齐新字段（旧订阅没有 enabled/limit/topic），不改写磁盘。"""
+    w = dict(w or {})
+    w["must"] = _as_terms(w.get("must"))
+    w["must_all"] = _as_terms(w.get("must_all"))
+    w["drop"] = _as_terms(w.get("drop"))
+    w["enabled"] = bool(w.get("enabled", True))
+    try:
+        w["limit"] = max(1, min(30, int(w.get("limit") or 12)))
+    except (TypeError, ValueError):
+        w["limit"] = 12
+    w["topic"] = str(w.get("topic") or "")
+    w["source"] = w.get("source") if w.get("source") in _WATCH_SOURCES else "all"
+    w["sort"] = w.get("sort") if w.get("sort") in ("relevance", "cited", "date") else "relevance"
+    try:
+        w["days"] = max(0, int(w.get("days") or 0))
+    except (TypeError, ValueError):
+        w["days"] = 7
+    return w
+
+
+def upsert_watch(patch: dict) -> dict:
+    """新建或修改订阅（每日检索页的主入口；AI 工具的 add_watch 也走这里）。
+
+    patch 里出现哪些字段就改哪些；不带 id 即新建。query 必填（新建时）。
+    topic 是「范围锚点」：绑定库内某个主题后，前端"从文献库学习范围"就按
+    该主题的简介/论文标题提词，而不是全库泛泛提词。"""
     items = watches()
-    items.append(w)
+    wid = str(patch.get("id") or "").strip()
+    base = {}
+    if wid:
+        base = next((w for w in items if str(w.get("id") or "") == wid), {})
+        if not base:
+            raise ValueError("订阅不存在：%s" % wid)
+    w = _norm_watch(base)
+    was_new = not base
+    if was_new:
+        w = {"id": "w%d" % int(time.time() * 1000), "name": "", "query": "", "days": 7,
+             "source": "all", "must": [], "must_all": [], "drop": [], "sort": "relevance",
+             "last_run": "", "created": time.strftime("%Y-%m-%d %H:%M"), "enabled": True,
+             "limit": 12, "topic": ""}
+
+    if "query" in patch or was_new:
+        q = str(patch.get("query") or "").strip()
+        if not q:
+            raise ValueError("检索式不能为空（英文关键词最准，如 shock Hugoniot sound velocity）")
+        w["query"] = q[:300]
+    if "name" in patch or was_new:
+        w["name"] = (str(patch.get("name") or "").strip() or w["query"])[:60]
+    if "days" in patch:
+        w["days"] = max(0, min(3650, int(patch.get("days") or 0)))
+    if "source" in patch:
+        w["source"] = patch.get("source") if patch.get("source") in _WATCH_SOURCES else "all"
+    if "sort" in patch:
+        w["sort"] = patch.get("sort") if patch.get("sort") in ("relevance", "cited", "date") else "relevance"
+    if "limit" in patch:
+        w["limit"] = max(1, min(30, int(patch.get("limit") or 12)))
+    for k in ("must", "must_all", "drop"):
+        if k in patch:
+            w[k] = _as_terms(patch.get(k))
+    if "enabled" in patch:
+        w["enabled"] = bool(patch.get("enabled"))
+    if "topic" in patch:
+        t = str(patch.get("topic") or "").strip()
+        if t:
+            from backend.domain import catalog
+            if t not in catalog.topic_dirs():
+                raise ValueError("文献库里没有这个主题：%s" % t)
+        w["topic"] = t
+
+    if was_new:
+        items.append(w)
+    else:
+        items = [w if str(x.get("id") or "") == w["id"] else x for x in items]
     save_watches(items)
     return w
+
+
+def add_watch(query: str, days: int = 7, name: str = "", source: str = "all",
+              must=None, must_all=None, drop=None, sort: str = "relevance") -> dict:
+    """新建订阅（AI 工具层入口）。字段语义见 _apply_bounds：
+    must=任一命中、must_all=全部命中、drop=命中即剔。days=0 表示不卡时间窗。"""
+    return upsert_watch({"query": query, "days": days, "name": name or query,
+                         "source": source, "must": must, "must_all": must_all,
+                         "drop": drop, "sort": sort})
 
 
 def remove_watch(wid: str) -> bool:
@@ -905,7 +998,49 @@ def remove_watch(wid: str) -> bool:
     return True
 
 
-def run_watch(w: dict, limit: int = 12) -> dict:
+def _norm_title(t: str) -> str:
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", str(t or "").lower())
+
+
+def _library_index() -> dict:
+    """库里已有的 DOI / arXiv / 标题（规范化后），用于把候选去重。
+
+    2026-11-29 用户报"每日检索没有过滤掉已入库的"：Crossref 的 DOI 与库里
+    记录能精确对上的直接剔；没 DOI 的中文/预印本按标题规范化比对。"""
+    from backend.domain import catalog
+    with catalog.connection() as db:
+        rows = db.execute("SELECT doi, arxiv, title, filename FROM papers").fetchall()
+    dois, arx, titles = set(), set(), set()
+    for r in rows:
+        d = str(r["doi"] or "").strip().lower()
+        if d:
+            dois.add(d.replace("https://doi.org/", ""))
+        a = str(r["arxiv"] or "").strip().lower()
+        if a:
+            arx.add(a.replace("arxiv:", ""))
+        for t in (r["title"], r["filename"]):
+            n = _norm_title(t)
+            if len(n) >= 8:
+                titles.add(n)
+    return {"doi": dois, "arxiv": arx, "title": titles}
+
+
+def _filter_library(recs: list, idx: dict) -> tuple:
+    """剔除已入库候选；返回 (保留, 剔除数, 剔除样本标题)。"""
+    keep, dropped = [], []
+    for r in recs:
+        doi = str(r.get("doi") or "").strip().lower().replace("https://doi.org/", "")
+        aid = str(r.get("arxiv") or "").strip().lower().replace("arxiv:", "")
+        title = _norm_title(r.get("title"))
+        if (doi and doi in idx["doi"]) or (aid and aid in idx["arxiv"]) or \
+                (title and title in idx["title"]):
+            dropped.append(str(r.get("title") or "")[:80])
+            continue
+        keep.append(r)
+    return keep, len(dropped), dropped[:5]
+
+
+def run_watch(w: dict, limit: int = None) -> dict:
     """跑一条订阅：返回 {watch, records, error}，并更新 last_run。
 
     四个源**并发**打（2026-11-24，0.9.7）：串行时 Europe PMC 一次 20 秒超时就能把
@@ -915,6 +1050,7 @@ def run_watch(w: dict, limit: int = 12) -> dict:
     src = w.get("source") or "all"
     days = w.get("days") or 7
     sort = w.get("sort") or "relevance"
+    limit = max(1, min(30, int(limit or w.get("limit") or 12)))
     steps = [("crossref", lambda: crossref_search(w["query"], days=days, limit=limit,
                                                   sort=sort)),
              ("arxiv", lambda: arxiv_search(w["query"], limit=max(3, limit // 3),
@@ -955,16 +1091,25 @@ def run_watch(w: dict, limit: int = 12) -> dict:
     if pre and not uniq:
         err = (err + "；" if err else "") + "必要词约束过严，%d 条候选全被滤掉" % pre
     # 反馈学习：你在池里把这些条目的同类标题打过 1–2 分，就把反复出现的跑偏词剔掉
-    muted = w.get("mute") if isinstance(w.get("mute"), list) else mute_words(w["query"])
+    muted = (w.get("mute") if isinstance(w.get("mute"), list)
+             else mute_words(w["query"], req=w.get("name") or w.get("query")))
     uniq = _apply_mute(uniq, muted)
+    # 已入库去重（2026-11-29）：DOI/arXiv/标题任一命中库内记录即剔除，不再灌池
+    lib_n, lib_sample = 0, []
+    try:
+        uniq, lib_n, lib_sample = _filter_library(uniq, _library_index())
+    except Exception:      # 库不可读（还没建库）不影响检索本身
+        lib_n, lib_sample = 0, []
     w["last_run"] = time.strftime("%Y-%m-%d %H:%M")
-    return {"watch": w, "records": uniq[:limit], "error": err, "muted": muted}
+    return {"watch": w, "records": uniq[:limit], "error": err, "muted": muted,
+            "in_library": lib_n, "in_library_sample": lib_sample}
 
 
 def due_watches() -> list:
-    """今天还没跑过的订阅（本地日期）。"""
+    """今天还没跑过、且处于启用状态的订阅（本地日期）。"""
     today = time.strftime("%Y-%m-%d")
-    return [w for w in watches() if not str(w.get("last_run") or "").startswith(today)]
+    return [_norm_watch(w) for w in watches()
+            if w.get("enabled", True) and not str(w.get("last_run") or "").startswith(today)]
 
 
 def search_requests() -> list:
@@ -1048,6 +1193,39 @@ def digest_dir():
     return d
 
 
+def _render_watch_section(r: dict) -> list:
+    """单条订阅在报告里的正文（run_daily 与手动单跑共用）。"""
+    w, recs = r["watch"], r["records"]
+    lines = ["## %s（%s，窗口 %s 天）" % (w.get("name"), w.get("query"), w.get("days"))]
+    if r["error"] and not recs:
+        lines += ["检索失败：%s" % r["error"], ""]
+        return lines
+    if not recs:
+        lines += ["_没有新条目_", ""]
+        return lines
+    if r["error"]:                      # 单源抽风不该把整条订阅的结果吞掉
+        lines += ["_（部分源失败：%s）_" % r["error"], ""]
+    if r.get("in_library"):
+        lines += ["_（已按文献库去重剔除 %d 条已有文献）_" % r["in_library"], ""]
+    for i, x in enumerate(recs, 1):
+        src = {"arxiv": "arXiv", "epmc": "Europe PMC", "openalex": "OpenAlex"}.get(
+            x.get("source") or "", "Crossref")
+        cite = ("被引 %s" % x["cites"]) if x.get("cites") else ""
+        meta = " · ".join([b for b in (str(x.get("year") or ""), _venue(x),
+                                       cite, src) if b])
+        lines.append("%d. **%s**" % (i, x.get("title") or ""))
+        if meta:
+            lines.append("   %s" % meta)
+        if x.get("authors"):
+            lines.append("   作者：%s" % x["authors"])
+        if x.get("doi"):
+            lines.append("   DOI：`%s`" % x["doi"])
+        elif x.get("arxiv"):
+            lines.append("   arXiv：`%s`" % x["arxiv"])
+    lines.append("")
+    return lines
+
+
 def render_digest(results: list) -> str:
     """把一次订阅汇总渲染成 markdown（也直接写进库，便于日后检索/回看）。"""
     today = time.strftime("%Y-%m-%d")
@@ -1057,36 +1235,8 @@ def render_digest(results: list) -> str:
              "> 看中的点标题开原文；要全文就让 AI「下这篇」，按开放获取取，付费墙不碰。", ""]
     total = 0
     for r in results:
-        w, recs = r["watch"], r["records"]
-        total += len(recs)
-        lines.append("## %s（%s，窗口 %s 天）" % (w.get("name"), w.get("query"), w.get("days")))
-        if r["error"] and not recs:
-            lines.append("检索失败：%s" % r["error"])
-            lines.append("")
-            continue
-        if not recs:
-            lines.append("_没有新条目_")
-            lines.append("")
-            continue
-        if r["error"]:                      # 单源抽风不该把整条订阅的结果吞掉
-            lines.append("_（部分源失败：%s）_" % r["error"])
-            lines.append("")
-        for i, x in enumerate(recs, 1):
-            src = {"arxiv": "arXiv", "epmc": "Europe PMC", "openalex": "OpenAlex"}.get(
-                x.get("source") or "", "Crossref")
-            cite = ("被引 %s" % x["cites"]) if x.get("cites") else ""
-            meta = " · ".join([b for b in (str(x.get("year") or ""), _venue(x),
-                                           cite, src) if b])
-            lines.append("%d. **%s**" % (i, x.get("title") or ""))
-            if meta:
-                lines.append("   %s" % meta)
-            if x.get("authors"):
-                lines.append("   作者：%s" % x["authors"])
-            if x.get("doi"):
-                lines.append("   DOI：`%s`" % x["doi"])
-            elif x.get("arxiv"):
-                lines.append("   arXiv：`%s`" % x["arxiv"])
-        lines.append("")
+        total += len(r["records"])
+        lines += _render_watch_section(r)
     lines.append("---")
     lines.append("本次共 %d 条候选。" % total)
     return "\n".join(lines)
@@ -1100,7 +1250,7 @@ def run_daily(force: bool = False) -> dict:
     ② 速记面板里 kind=search 的「检索需求」——旧版就是靠它驱动，写完放下即可。
     不 force 时当天已跑过就直报"今天跑过了"，不会重复打接口——Crossref/Unpaywall
     都是公共池，别把人家当免费算力。"""
-    ws = watches()
+    ws = [_norm_watch(w) for w in watches() if w.get("enabled", True)]
     reqs = search_requests()
     auto_reqs = [q for q in reqs if is_query_like(q.get("text"))]
     due = due_watches()
@@ -1124,7 +1274,7 @@ def run_daily(force: bool = False) -> dict:
                 "速记里的作业指令（建主题/整理入库/长期检索线）需要让 AI 读后处理。"}
     results, pool_new = [], 0
     for w in tasks:
-        r = run_watch(w, limit=10)
+        r = run_watch(w, limit=int(w.get("limit") or 10))
         results.append(r)
         pool_new += pool_add(r["records"], query=w["query"], req=w.get("name") or w["query"])
     # run_watch 改的是传入的那个 dict；回写到**全量**列表再落盘，
@@ -1150,3 +1300,371 @@ def run_daily(force: bool = False) -> dict:
         msg += "；另有 %d 条检索需求是作业指令（建主题/整理入库/长期检索线），要 AI 读后处理" % pending
     return {"ok": True, "ran": len(results), "count": n, "pool_added": pool_new,
             "need_ai": pending, "path": str(p), "text": text, "msg": msg}
+
+
+# ================================================================ 范围学习（库内反馈）
+#
+# 用户 2026-11-29 的要求：检索范围不能只靠"关键词自由发散"，要由
+# ①文献库里已有的内容（主题画像）＋②文献池里已经打过的分（反馈）共同约束。
+#
+# 做法（可解释、可撤销，全部落到订阅的 must/drop 字段，跑检索时就是硬闸门）：
+#   正例词：绑定主题的简介/论文标题里"高区分度"的词（TF-IDF 式：本主题常见、
+#           别的主题少见），再叠加池里 ★4–5 或已下载的同源条目标题词。
+#   负例词：池里同源 ★1–2 条目标题里反复出现的跑偏词，再加既有的 mute_words。
+#   已在库：DOI/arXiv/标题命中 library.db 的候选在 run_watch 里直接剔除。
+#
+# 只提英文词：Crossref/arXiv/Europe PMC 都是英文索引，把中文词塞进 must 会全灭。
+
+_SCOPE_STOP = set("""
+a an the of and or in on at to for from by with without within into onto over under
+is are was were be been being this that these those it its their our we you they he she
+as such than then thus there here which who whom whose what when where how why not no
+can could may might must should will would do does did done have has had having
+study studies studied research paper article results result analysis approach method
+methods methodology new novel high low higher lower large small recent advances review
+overview progress development developments application applications based using used use
+also more most less very well than between among across during after before both each
+other others same different several various many much some any all only first second
+pdf lnk html htm doi https http www dx org com en appendix supplementary supplemental
+fig figs figure figures table tables eq eqs equation section chap chapter vol volume
+pp page pages journal press university springer elsevier wiley aip aps arxiv preprint
+accepted manuscript published online issn isbn received revised available access open
+copyright license creative commons author authors corresponding email abstract keyword
+keywords introduction conclusion conclusions discussion background objective purpose
+experimental experiments numerical simulation simulations supplementary data
+mbar gpa tpa kbar mpa eos nif omega llnl lanl snl sandia luli sasla gekko hera
+measurement measurements condition conditions multi role dominant
+""".split())
+
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9\-]{2,}")
+_SCOPE_CACHE = {"key": None, "at": 0.0, "sets": [], "briefs": {}}
+
+
+def _grams(text: str) -> tuple:
+    """英文一元词 + 二元短语（短语更能锁住意图，如 sound velocity、shock hugoniot）。"""
+    words = [w.lower().strip("-") for w in _WORD_RE.findall(text or "")]
+    uni = [w for w in words if len(w) >= 4 and w not in _SCOPE_STOP]
+    bi = []
+    for a, b in zip(words, words[1:]):
+        if a == b:
+            continue
+        if len(a) >= 3 and len(b) >= 3 and a not in _SCOPE_STOP and b not in _SCOPE_STOP:
+            bi.append(a + " " + b)
+    return uni, bi
+
+
+_EN_QUOTE_RE = re.compile(r'"([^"\n]{10,300})"')
+
+
+def _brief_english(text: str) -> str:
+    """只取内容简介里被英文引号包住的论文标题——正文是中文，混着文件名/DOI/页眉，
+    直接提词会得到 pdf、lnk、mbar 这类垃圾。"""
+    return "\n".join(_EN_QUOTE_RE.findall(text or ""))
+
+
+def _scope_title(t: str) -> str:
+    """去掉「Bausch 2026 - 」作者年前缀与 .pdf 后缀，避免把作者名/扩展名当关键词。
+    注意别叫 _clean_title：那是 Crossref 解析用的（要处理 list 输入），重名会把它覆盖掉。"""
+    t = re.sub(r"\.pdf$", "", str(t or ""), flags=re.I)
+    return re.sub(r"^[A-Za-z\u4e00-\u9fff'’\-]+\s+\d{4}\s*[-—–]\s*", "", t).strip()
+
+
+def _scope_corpus(topic: str) -> str:
+    from backend.domain import catalog
+    text = catalog.read_brief(topic) or ""
+    try:
+        prim = catalog.topic_papers(topic).get("primary", [])
+    except Exception:
+        prim = []
+    titles = "\n".join(_scope_title(p.get("title") or p.get("filename") or "") for p in prim)
+    return "%s\n%s\n%s" % (topic.replace("_", " "), _brief_english(text), titles)
+
+
+def _topic_sets() -> tuple:
+    """(各主题词集合, 主题简介缓存)。60 秒缓存，避免每次点开订阅都重新扫 27 份简介。"""
+    from backend.domain import catalog
+    topics = catalog.topic_dirs()
+    key = (str(config.library_root()), len(topics), time.time() // 60)
+    if _SCOPE_CACHE["key"] == key:
+        return _SCOPE_CACHE["sets"], _SCOPE_CACHE["briefs"]
+    sets, briefs = [], {}
+    for t in topics:
+        txt = _scope_corpus(t)      # 英文引号标题 + 主题名 + 论文标题
+        briefs[t] = txt
+        uni, bi = _grams(txt)
+        sets.append(set(uni) | set(bi))
+    _SCOPE_CACHE.update({"key": key, "at": time.time(), "sets": sets, "briefs": briefs})
+    return sets, briefs
+
+
+def _pool_for_watch(w: dict) -> list:
+    """池里属于这条订阅的条目：req 精确对上订阅名/检索式；或池条目主题=订阅绑定主题；
+    老条目没有 req 的，只在标题命中检索式实词时算进来。"""
+    from backend.domain import data as D
+    try:
+        pool = D.load().get("pool", [])
+    except Exception:
+        return []
+    names = {str(w.get("name") or "").strip().lower(),
+             str(w.get("query") or "").strip().lower()} - {""}
+    topic = str(w.get("topic") or "")
+    qterms = [t.lower() for t in re.split(r"\s+", str(w.get("query") or ""))
+              if len(t) >= 4 and t.lower() not in _STOP]
+    out = []
+    for e in pool:
+        rq = str(e.get("req") or "").strip().lower()
+        if rq and rq in names:
+            out.append(e)
+        elif topic and str(e.get("theme") or "") == topic:
+            out.append(e)
+        elif not rq and qterms and any(t in str(e.get("title") or "").lower() for t in qterms):
+            out.append(e)
+    return out
+
+
+def scope_suggest(wid: str) -> dict:
+    """给一条订阅算「按库内已有反馈该收/该放」的词表（只建议，不自动保存）。"""
+    from backend.domain import catalog
+    w = next((_norm_watch(x) for x in watches() if str(x.get("id") or "") == wid), None)
+    if not w:
+        raise ValueError("订阅不存在：%s" % wid)
+    topic = w.get("topic") or ""
+    topics = catalog.topic_dirs()
+    bound = bool(topic and topic in topics)
+    query_low = str(w.get("query") or "").lower()
+
+    prim, counts, df, sets = [], {}, {}, []
+    if bound:
+        sets, _ = _topic_sets()
+        corpus = _scope_corpus(topic)
+        try:
+            prim = catalog.topic_papers(topic).get("primary", [])
+        except Exception:
+            prim = []
+        uni, bi = _grams(corpus)
+        for t in uni:
+            counts[t] = counts.get(t, 0) + 1
+        for t in bi:
+            counts[t] = counts.get(t, 0) + 1
+        for t in counts:
+            df[t] = sum(1 for s in sets if t in s)
+    n_topics = max(1, len(sets))
+
+    def _score(term, tf):
+        idf = __import__("math").log((n_topics + 2) / (df.get(term, 0) + 0.5))
+        boost = 2.2 if " " in term else 1.0
+        return max(0.0, (1.0 + __import__("math").log(tf)) * idf * boost)
+
+    pos, neg = {}, {}
+
+    def _bump(d, term, weight, sample="", kind="", side="pos"):
+        if not term or len(term) < 4 or term in _SCOPE_STOP:
+            return
+        if term in query_low:
+            return
+        it = d.setdefault(term, {"score": 0.0, "pos": 0, "neg": 0, "lib": 0,
+                                 "samples": [], "kind": kind or ("phrase" if " " in term else "word")})
+        it["score"] += weight
+        it[side] = it.get(side, 0) + 1
+        if sample and sample not in it["samples"] and len(it["samples"]) < 2:
+            it["samples"].append(sample)
+
+    # ① 主题画像（只取高区分度：出现在 ≤1/3 的主题里）
+    for term, tf in counts.items():
+        if tf < 2:
+            continue
+        if sets and df.get(term, 0) > max(3, n_topics // 3):
+            continue
+        sc = _score(term, tf)
+        if sc < 1.5:
+            continue
+        sample = ""
+        for p in prim:
+            hay = (_scope_title(p.get("title") or "") + " " +
+                   str(p.get("filename") or "")).lower()
+            if term in hay:
+                sample = _scope_title(p.get("title") or "")[:100]
+                break
+        _bump(pos, term, sc, sample)
+
+    # ② 池内反馈：★4–5 / 已下载 = 正例；★1–2 = 负例
+    pool = _pool_for_watch(w)
+    for e in pool:
+        title = str(e.get("title") or "")
+        try:
+            rele = int(e.get("rele") or 0)
+        except (TypeError, ValueError):
+            rele = 0
+        dl = str(e.get("status") or "") == "downloaded"
+        if rele >= 4 or dl:
+            weight = 1.2 if rele >= 5 else (1.0 if rele >= 4 else 0.8)
+            for t in _grams(title)[0]:
+                _bump(pos, t, weight, title[:100], side="pos")
+        elif rele in (1, 2):
+            weight = 1.0 if rele == 1 else 0.8
+            for t in _grams(title)[0]:
+                _bump(neg, t, weight, title[:100], side="neg")
+
+    # ③ 既有的跑偏词学习（同订阅的低分标题）
+    muted = [t.lower() for t in mute_words(w.get("query") or "",
+                                           req=w.get("name") or w.get("query"))]
+    for t in muted:
+        _bump(neg, t, 1.0, side="neg")
+
+    def _top(d, k):
+        items = []
+        for term, it in d.items():
+            # 一个词如果既在正例又常出现在负例，交给用户判断，但正例里先不推荐
+            if k == "positive" and term in neg:
+                continue
+            if k == "positive" and bound and term not in counts:
+                continue      # 绑定了主题：池里的词只能在主题画像词表内加权，不能另起炉灶
+            if k == "positive" and it["pos"] < 2 and term not in counts:
+                continue      # 池里只有单条好评的孤词不进建议（噪声太大）
+            if k == "negative" and it["neg"] < 2 and term not in muted:
+                continue
+            items.append({"term": term, "score": round(it["score"], 2),
+                          "pos": it["pos"], "neg": it["neg"], "library": it["lib"],
+                          "kind": it["kind"], "samples": it["samples"]})
+        items.sort(key=lambda x: (-x["score"], x["term"]))
+        return items[:14 if k == "positive" else 10]
+
+    return {
+        "ok": True, "watch": w, "topic": topic,
+        "topic_papers": len(prim),
+        "topic_bound": bool(topic and topic in topics),
+        "topics_total": len(topics),
+        "positive": _top(pos, "positive"),
+        "negative": _top(neg, "negative"),
+        "current": {"must": w["must"], "must_all": w["must_all"], "drop": w["drop"]},
+        "pool": {"matched": len(pool),
+                 "good": sum(1 for e in pool if int(e.get("rele") or 0) >= 4
+                             or str(e.get("status") or "") == "downloaded"),
+                 "bad": sum(1 for e in pool if int(e.get("rele") or 0) in (1, 2))},
+        "library_papers": 0 if not topic else len(prim),
+    }
+
+
+def apply_scope(wid: str, positive=None, negative=None, replace: bool = False) -> dict:
+    """把勾选的正/负例词并入订阅的 must/drop（默认合并；replace=True 覆盖）。"""
+    w = next((_norm_watch(x) for x in watches() if str(x.get("id") or "") == wid), None)
+    if not w:
+        raise ValueError("订阅不存在：%s" % wid)
+    p = _as_terms(positive) if positive is not None else ([] if replace else w["must"])
+    n = _as_terms(negative) if negative is not None else ([] if replace else w["drop"])
+    if replace:
+        return upsert_watch({"id": wid, "must": p, "drop": n})
+    merged_must = _as_terms(w["must"] + p)
+    merged_drop = _as_terms(w["drop"] + n)
+    return upsert_watch({"id": wid, "must": merged_must, "drop": merged_drop})
+
+
+def _upsert_report_section(r: dict) -> str:
+    """手动单跑：把这条订阅的段落写进今天的报告（同名段落替换，其他订阅不动）。"""
+    w = r["watch"]
+    p = digest_dir() / (time.strftime("%Y-%m-%d") + ".md")
+    if p.is_file():
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+    if not text.strip():
+        text = render_digest([])
+    lines = text.splitlines()
+    sec = _render_watch_section(r)
+    prefix = "## %s（" % (w.get("name") or "")
+    start = next((i for i, l in enumerate(lines) if l.startswith(prefix)), None)
+    if start is not None:
+        end = len(lines)
+        for j in range(start + 1, len(lines)):
+            if lines[j].startswith("## ") or lines[j].strip() == "---":
+                end = j
+                break
+        lines = lines[:start] + sec + lines[end:]
+    else:
+        footer = next((i for i, l in enumerate(lines) if l.strip() == "---"), len(lines))
+        lines = lines[:footer] + [""] + sec + lines[footer:]
+    text = "\n".join(lines)
+    count = len(re.findall(r"^\d+\. \*\*", text, re.M))
+    if re.search(r"^---\n本次共", text, re.M):
+        text = re.sub(r"^---\n本次共 \d+ 条候选。", "---\n本次共 %d 条候选。" % count,
+                      text, flags=re.M)
+    else:
+        text += "\n---\n本次共 %d 条候选。" % count
+    p.write_text(text, encoding="utf-8")
+    return str(p)
+
+
+def run_one(wid: str) -> dict:
+    """手动「立即检索」一条订阅：跑、灌池、更新当天报告、回写 last_run。"""
+    items = watches()
+    w = next((_norm_watch(x) for x in items if str(x.get("id") or "") == wid), None)
+    if not w:
+        raise ValueError("订阅不存在：%s" % wid)
+    r = run_watch(w)
+    added = pool_add(r["records"], query=w["query"], req=w.get("name") or w["query"])
+    report = _upsert_report_section(r)
+    items = [dict(x, last_run=r["watch"].get("last_run")) if str(x.get("id") or "") == wid else x
+             for x in items]
+    save_watches(items)
+    return {"ok": True, "watch": r["watch"], "records": r["records"], "error": r["error"],
+            "muted": r["muted"], "in_library": r["in_library"], "pool_added": added,
+            "path": report,
+            "msg": "「%s」检索完毕：%d 条新候选（已入库剔除 %d 条，新入池 %d 条）" % (
+                w["name"], len(r["records"]), r["in_library"], added)}
+
+
+def digest_for(day: str = "") -> dict:
+    """读某天报告（默认今天）；day 必须 YYYY-MM-DD。"""
+    day = (day or time.strftime("%Y-%m-%d")).strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+        raise ValueError("日期格式应为 YYYY-MM-DD")
+    p = digest_dir() / (day + ".md")
+    out = {"day": day, "path": str(p), "exists": p.is_file(), "text": "",
+           "chars": 0, "mtime": ""}
+    if p.is_file():
+        try:
+            out["text"] = p.read_text(encoding="utf-8")
+            out["chars"] = len(out["text"])
+            out["mtime"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))
+        except OSError as ex:
+            out["text"] = "读取失败：%s" % ex
+    return out
+
+
+def overview() -> dict:
+    """每日检索页首屏：订阅清单 + 今天跑没跑 + 池反馈计数 + 最近报告。"""
+    from backend.domain import data as D
+    today = time.strftime("%Y-%m-%d")
+    ws = [_norm_watch(w) for w in watches()]
+    due = [w for w in ws if w["enabled"] and not str(w.get("last_run") or "").startswith(today)]
+    dg = digest_for(today)
+    try:
+        pool = D.load().get("pool", [])
+    except Exception:
+        pool = []
+    live = [e for e in pool if not e.get("archived")]
+    return {
+        "ok": True, "today": today, "watches": ws, "due": len(due),
+        "enabled": sum(1 for w in ws if w["enabled"]),
+        "digest": {"exists": dg["exists"], "chars": dg["chars"], "mtime": dg["mtime"],
+                   "path": dg["path"], "day": today},
+        "pool": {
+            "total": len(live),
+            "pending": sum(1 for e in live if int(e.get("rele") or 0) == 0
+                           and str(e.get("status") or "") != "downloaded"),
+            "good": sum(1 for e in live if int(e.get("rele") or 0) >= 3),
+            "low": sum(1 for e in live if int(e.get("rele") or 0) in (1, 2)),
+            "downloaded": sum(1 for e in live if str(e.get("status") or "") == "downloaded"),
+        },
+        "library_papers": _library_count(),
+    }
+
+
+def _library_count() -> int:
+    try:
+        from backend.domain import catalog
+        with catalog.connection() as db:
+            return int(db.execute("SELECT COUNT(*) FROM papers").fetchone()[0])
+    except Exception:
+        return 0

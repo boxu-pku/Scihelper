@@ -1,6 +1,18 @@
 <script setup>
-import { computed } from "vue"
+import { computed, onMounted, ref } from "vue"
 import { state, nav } from "../store"
+import { apiGet } from "../api"
+
+const litDue = ref(0)
+const litCount = ref(0)
+onMounted(async () => {
+  try {
+    const o = await apiGet("/api/literature/overview")
+    litDue.value = o.due || 0
+    litCount.value = (o.watches || []).length
+    state.litDue = litDue.value
+  } catch { /* 后端未起时不显示 */ }
+})
 
 const d = computed(() => state.data || {})
 const topics = computed(() => d.value.topics || [])
@@ -41,6 +53,17 @@ const topTopics = computed(() =>
       </div>
     </div>
 
+    <a class="card daily-entry" href="#/daily">
+      <span class="de-icon">🔎</span>
+      <span class="de-main">
+        <b>每日检索</b>
+        <span class="muted small">订阅新文献、按库内已有反馈控制范围（{{ litCount }} 条订阅）</span>
+      </span>
+      <span class="chip amber" v-if="litDue">今天还有 {{ litDue }} 条没跑</span>
+      <span class="chip green" v-else-if="litCount">今天已跑完</span>
+      <span class="de-go">打开 →</span>
+    </a>
+
     <div class="dash-cols">
       <div class="card dash-box">
         <div class="box-title">主题速览</div>
@@ -71,6 +94,15 @@ const topTopics = computed(() =>
 .page-title { font-size: 21px; margin-bottom: 16px; }
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
 .stat-card { padding: 16px 18px; }
+.daily-entry {
+  display: flex; align-items: center; gap: 12px; padding: 13px 18px;
+  margin-bottom: 16px; text-decoration: none; color: var(--text);
+}
+.daily-entry:hover { border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
+.de-icon { font-size: 20px; }
+.de-main { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.de-main b { font-size: 14px; }
+.de-go { color: var(--primary); font-size: 13px; }
 .sc-value { font-size: 30px; font-weight: 700; color: var(--primary); line-height: 1.2; }
 .sc-label { font-size: 13px; margin-top: 2px; }
 .sc-hint { font-size: 11.5px; }

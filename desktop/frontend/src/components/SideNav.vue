@@ -8,6 +8,7 @@ defineProps({ active: String })
 // 文献收件箱计数（独立轻接口；Inbox 页操作时也会更新 state.inboxCnt）
 onMounted(async () => {
   try { state.inboxCnt = (await apiGet("/api/inbox")).count || 0 } catch { /* 后端未起 */ }
+  try { state.litDue = (await apiGet("/api/literature/overview")).due || 0 } catch { /* 后端未起 */ }
 })
 
 const allTopics = computed(() => (state.data?.topics || []))
@@ -112,6 +113,7 @@ async function move(t, dir) {
         <a class="nav-item" :class="{ on: active === 'smart' && state.route.id === 'reviewed' }" href="#/smart/reviewed">✅ 已复盘 <span class="cnt">{{ smartCnt.reviewed }}</span></a>
         <a class="nav-item" :class="{ on: active === 'trash' }" href="#/trash">🗑 回收站 <span class="cnt">{{ state.data?.trash_count || 0 }}</span></a>
         <a class="nav-item" :class="{ on: active === 'inbox' }" href="#/inbox">📫 文献收件箱 <span class="cnt" v-if="state.inboxCnt">{{ state.inboxCnt }}</span></a>
+        <a class="nav-item" :class="{ on: active === 'daily' }" href="#/daily">🔎 每日检索 <span class="cnt" v-if="state.litDue" :title="state.litDue + ' 条订阅今天还没跑'">{{ state.litDue }}</span></a>
       </template>
     </div>
 

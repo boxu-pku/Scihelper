@@ -10,9 +10,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import config
-from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn, ai, reader, catalog
+from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn, ai, reader, catalog, literature
 
-app = FastAPI(title="科研通", version="0.9.22")
+app = FastAPI(title="科研通", version="0.9.23")
 
 app.include_router(api_get.router)
 app.include_router(api_post.router)
@@ -24,6 +24,7 @@ app.include_router(inbox.router)   # 文献收件箱（2026-11-01）
 app.include_router(rn.router)      # ResearchNotebook 嵌入服务（2026-11-02）
 app.include_router(ai.router)      # AI 梳理与 API 配置（2026-11-09）
 app.include_router(catalog.router) # 目录库：多主题归属＋交叉引用（2026-11-28）
+app.include_router(literature.router)  # 每日检索：订阅编辑＋范围学习＋立即检索（2026-11-29）
 
 
 @app.get("/health")

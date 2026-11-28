@@ -29,6 +29,7 @@ export const state = reactive({
   ui: {},             // 后端 userdata.ui 整包（syncUi 拉取；jlCollapsed 等）
   tasks: null,        // /api/tasks 手动待办（2026-10-27 待办页重制）
   dueAlert: 0,         // 未完成到期（今天+逾期）数：顶栏徽标 + 提醒横幅
+  litDue: 0,           // 每日检索今天还没跑的订阅数（2026-11-29 侧栏徽标）
   hideNav: false,      // 沉浸编辑信号（2026-10-27）：编辑器全宽时收起两侧栏
   fullpage: false,     // 整页沉浸（2026-11-02 探索笔记 RN 模式）：顶栏/侧栏/详情全部收起
   cites: { doi: [], suggest: [], loaded: false },   // 2026-11-04：DOI 精确引用边 + 建议边（/api/cites 懒加载）
