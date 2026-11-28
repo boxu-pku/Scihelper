@@ -39,6 +39,9 @@ CROSS_BEGIN = "<!-- auto:crossref:begin -->"
 CROSS_END = "<!-- auto:crossref:end -->"
 CROSS_TITLE = "## 交叉引用（其它主题，同一文件不重复存放）"
 SKIP_DIRS = {"_待分类", "_主题回收站", STORE_DIR}
+ROOT_INDEX_NAME = "已下载文献总索引.md"
+INDEX_BEGIN = "<!-- auto:index:begin -->"
+INDEX_END = "<!-- auto:index:end -->"
 
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -603,6 +606,67 @@ def render_all(*, apply: bool = True) -> list[dict]:
     return [render_topic(t, apply=apply) for t in topic_dirs()]
 
 
+INDEX_TITLE = "## 跨主题交叉引用（同一文件只存一份）"
+
+
+def _strip_index(text: str) -> str:
+    """去掉库根索引里上一轮生成的 auto 块（块外的全部人工正文原样保留）。"""
+    i = text.find(INDEX_BEGIN)
+    if i < 0:
+        return text
+    j = text.find(INDEX_END, i)
+    if j < 0:
+        return text[:i]
+    return (text[:i] + text[j + len(INDEX_END):])
+
+
+def render_root_index(*, apply: bool = True) -> dict:
+    """`已下载文献总索引.md` 末尾追加自动交叉引用总表（人工正文逐字不动）。"""
+    fp = root() / ROOT_INDEX_NAME
+    res = {"path": str(fp), "changed": False, "topics": 0, "rows": 0}
+    if not fp.is_file():
+        res["skipped"] = "无库根索引"
+        return res
+    original = fp.read_text(encoding="utf-8", errors="replace")
+    items = []
+    for t in topic_dirs():
+        xs = crossrefs(t)
+        if not xs:
+            continue
+        n_primary = topic_papers(t)["count"]["primary"]
+        items.append((t, n_primary, xs))
+    res["topics"] = len(items)
+    res["rows"] = sum(len(x) for _, _, x in items)
+    if not items:
+        res["skipped"] = "无交叉引用"
+        return res
+    lines = [INDEX_BEGIN, INDEX_TITLE, "",
+             "> 本节由目录库自动生成，勿手改（`catalog_tool.py index --apply`）。"
+             "正本集中在 `文献PDF\\_正本\\`，各主题目录里是硬链接镜像；"
+             "主题内 `内容简介.md` 文末也有同样的清单。", ""]
+    for t, n_primary, xs in items:
+        lines.append(f"### {t}（正本 {n_primary} 篇，跨主题引用 {len(xs)} 篇）")
+        lines.append("")
+        for it in xs:
+            target = it["rel"] if not any(ch in it["rel"] for ch in " ()<>[]") else "<" + it["rel"] + ">"
+            suffix = f" —— {it['note']}" if it["note"] else ""
+            lines.append(f"- [`{it['file']}`]({target}){suffix}")
+        lines.append("")
+    lines.append(INDEX_END)
+    block = "\n".join(lines)
+    base = _strip_index(original).rstrip()
+    text = base + "\n\n" + block + "\n"
+    if text == original:
+        return res
+    res["changed"] = True
+    res["bytes"] = [len(original), len(text)]
+    if apply:
+        tmp = fp.with_name(fp.stem + ".md.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, fp)
+    return res
+
+
 # ================================================================ 查询（给 API / UI）
 
 def topic_papers(topic: str) -> dict:
@@ -642,6 +706,52 @@ def add_secondary(paper_id: str, topic: str, note: str = "") -> bool:
     return True
 
 
+def _store_rel(rel: str, paper_id: str) -> tuple[bool, str]:
+    """把一个 primary 搬到 `_正本/` 并在原路径留硬链接；返回 (成功, 说明)。"""
+    store = pdf_root() / STORE_DIR
+    src = root() / rel
+    if not src.is_file():
+        return False, "missing"
+    store.mkdir(parents=True, exist_ok=True)
+    dst = store / Path(rel).name
+    i = 1
+    while dst.exists():
+        i += 1
+        dst = dst.with_name("%s (%d)%s" % (Path(rel).stem, i, Path(rel).suffix))
+    try:
+        os.replace(src, dst)              # 同卷原子改名，不复制
+    except OSError as err:
+        return False, str(err)
+    try:
+        os.link(dst, src)                 # 原位置硬链接镜像
+    except OSError as err:
+        return False, "link: " + str(err)
+    new_rel = _rel(dst)
+    st = dst.stat()
+    with connection() as db:
+        db.execute("INSERT OR REPLACE INTO files(rel,paper_id,size,mtime,role) "
+                   "VALUES (?,?,?,?, 'store')", (new_rel, paper_id, st.st_size, st.st_mtime))
+        db.execute("UPDATE files SET size=?, mtime=? WHERE rel=?", (st.st_size, st.st_mtime, rel))
+        db.commit()
+    return True, new_rel
+
+
+def store_one(rel: str) -> bool:
+    """新归位的一篇立刻进 `_正本`（AI 梳理/单篇归档后调用，不必等下次启动）。"""
+    try:
+        paper_id = paper_id_of_rel(rel)
+        if not paper_id:
+            return False
+        with connection() as db:
+            if db.execute("SELECT 1 FROM files WHERE paper_id=? AND role='store'",
+                          (paper_id,)).fetchone():
+                return True   # 已经集中过了
+        ok, _ = _store_rel(rel, paper_id)
+        return ok
+    except Exception:
+        return False
+
+
 def store_pending(apply: bool = True) -> dict:
     """步骤 3：把还没进 `_正本/` 的 primary 搬过去，原主题路径留同 inode 硬链接镜像。
 
@@ -649,8 +759,6 @@ def store_pending(apply: bool = True) -> dict:
     返回 {"planned", "moved", "failed": [(rel, err)]}；软件启动时跑一次补齐（被占用
     的文件会留在 failed 里，下次启动再试）。
     """
-    d = pdf_root()
-    store = d / STORE_DIR
     plan = []
     with connection() as db:
         for r in db.execute(
@@ -664,33 +772,11 @@ def store_pending(apply: bool = True) -> dict:
     if not apply:
         return out
     for rel, paper in plan:
-        src = root() / rel
-        if not src.is_file():
-            out["failed"].append((rel, "missing"))
-            continue
-        store.mkdir(parents=True, exist_ok=True)
-        dst = store / Path(rel).name
-        i = 1
-        while dst.exists():
-            i += 1
-            dst = dst.with_name("%s (%d)%s" % (Path(rel).stem, i, Path(rel).suffix))
-        try:
-            os.replace(src, dst)          # 同卷原子改名，不复制
-        except OSError as err:
-            out["failed"].append((rel, str(err)))
-            continue
-        try:
-            os.link(dst, src)             # 原位置硬链接镜像
-        except OSError as err:
-            out["failed"].append((rel, "link: " + str(err)))
-        new_rel = _rel(dst)
-        st = dst.stat()
-        with connection() as db:
-            db.execute("INSERT OR REPLACE INTO files(rel,paper_id,size,mtime,role) "
-                       "VALUES (?,?,?,?, 'store')", (new_rel, paper, st.st_size, st.st_mtime))
-            db.execute("UPDATE files SET size=?, mtime=? WHERE rel=?", (st.st_size, st.st_mtime, rel))
-            db.commit()
-        out["moved"] += 1
+        ok, note = _store_rel(rel, paper)
+        if ok:
+            out["moved"] += 1
+        else:
+            out["failed"].append((rel, note))
     return out
 
 

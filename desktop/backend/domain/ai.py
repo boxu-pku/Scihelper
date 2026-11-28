@@ -638,13 +638,13 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
     _seed_refs(final_pdf, e)
     job["brief"] = bool(brief_md)   # 轻量归位没有加简介节——汇报里要如实说"待补"
 
-    # ⑤b 多主题归属：同一文件不复制，其它主题只登记交叉引用（2026-11-28）
+    # ⑤b 目录库：登记刚归位的文件、多主题只做交叉引用、随即进 _正本（2026-11-28）
     secondaries = _match_secondaries(decision.get("secondary_topics"), topics, topic)
-    if secondaries:
-        try:
-            from backend.domain import catalog
-            catalog.scan()   # 登记刚归位的这个文件（哈希缓存，单文件开销）
-            rel = dest.relative_to(config.library_root()).as_posix()
+    try:
+        from backend.domain import catalog
+        catalog.scan()   # 哈希缓存，单文件开销
+        rel = dest.relative_to(config.library_root()).as_posix()
+        if secondaries:
             paper_id = catalog.paper_id_of_rel(rel)
             done = []
             for t2 in secondaries:
@@ -654,9 +654,11 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
                 else:
                     job["notes"].append("「%s」已有该文献条目，未重复登记" % t2)
             job["secondary"] = done
-            catalog.resync_topic(topic)   # 主主题：解析新追加的简介节
-        except Exception as err:   # 目录库异常不能把一次成功的梳理判失败
-            job["notes"].append("目录库登记失败（文献已归位）：%s" % err)
+        catalog.resync_topic(topic)   # 主主题：解析新追加的简介节
+        catalog.store_one(rel)        # 新文献立刻进 _正本（原路径留硬链接）
+        catalog.render_root_index(apply=True)   # 库根索引的交叉引用总表同步
+    except Exception as err:   # 目录库异常不能把一次成功的梳理判失败
+        job["notes"].append("目录库登记失败（文献已归位）：%s" % err)
 
     # ⑥ 核销收件箱条目（PDF 已挪走，不再删文件）
     inbox.remove(e["id"], delete_file=False)

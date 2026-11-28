@@ -171,6 +171,25 @@ class CatalogTests(unittest.TestCase):
         # 再跑一次：已搬的不重复搬
         r2 = catalog.store_pending(apply=True)
         self.assertEqual(r2["moved"], 0, r2)
+        self.assertEqual(r2["planned"], 0, r2)
+        # 单篇接口幂等：已集中过的再调一次也返回 True，不再动磁盘
+        self.assertTrue(catalog.store_one(rel))
+
+    def test_10_root_index_block_is_idempotent(self):
+        fp = Path(_LIB) / catalog.ROOT_INDEX_NAME
+        fp.write_text("# 已下载文献总索引\n\n人工正文不许动。\n", encoding="utf-8")
+        r1 = catalog.render_root_index(apply=True)
+        self.assertTrue(r1["changed"], r1)
+        text = fp.read_text(encoding="utf-8")
+        self.assertIn(catalog.INDEX_BEGIN, text)
+        self.assertIn(catalog.INDEX_END, text)
+        self.assertIn("人工正文不许动。", text)
+        self.assertIn("跨主题引用", text)
+        r2 = catalog.render_root_index(apply=True)
+        self.assertFalse(r2["changed"], "第二次渲染不该再改文件")
+        # 正文块外的内容逐字不变
+        self.assertEqual(catalog._strip_index(text).rstrip(),
+                         "# 已下载文献总索引\n\n人工正文不许动。")
 
 
 if __name__ == "__main__":

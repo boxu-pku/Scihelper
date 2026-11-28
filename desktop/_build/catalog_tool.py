@@ -57,6 +57,17 @@ def cmd_render(args):
         if r.get("changed") or args.verbose:
             print(("%-24s" % r["topic"]), "changed" if r["changed"] else "same",
                   "crossref=%d" % r["items"], r.get("bytes") or "")
+    root_out = catalog.render_root_index(apply=not args.dry)
+    print("库根索引：%s，主题 %d，行 %d%s" % (
+        "changed" if root_out["changed"] else (root_out.get("skipped") or "same"),
+        root_out["topics"], root_out["rows"], "（dry run）" if args.dry else ""))
+
+
+def cmd_index(args):
+    r = catalog.render_root_index(apply=bool(args.apply))
+    print(r)
+    if args.apply and r["changed"]:
+        print(catalog.stats())
 
 
 def cmd_stats(args):
@@ -179,6 +190,9 @@ def main():
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_render)
     s = sub.add_parser("stats"); s.set_defaults(fn=cmd_stats)
+    s = sub.add_parser("index")
+    s.add_argument("--apply", action="store_true"); s.add_argument("--dry", action="store_true")
+    s.set_defaults(fn=cmd_index)
     s = sub.add_parser("dups"); s.set_defaults(fn=cmd_dups)
     s = sub.add_parser("dedupe")
     s.add_argument("--apply", action="store_true"); s.add_argument("--dry", action="store_true")

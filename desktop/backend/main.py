@@ -82,6 +82,9 @@ def _catalog_store_pending() -> None:
         if r["planned"]:
             print("[catalog] 正本集中：%d 待搬，成功 %d，失败 %d"
                   % (r["planned"], r["moved"], len(r["failed"])))
+        idx = catalog.render_root_index(apply=True)
+        if idx.get("changed"):
+            print("[catalog] 库根索引交叉引用已刷新：%d 主题 / %d 行" % (idx["topics"], idx["rows"]))
     except Exception as ex:
         print("[catalog] 正本集中失败：%s" % ex)
 
