@@ -122,62 +122,19 @@ def cmd_dedupe(args):
 
 
 def cmd_store(args):
-    """正本集中：primary 文件 → 文献PDF/_正本/，原主题目录建硬链接镜像。"""
-    store = catalog.pdf_root() / catalog.STORE_DIR
-    plan = []
-    with catalog.connection() as db:
-        rows = db.execute(
-            "SELECT rel, paper_id FROM files WHERE role='primary' AND paper_id NOT IN "
-            "(SELECT paper_id FROM files WHERE role='store')").fetchall()
-    for r in rows:
-        rel = r["rel"]
-        parts = rel.split("/")
-        if len(parts) < 3 or parts[1] == catalog.STORE_DIR:
-            continue
-        plan.append((rel, r["paper_id"]))
-    print("待搬正本 %d 个" % len(plan))
-    moved, failed = 0, 0
-    for rel, paper in plan:
-        src = catalog.root() / rel
-        dst = store / Path(rel).name
-        if not src.is_file():
-            print("SKIP 缺文件", rel)
-            continue
-        if not args.apply:
-            continue
-        store.mkdir(parents=True, exist_ok=True)
-        i = 1
-        while dst.exists():
-            i += 1
-            dst = dst.with_name("%s (%d)%s" % (Path(rel).stem, i, Path(rel).suffix))
-        # 同卷 os.replace = 原子改名（不复制，不占空间）
-        try:
-            os.replace(src, dst)
-        except OSError as err:
-            print("MOVEFAIL", rel, err)
-            failed += 1
-            continue
-        linked = True
-        try:
-            os.link(dst, src)   # 原位置留硬链接镜像
-        except OSError as err:
-            linked = False
-            print("LINKFAIL", rel, err)
-        new_rel = dst.relative_to(catalog.root()).as_posix()
-        with catalog.connection() as db:
-            st = dst.stat()
-            # 原主题路径仍是 primary（现在它是硬链接镜像，路径不变 → 阅读记录/前端链接都不用改）；
-            # `_正本` 那份单独记 role='store'，不参与去重判定也不进扫描。
-            db.execute("INSERT OR REPLACE INTO files(rel,paper_id,size,mtime,role) VALUES (?,?,?,?, 'store')",
-                       (new_rel, paper, st.st_size, st.st_mtime))
-            db.execute("UPDATE files SET size=?, mtime=? WHERE rel=?", (st.st_size, st.st_mtime, rel))
-            db.commit()
-        # 阅读记录跟随：镜像还在原路径 → attachments.path 不用改（改到 _正本 反而会
-        # 掉出文献索引，因为扫描剪枝跳过 _正本）。只有建链接失败才改指正本。
-        if not linked:
-            _repoint_attachment(rel, new_rel)
-        moved += 1
-    print("已搬 %d 个（镜像保留在原主题目录）" % moved)
+    """正本集中：primary 文件 → 文献PDF/_正本/，原主题目录建硬链接镜像。
+
+    实现在 catalog.store_pending（软件启动时也会自动补齐被占用没搬成的）。
+    """
+    r = catalog.store_pending(apply=bool(args.apply))
+    for rel, err in r["failed"]:
+        print("FAIL", rel, err)
+    if args.apply:
+        print("已搬 %d 个（镜像保留在原主题目录，占用中的 %d 个留待下次启动）"
+              % (r["moved"], len(r["failed"])))
+        print(catalog.stats())
+    else:
+        print("待搬正本 %d 个（dry run）" % r["planned"])
 
 
 def _repoint_attachment(old_rel: str, new_rel: str) -> int:

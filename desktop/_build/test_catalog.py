@@ -143,9 +143,34 @@ class CatalogTests(unittest.TestCase):
 
     def test_08_year_doi_parsers(self):
         self.assertEqual(catalog._year_of('A, "T", J. Chem. Phys. **111**, 10229 (1999)'), "1999")
+        self.assertEqual(catalog._year_of("", "Miller 2007 - OMEGA SOP.pdf"), "2007")
         self.assertEqual(catalog._doi_of("· DOI: 10.1063/5.0349803"), "10.1063/5.0349803")
         self.assertEqual(catalog._strip_crossref(
             "正文\n\n" + catalog.CROSS_BEGIN + "\n- x\n" + catalog.CROSS_END + "\n"), "正文\n")
+
+    def test_09_store_keeps_topic_path_as_hardlink(self):
+        rel = "文献PDF/01_波与冲击波/Mölder 2016 - 曲激波理论.pdf"
+        fp = Path(_LIB) / rel
+        before = fp.read_bytes()
+        r = catalog.store_pending(apply=True)
+        self.assertGreaterEqual(r["moved"], 1, r)
+        self.assertFalse(r["failed"], r)
+        # 原路径还在，且与 _正本 同 inode（硬链接）
+        self.assertTrue(fp.is_file())
+        stored = Path(_LIB) / "文献PDF" / catalog.STORE_DIR / fp.name
+        self.assertTrue(stored.is_file())
+        self.assertEqual(os.stat(fp).st_ino, os.stat(stored).st_ino)
+        self.assertEqual(fp.read_bytes(), before)
+        # 主档仍认原主题路径（前端链接/阅读记录不用改）；store 行不参与去重
+        with catalog.connection() as db:
+            row = db.execute("SELECT role FROM files WHERE rel=?", (rel,)).fetchone()
+            self.assertEqual(row["role"], "primary")
+            n = db.execute("SELECT COUNT(*) c FROM files WHERE role='store'").fetchone()["c"]
+        self.assertGreaterEqual(n, 1)
+        self.assertEqual(catalog.duplicates()[0]["count"], 2, "副本判定不该把 _正本 的 store 行算进来")
+        # 再跑一次：已搬的不重复搬
+        r2 = catalog.store_pending(apply=True)
+        self.assertEqual(r2["moved"], 0, r2)
 
 
 if __name__ == "__main__":

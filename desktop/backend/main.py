@@ -71,6 +71,22 @@ def desktop_show() -> JSONResponse:
 
 
 @app.on_event("startup")
+def _catalog_store_pending() -> None:
+    """启动时补齐「正本集中」：上次被占用没搬成的文件，关掉阅读器后再试一次。
+
+    只在有缺口时动磁盘（一次 SELECT），正常情况 0 开销。
+    """
+    try:
+        from backend.domain import catalog
+        r = catalog.store_pending()
+        if r["planned"]:
+            print("[catalog] 正本集中：%d 待搬，成功 %d，失败 %d"
+                  % (r["planned"], r["moved"], len(r["failed"])))
+    except Exception as ex:
+        print("[catalog] 正本集中失败：%s" % ex)
+
+
+@app.on_event("startup")
 def _literature_daily() -> None:
     """启动后跑一次「今天还没跑的文献订阅」（2026-11-24，第 4 期）。
 

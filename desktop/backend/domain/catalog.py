@@ -642,6 +642,58 @@ def add_secondary(paper_id: str, topic: str, note: str = "") -> bool:
     return True
 
 
+def store_pending(apply: bool = True) -> dict:
+    """步骤 3：把还没进 `_正本/` 的 primary 搬过去，原主题路径留同 inode 硬链接镜像。
+
+    路径不变 → 前端链接、`reading.sqlite3` 的 attachments.path 都不用改。
+    返回 {"planned", "moved", "failed": [(rel, err)]}；软件启动时跑一次补齐（被占用
+    的文件会留在 failed 里，下次启动再试）。
+    """
+    d = pdf_root()
+    store = d / STORE_DIR
+    plan = []
+    with connection() as db:
+        for r in db.execute(
+                "SELECT rel, paper_id FROM files WHERE role='primary' AND paper_id NOT IN "
+                "(SELECT paper_id FROM files WHERE role='store')").fetchall():
+            parts = r["rel"].split("/")
+            if len(parts) < 3 or parts[1] == STORE_DIR:
+                continue
+            plan.append((r["rel"], r["paper_id"]))
+    out = {"planned": len(plan), "moved": 0, "failed": []}
+    if not apply:
+        return out
+    for rel, paper in plan:
+        src = root() / rel
+        if not src.is_file():
+            out["failed"].append((rel, "missing"))
+            continue
+        store.mkdir(parents=True, exist_ok=True)
+        dst = store / Path(rel).name
+        i = 1
+        while dst.exists():
+            i += 1
+            dst = dst.with_name("%s (%d)%s" % (Path(rel).stem, i, Path(rel).suffix))
+        try:
+            os.replace(src, dst)          # 同卷原子改名，不复制
+        except OSError as err:
+            out["failed"].append((rel, str(err)))
+            continue
+        try:
+            os.link(dst, src)             # 原位置硬链接镜像
+        except OSError as err:
+            out["failed"].append((rel, "link: " + str(err)))
+        new_rel = _rel(dst)
+        st = dst.stat()
+        with connection() as db:
+            db.execute("INSERT OR REPLACE INTO files(rel,paper_id,size,mtime,role) "
+                       "VALUES (?,?,?,?, 'store')", (new_rel, paper, st.st_size, st.st_mtime))
+            db.execute("UPDATE files SET size=?, mtime=? WHERE rel=?", (st.st_size, st.st_mtime, rel))
+            db.commit()
+        out["moved"] += 1
+    return out
+
+
 def resync_topic(topic: str) -> None:
     """内容简介被程序追加过 → 重读建链接 + 重写交叉引用块。"""
     ingest_topic(topic)
