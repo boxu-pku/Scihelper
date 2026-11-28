@@ -300,6 +300,48 @@ def attach_pdf(eid, abs_path, enrich=True):
 
 # ------------------------------------------------ 查/改/删
 
+def mark_pending_unlink(file: str) -> None:
+    """登记「已归档、源文件待删」：PDF 被 WPS/阅读器占着时删不掉，先记账。
+
+    不记的话，下次 sync_from_folder 会把残留文件当成新条目再收一遍，形成循环。
+    """
+    with _lock:
+        doc = _load()
+        pl = doc.setdefault("pending_unlink", [])
+        if not any(str(x.get("file") or "") == file for x in pl):
+            pl.append({"file": file, "at": _now()})
+        _save(doc)
+
+
+def retry_unlink() -> int:
+    """尝试删掉待删的残留源文件（占用解除后即成功）；返回删除数。"""
+    d = _inbox_dir()
+    removed = 0
+    with _lock:
+        doc = _load()
+        pl = doc.get("pending_unlink") or []
+        keep = []
+        for x in pl:
+            fn = str(x.get("file") or "")
+            fp = os.path.join(d, fn) if fn else ""
+            if not fn or not os.path.isfile(fp):
+                continue                      # 已删掉或文件不在了：记录作废
+            try:
+                os.remove(fp)
+                removed += 1
+            except OSError:
+                keep.append(x)
+        if keep != pl:
+            doc["pending_unlink"] = keep
+            _save(doc)
+    return removed
+
+
+def pending_unlinks() -> list:
+    with _lock:
+        return [dict(x) for x in (_load().get("pending_unlink") or [])]
+
+
 def sync_from_folder() -> int:
     """目录→索引对账（2026-11-13 用户需求：手动拷进 _文献收件箱/ 的 PDF 也要可见）。
 
@@ -309,9 +351,15 @@ def sync_from_folder() -> int:
     随后单开后台线程逐篇补快速题录（DOI/标题提取＋Crossref，断网静默降级），
     只回填空字段、不覆盖用户已填。返回本次新登记条数；无新文件时近零开销。
     """
+    try:
+        retry_unlink()      # 先试删上次归档时被占用、没删掉的源文件
+    except OSError:
+        pass
     d = _inbox_dir()
     with _lock:
-        known = {str(e.get("file") or "") for e in _load()["entries"]}
+        doc = _load()
+        known = {str(e.get("file") or "") for e in doc["entries"]}
+        pending = {str(x.get("file") or "") for x in (doc.get("pending_unlink") or [])}
         new = []
         try:
             names = sorted(os.listdir(d))
@@ -320,7 +368,7 @@ def sync_from_folder() -> int:
         for fn in names:
             if not fn.lower().endswith(".pdf") or fn.startswith("."):
                 continue
-            if fn in known:
+            if fn in known or fn in pending:
                 continue
             stem = os.path.splitext(fn)[0].replace("_", " ").strip()
             new.append(_add_locked({"source": "folder", "title": stem[:200] or fn}, fn))

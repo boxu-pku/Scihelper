@@ -795,6 +795,27 @@ async def _turn_async(wake: str = "", expect_tools: bool = False, verify: bool =
         return
 
 
+_QUOTA_MARKS = ("使用上限", "余额不足", "额度", "配额", "quota", "insufficient", "rate limit")
+
+
+def _friendly_error(ex: Exception) -> str:
+    """把供应商错误翻成人话：是额度、网络还是配置问题，以及下一步该做什么。
+
+    现场（2026-11-28/29）：用户只看到「API 返回错误：您已达到每周/每月使用上限…」，
+    不知道要充值还是换档案，重启重试仍然失败，于是判断「AI 问答太拉胯」。
+    """
+    s = str(ex)
+    low = s.lower()
+    if any(m in low for m in (m.lower() for m in _QUOTA_MARKS)) or "HTTP 402" in s:
+        return ("%s\n→ 这是账户额度/余额问题，不是软件故障：可在「AI 设置」里加一个备用档案"
+                "（梳理批次遇到额度错误会自动换下一个档案），或给当前 Key 充值后重试。" % s[:300])
+    if "连接失败" in s or "timeout" in low or "timed out" in low or "connection" in low:
+        return ("%s\n→ 网络或网关超时：检查代理/Base URL；也可以把一个本地 Ollama 档案设为备用兜底。" % s[:300])
+    if "空内容" in s or "空回复" in s:
+        return "%s\n→ 模型把额度用在思考上、正文没写出来：换一个非思考型模型，或把 max_tokens 调大后重试。" % s[:300]
+    return s[:300]
+
+
 def _turn(wake: str = "", expect_tools: bool = False, verify: bool = True) -> None:
     """回合入口（后台 daemon 线程）：在线程内建独立事件循环跑 SDK。
 
@@ -812,7 +833,7 @@ def _turn(wake: str = "", expect_tools: bool = False, verify: bool = True) -> No
     except Exception as ex:   # LLM/网络/依赖异常：回合以错误收尾，不得卡死 running
         _state["turn_error"] = str(ex)[:500]
         _append({"role": "assistant", "note": True,
-                 "content": "⚠ 这一轮出错了：%s\n（可重试，或检查「AI 设置」）" % str(ex)[:300]})
+                 "content": "⚠ 这一轮出错了：%s" % _friendly_error(ex)})
     finally:
         with _lock:
             _state["running"] = False

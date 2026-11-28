@@ -70,6 +70,7 @@ class Runtime:
         self._activity = activity          # (text: str) -> None，顶栏/按钮状态
         self.notify = notify               # 梳理批次结束回调（aichat.on_sort_done）
         self.sid = sid                     # 发起回合的会话 id
+        self.tool_runs = 0                 # 本回合已执行的工具数（>0 时禁止换档案重跑）
 
     def stopped(self) -> bool:
         return bool(self._is_stopped())
@@ -115,6 +116,7 @@ async def _exec(ctx, name: str, write: bool, fn, *, cap: int = _RESULT_CAP,
             return "用户拒绝了这次操作"
     rt.check_stop()
     rt.activity("执行 %s…" % name)
+    rt.tool_runs += 1                # 先记数：失败也算「动过」，避免换档案重跑重复执行
     try:
         text = str(await asyncio.to_thread(fn, **kwargs))
         rt.emit({"role": "tool", "name": name, "args": kwargs, "ok": True,
@@ -1082,20 +1084,21 @@ def tool_lines() -> str:
 
 # ================================================================ 模型与回合
 
-def build_model():
-    """按当前激活的厂商档案构造 SDK 模型，返回 (model, client)。
+def build_model(cfg: dict | None = None):
+    """按给定/当前激活档案构造 SDK 模型，返回 (model, client)。
 
     智谱与 DeepSeek 都走 OpenAI 兼容的 chat/completions；智谱的思考开关经
     ModelSettings.extra_body 下发（其它厂商不识别该字段，按原实现只在智谱域下发）。
     client 由调用方在回合结束时关闭——每回合新建，避免长连接残留在 daemon 线程的事件循环里。
     """
-    cfg = config.ai_cfg()
+    cfg = dict(cfg or config.ai_cfg())
     if not (cfg["base_url"] and cfg["model"]):
         raise ValueError("请先在「AI 设置」中配置 Base URL 与模型")
     ai._check_url(cfg["base_url"].rstrip("/") + "/chat/completions", cfg)
     client = AsyncOpenAI(base_url=cfg["base_url"].rstrip("/"),
                          api_key=cfg["api_key"] or "not-needed",
-                         timeout=float(cfg["timeout_s"]))
+                         timeout=float(cfg["timeout_s"]),
+                         max_retries=3)   # 429/5xx/超时由 SDK 指数退避重试，原来默认 2 次太薄
     return OpenAIChatCompletionsModel(model=cfg["model"], openai_client=client), client
 
 
@@ -1143,47 +1146,69 @@ else:  # pragma: no cover
 
 
 async def run_turn(*, instructions: str, input_items: list, runtime: Runtime,
-                   max_turns: int = 40, on_delta=None):
+                   max_turns: int = 40, on_delta=None, cfg_override: dict | None = None):
     """跑一个 agent 回合。返回 RunResult（final_output 是最终回复文本）。
 
     on_delta(kind, text)：流式增量回调，kind 为 "reasoning"（模型思考）或 "content"（正式答复）。
     DeepSeek 默认开思考，SDK 会把 chat/completions 的 reasoning_content 映射成
     response.reasoning_summary_text.delta 事件——不接这一步，用户只看到"思考中…"转圈，
     看不到模型在纠结什么，长回合体感像卡死。
+
+    cfg_override：指定档案（对话主循环用它做额度兜底）；None=当前激活档案。
+    兜底规则（2026-11-29）：主档案额度/限额/网络失败、且本回合**一个工具都没执行**时，
+    自动换下一个已配置档案再跑一次；已执行过工具就不换——重跑会把写操作做两遍。
     """
     if _SDK_ERROR is not None:
         raise RuntimeError("AI 依赖未安装：%s" % _SDK_ERROR)
     if not TOOLS:
         build_tools()
-    cfg = config.ai_cfg()
-    model, client = build_model()
-    try:
-        agent = Agent(name="科研通助手", instructions=instructions, model=model,
-                      model_settings=model_settings(cfg), tools=TOOLS)
-        run_config = RunConfig(tracing_disabled=True, workflow_name="科研通 AI 助手")
-        if on_delta is None:
-            return await Runner.run(agent, input=input_items, context=runtime,
-                                    max_turns=max_turns, hooks=_Hooks(), run_config=run_config)
-        stream = Runner.run_streamed(agent, input=input_items, context=runtime,
-                                     max_turns=max_turns, hooks=_Hooks(), run_config=run_config)
-        async for ev in stream.stream_events():
-            if ev.type != "raw_response_event":
-                continue
-            kind = getattr(ev.data, "type", "")
-            if kind.endswith(".delta"):
-                d = getattr(ev.data, "delta", "")
-                if not d:
-                    continue
-                if "reasoning" in kind:
-                    on_delta("reasoning", d)
-                elif kind == "response.output_text.delta":
-                    on_delta("content", d)
-        return stream            # RunResultStreaming 与 RunResult 同基类，final_output/new_items 都有
-    finally:
+    base = dict(config.ai_cfg(), **(cfg_override or {}))
+    chain = ai._candidates(base)
+    last_ex: Exception | None = None
+    for idx, cfg in enumerate(chain):
+        if idx and runtime.tool_runs:
+            break                      # 已有副作用：绝不换档案重跑
+        model, client = build_model(cfg)
         try:
-            await client.close()
-        except Exception:
-            pass
+            agent = Agent(name="科研通助手", instructions=instructions, model=model,
+                          model_settings=model_settings(cfg), tools=TOOLS)
+            run_config = RunConfig(tracing_disabled=True, workflow_name="科研通 AI 助手")
+            if on_delta is None:
+                return await Runner.run(agent, input=input_items, context=runtime,
+                                        max_turns=max_turns, hooks=_Hooks(), run_config=run_config)
+            stream = Runner.run_streamed(agent, input=input_items, context=runtime,
+                                         max_turns=max_turns, hooks=_Hooks(), run_config=run_config)
+            async for ev in stream.stream_events():
+                if ev.type != "raw_response_event":
+                    continue
+                kind = getattr(ev.data, "type", "")
+                if kind.endswith(".delta"):
+                    d = getattr(ev.data, "delta", "")
+                    if not d:
+                        continue
+                    if "reasoning" in kind:
+                        on_delta("reasoning", d)
+                    elif kind == "response.output_text.delta":
+                        on_delta("content", d)
+            return stream            # RunResultStreaming 与 RunResult 同基类，final_output/new_items 都有
+        except Exception as ex:
+            last_ex = ex
+            if idx + 1 < len(chain) and not runtime.tool_runs and ai._retryable(ex):
+                try:
+                    runtime.emit({"role": "tool", "name": "备用档案", "args": {},
+                                  "ok": True, "say": "主档案不可用",
+                                  "result": "主档案调用失败（%s），已自动切换到备用档案 %s 重试。"
+                                            % (str(ex)[:120], cfg.get("label") or cfg.get("model"))})
+                except Exception:
+                    pass
+                continue
+            raise
+        finally:
+            try:
+                await client.close()
+            except Exception:
+                pass
+    raise last_ex or RuntimeError("AI 调用失败：没有可用档案")
 
 
 __all__ = ["Runtime", "StopRequested", "TOOLS", "TOOL_META", "build_tools", "build_model",

@@ -32,6 +32,11 @@ def api_ai_config_get():
     return lit_json({"ok": True, "cfg": ai.masked_cfg()})
 
 
+@router.get("/api/ai/balance")      # 账户余额/可用性（AI 设置页顶部提示用）
+def api_ai_balance():
+    return lit_json({"ok": True, "balance": ai.balance(), "warning": ai.preflight()})
+
+
 def _ensure_config_idle() -> None:
     """长任务中途不换厂商/凭据，避免同一回合前后请求落到不同服务商。"""
     snap = aichat.snapshot_state()

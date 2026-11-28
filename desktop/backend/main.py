@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from backend import config
 from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn, ai, reader, catalog
 
-app = FastAPI(title="科研通", version="0.9.21")
+app = FastAPI(title="科研通", version="0.9.22")
 
 app.include_router(api_get.router)
 app.include_router(api_post.router)
@@ -87,6 +87,13 @@ def _catalog_store_pending() -> None:
             print("[catalog] 库根索引交叉引用已刷新：%d 主题 / %d 行" % (idx["topics"], idx["rows"]))
     except Exception as ex:
         print("[catalog] 正本集中失败：%s" % ex)
+    try:                       # 梳理时被占用、没删掉的收件箱残留源文件
+        from backend.domain import inbox
+        n = inbox.retry_unlink()
+        if n:
+            print("[inbox] 已清理归档残留源文件 %d 个" % n)
+    except Exception as ex:
+        print("[inbox] 残留源文件清理失败：%s" % ex)
 
 
 @app.on_event("startup")

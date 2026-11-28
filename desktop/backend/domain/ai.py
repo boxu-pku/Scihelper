@@ -15,7 +15,9 @@ allow_local 时额外放行环回，供本地 Ollama），禁重定向（复用 
 from __future__ import annotations
 
 import json
+import hashlib
 import os
+import shutil
 import re
 import threading
 import time
@@ -33,6 +35,8 @@ MASTER_INDEX = "已下载文献总索引.md"
 BRIEF_NAME = "内容简介.md"
 STAGES = ("提取文本", "归类判断", "撰写详解", "归位入库", "完成")
 _OCR_FULL_PAGES = 30      # 扫描版不超过这么多页就整本 OCR；更长的只认开头（够判断是什么书）
+_DIGEST_CHARS = 30000     # 详解输入上限：原 120000 字符一篇就烧掉 6~10 万 token
+_OCR_PAGES = 12           # 长扫描件挑页上限（原 30 页，单篇 OCR 可跑几分钟）
 
 # 梳理批次状态（start_sort 重置；worker 线程逐篇更新；sort_status 快照返回）
 _state: dict = {"running": False, "started": "", "finished": "", "depth": "full",
@@ -96,49 +100,204 @@ def _api_err(ex: urllib.error.HTTPError) -> str:
     return "HTTP %s" % getattr(ex, "code", "?")
 
 
-def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None, thinking=None, require_complete=False,
-         json_mode=False) -> str:
-    """OpenAI 兼容 chat/completions → 助手回复文本。失败抛 RuntimeError/ValueError。
+# ================================================================ 调用韧性（2026-11-29）
+# 现场：整理收件箱时长时间无进展，最后抛「您已达到每周/每月使用上限」。原 chat() 一次
+# 失败就整篇判死，且余额/限额与网络抖动混在同一条 RuntimeError 里，用户不知道该充值、
+# 换档案还是重试。这里分三类处理：额度类 → 立刻换下一个档案（重试同 Key 没意义）；
+# 网络/5xx → 同档案退避重试；配置类（401/404/参数错）→ 直接报，不做无谓重试。
 
-    thinking：None=默认；False=关闭思考（智谱域网关加 thinking.type=disabled，
-    协议/决策类调用提速约一半；其他供应商不识别该字段，仅智谱域下发）。
-    json_mode：DeepSeek 的 JSON Output，仅用于工具决策/归类等 JSON 调用，不用于详解正文。
+_RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
+_QUOTA_MARKS = ("使用上限", "余额不足", "额度", "配额", "quota", "insufficient", "rate limit")
+_TRIES = 3                       # 单档案最多尝试次数（含首次）
+_BACKOFF = (2, 6, 14)            # 退避秒数；有 Retry-After 时取大者（上限 30s）
+_balance_cache: dict = {"at": 0.0, "doc": None}
+
+
+class ApiQuotaError(RuntimeError):
+    """额度/余额类错误：同 Key 重试无用，要换档案或充值。"""
+
+
+class ApiTransientError(RuntimeError):
+    """网络/5xx 类错误：可退避重试，也可换档案兜底。"""
+
+
+def _is_quota(text: str) -> bool:
+    low = str(text or "").lower()
+    return any(m in low for m in _QUOTA_MARKS)
+
+
+def _retryable(ex: Exception) -> bool:
+    """能否换档案/重试：额度、限流、网络、5xx 可以；参数/鉴权/空内容不行。"""
+    if isinstance(ex, (ApiQuotaError, ApiTransientError)):
+        return True
+    s = str(ex)
+    low = s.lower()
+    if "空内容" in s or "格式异常" in s or "凭证" in s or "401" in s or "404" in s:
+        return False
+    return any(m in low for m in (
+        "使用上限", "余额不足", "额度", "配额", "quota", "rate limit", "too many requests",
+        "连接失败", "timeout", "timed out", "connection reset", "http 5", "http 429", "http 502",
+        "http 503", "http 504"))
+
+
+def _retry_after(ex: urllib.error.HTTPError) -> float:
+    try:
+        return min(30.0, max(0.0, float(ex.headers.get("Retry-After") or 0)))
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
+def _candidates(primary_cfg: dict) -> list:
+    """本次调用可用的档案链：激活档案 → 其余已配置档案。
+
+    只回退到「地址+Key+模型都齐」的档案；本地 Ollama 也允许（它不花额度、能兜底
+    网络故障）。回退是尽力而为：备用档案同样失败时，报主档案的原始错误。
     """
-    cfg = config.ai_cfg()
-    if not cfg["base_url"] or not cfg["model"]:
-        raise ValueError("请先在「AI 设置」中配置 Base URL 与模型")
+    out = [dict(primary_cfg, _pid=primary_cfg.get("profile_id") or "active")]
+    try:
+        for p in config.ai_profiles():
+            if p["id"] == primary_cfg.get("profile_id"):
+                continue
+            if not (p.get("base_url") and p.get("model") and p.get("api_key")):
+                continue
+            out.append({"base_url": p["base_url"], "api_key": p["api_key"],
+                        "model": p["model"], "allow_local": p.get("allow_local", False),
+                        "timeout_s": p.get("timeout_s") or primary_cfg.get("timeout_s") or 300,
+                        "profile_id": p["id"], "label": p.get("label") or p.get("vendor") or p["id"],
+                        "_pid": p["id"]})
+    except Exception:
+        pass
+    return out
+
+
+def _post_chat(cfg: dict, payload: dict, timeout: int) -> dict:
+    """一次 chat/completions 请求；HTTP 错误分类后抛出。"""
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     _check_url(url, cfg)
-    payload = {"model": cfg["model"], "messages": messages,
-               "max_tokens": int(max_tokens), "temperature": temperature}
-    if thinking is not None and "open.bigmodel.cn" in cfg["base_url"]:
-        payload["thinking"] = {"type": "enabled" if thinking else "disabled"}
-    if json_mode and "api.deepseek.com" in cfg["base_url"]:
-        payload["response_format"] = {"type": "json_object"}
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers={
         "Authorization": "Bearer " + (cfg["api_key"] or ""),
         "Content-Type": "application/json",
     })
     opener = urllib.request.build_opener(refs._NoRedirect)
     try:
-        with opener.open(req, timeout=int(timeout or cfg["timeout_s"])) as r:
-            doc = json.loads(r.read().decode("utf-8"))
+        with opener.open(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as ex:
-        raise RuntimeError("API 返回错误：%s" % _api_err(ex)) from ex
-    except urllib.error.URLError as ex:
-        raise RuntimeError("连接失败：%s（检查 Base URL / 网络 / 代理）" % ex.reason) from ex
+        text = _api_err(ex)          # 读取 body 后不能再读，先转成字符串
+        if ex.code in (402,) or _is_quota(text):
+            raise ApiQuotaError("额度/余额不足：%s" % text) from ex
+        if ex.code in _RETRY_STATUS:
+            err = ApiTransientError("API 暂时不可用（HTTP %s）：%s" % (ex.code, text))
+            err.retry_after = _retry_after(ex)      # type: ignore[attr-defined]
+            raise err from ex
+        raise RuntimeError("API 返回错误：%s" % text) from ex
+    except (urllib.error.URLError, TimeoutError, OSError) as ex:
+        reason = getattr(ex, "reason", ex)
+        err = ApiTransientError("连接失败：%s（检查 Base URL / 网络 / 代理）" % reason)
+        err.retry_after = 0.0                        # type: ignore[attr-defined]
+        raise err from ex
+
+
+def balance() -> dict:
+    """DeepSeek 余额（60 秒缓存）；其他厂商或无该路由 → {"ok": False}。"""
+    cfg = config.ai_cfg()
+    base = (cfg.get("base_url") or "").rstrip("/")
+    if "api.deepseek.com" not in base or not cfg.get("api_key"):
+        return {"ok": False, "reason": "当前档案不支持余额查询"}
+    if time.time() - _balance_cache["at"] < 60 and _balance_cache["doc"]:
+        return _balance_cache["doc"]
+    url = base.replace("/v1", "") + "/user/balance"
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + cfg["api_key"]})
     try:
-        choice = doc["choices"][0]
-        content = choice["message"]["content"]
-    except (KeyError, IndexError, TypeError) as ex:
-        raise RuntimeError("API 响应格式异常（缺少 choices[0].message.content）") from ex
-    if require_complete and (not isinstance(content, str) or choice.get("finish_reason") in ("length", "content_filter")):
-        raise RuntimeError("模型没有返回完整译文，请缩短选段或更换模型后重试")
-    if not str(content or "").strip():
-        # 思考型模型（glm-5.3 等）思考也计入 max_tokens：预算太小会被思考占满、content 为空
-        raise RuntimeError("API 返回了空内容（若模型为思考型，请把该调用点 max_tokens 调大；"
-                           "测试连接已按 512 token 预留）")
-    return str(content)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            doc = json.loads(r.read().decode("utf-8"))
+        info = (doc.get("balance_infos") or [{}])[0]
+        out = {"ok": True, "available": bool(doc.get("is_available")),
+               "balance": float(info.get("total_balance") or 0),
+               "currency": info.get("currency") or "CNY", "at": _now()}
+    except Exception as ex:
+        out = {"ok": False, "reason": str(ex)[:200]}
+    _balance_cache.update(at=time.time(), doc=out)
+    return out
+
+
+def preflight() -> str:
+    """批次开跑前的余额预警文本；正常返回空串。"""
+    b = balance()
+    if not b.get("ok"):
+        return ""
+    if b.get("available") is False:
+        return "账户当前不可用（余额清零或被停用），梳理会在第一篇就失败——请先充值。"
+    if b.get("balance", 0) < 2:
+        return "DeepSeek 余额仅剩 %s %s，完整梳理每篇约 0.1~0.3 元，余额不足会中途报「使用上限/余额不足」。" % (
+            b.get("balance"), b.get("currency"))
+    if b.get("balance", 0) < 5:
+        return "DeepSeek 余额 %s %s，够 10~30 篇；大批量前建议先充值，避免跑到一半断。" % (
+            b.get("balance"), b.get("currency"))
+    return ""
+
+
+def chat(messages, *, max_tokens=4096, temperature=0.3, timeout=None, thinking=None, require_complete=False,
+         json_mode=False, on_fallback=None) -> str:
+    """OpenAI 兼容 chat/completions → 助手回复文本。失败抛 RuntimeError/ValueError。
+
+    thinking：None=默认；False=关闭思考（智谱域网关加 thinking.type=disabled，
+    协议/决策类调用提速约一半；其他供应商不识别该字段，仅智谱域下发）。
+    json_mode：DeepSeek 的 JSON Output，仅用于工具决策/归类等 JSON 调用，不用于详解正文。
+    on_fallback(label)：主档案额度/网络失败、改用备用档案时回调（写进 job 备注）。
+    """
+    primary = config.ai_cfg()
+    if not primary["base_url"] or not primary["model"]:
+        raise ValueError("请先在「AI 设置」中配置 Base URL 与模型")
+    chain = _candidates(primary)
+    last_err: Exception | None = None
+    for ci, cfg in enumerate(chain):
+        if ci > 0:
+            try:
+                if on_fallback:
+                    on_fallback("%s（%s）" % (cfg.get("label") or cfg["model"], cfg.get("model") or ""))
+            except Exception:
+                pass
+        payload = {"model": cfg["model"], "messages": messages,
+                   "max_tokens": int(max_tokens), "temperature": temperature}
+        if thinking is not None and "open.bigmodel.cn" in cfg["base_url"]:
+            payload["thinking"] = {"type": "enabled" if thinking else "disabled"}
+        if json_mode and "api.deepseek.com" in cfg["base_url"]:
+            payload["response_format"] = {"type": "json_object"}
+        tmo = int(timeout or cfg.get("timeout_s") or 300)
+        for attempt in range(_TRIES):
+            try:
+                doc = _post_chat(cfg, payload, tmo)
+                break
+            except ApiQuotaError as ex:      # 账户级问题：重试无意义，换档案
+                last_err = ex
+                doc = None
+                break
+            except ApiTransientError as ex:  # 网络/5xx/429：退避重试同一档案
+                last_err = ex
+                if attempt == _TRIES - 1:
+                    doc = None
+                    break
+                wait = max(_BACKOFF[attempt], float(getattr(ex, "retry_after", 0) or 0))
+                time.sleep(wait)
+        if doc is None:
+            continue
+        try:
+            choice = doc["choices"][0]
+            content = choice["message"]["content"]
+        except (KeyError, IndexError, TypeError) as ex:
+            raise RuntimeError("API 响应格式异常（缺少 choices[0].message.content）") from ex
+        if require_complete and (not isinstance(content, str) or choice.get("finish_reason") in ("length", "content_filter")):
+            raise RuntimeError("模型没有返回完整译文，请缩短选段或更换模型后重试")
+        if not str(content or "").strip():
+            # 思考型模型（glm-5.3 等）思考也计入 max_tokens：预算太小会被思考占满、content 为空
+            raise RuntimeError("API 返回了空内容（若模型为思考型，请把该调用点 max_tokens 调大；"
+                               "测试连接已按 512 token 预留）")
+        return str(content)
+    if isinstance(last_err, ApiQuotaError):
+        raise ApiQuotaError("%s\n（已尝试 %d 个档案。请充值/换一个还有额度的 Key，或在「AI 设置」停用该档案；"
+                            "批次里其余篇目会照常继续。）" % (str(last_err)[:300], len(chain)))
+    raise RuntimeError(str(last_err or "API 调用失败")[:400])
 
 
 def list_models() -> list:
@@ -508,12 +667,174 @@ def _digest_prompt(e: dict, full_text: str, pdf_name: str, digest_name: str, ocr
     ]
 
 
+def _digest_chars() -> int:
+    """详解输入字符上限（config [ai] digest_chars，默认 30000；0=不截断）。"""
+    try:
+        n = int(config.ai_cfg().get("digest_chars") or _DIGEST_CHARS)
+    except (TypeError, ValueError):
+        n = _DIGEST_CHARS
+    return max(0, min(120000, n))
+
+
+def _ocr_pages() -> int:
+    """长扫描件挑页上限（config [ai] ocr_pages，默认 12；上限 40）。"""
+    try:
+        n = int(config.ai_cfg().get("ocr_pages") or _OCR_PAGES)
+    except (TypeError, ValueError):
+        n = _OCR_PAGES
+    return max(4, min(40, n))
+
+
+def _digest_excerpt(text: str, limit: int | None = None) -> str:
+    """按「头 65% / 中 15% / 尾 20%」截取正文，保留摘要、方法与结论，砍中间推导。
+
+    原实现直接把 full_text[:120000] 全塞给模型：一篇 40 页论文就是 6~10 万 token，
+    既贵（一篇可烧掉几毛到一块）又慢（单次请求可能撞 300s 超时），也是「每周/每月
+    使用上限」被迅速打满的主因。头段含题名/摘要，尾段含结论与参考文献起点，信息密度最高。
+    """
+    limit = _digest_chars() if limit is None else limit
+    if not limit or len(text) <= limit:
+        return text
+    head_n = int(limit * 0.65)
+    mid_n = int(limit * 0.15)
+    tail_n = max(0, limit - head_n - mid_n)
+    mid_start = max(head_n, (len(text) // 2) - mid_n // 2)
+    tail_start = max(mid_start + mid_n, len(text) - tail_n)
+    parts = [
+        text[:head_n],
+        "\n\n……（中段略，原文 %d 字符）……\n\n" % len(text),
+        text[mid_start:mid_start + mid_n],
+        "\n\n……（略）……\n\n",
+        text[tail_start:],
+    ]
+    return "".join(p for p in parts if p)
+
+
+def _draft_dir() -> Path:
+    return Path(str(config.data_dir())) / "ai_drafts"
+
+
+def _draft_key(src: str) -> str:
+    """文件指纹：名字+大小+mtime。内容换过就重跑，没换过就复用草稿。"""
+    try:
+        st = os.stat(src)
+        raw = "%s|%d|%d" % (os.path.basename(src), st.st_size, int(st.st_mtime_ns))
+    except OSError:
+        raw = os.path.basename(src)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_draft(key: str) -> dict | None:
+    fp = _draft_dir() / (key + ".json")
+    try:
+        return json.loads(fp.read_text(encoding="utf-8")) if fp.is_file() else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _save_draft(key: str, doc: dict) -> None:
+    try:
+        d = _draft_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / (key + ".json")).write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _drop_draft(key: str) -> None:
+    try:
+        (_draft_dir() / (key + ".json")).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _is_locked(path: str) -> bool:
+    """能否以读写方式打开：被 WPS/阅读器占用时 Windows 会拒绝。
+
+    提前判锁的意义：模型调用要 1~2 分钟、要花钱，等写完详解才在「归位入库」
+    撞 WinError 32，用户只看到「整理很久最后失败」。锁住就立刻说清楚。
+    """
+    try:
+        with open(path, "rb+"):
+            return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _move_retry(src: str, dest: Path, job: dict, waits=(1.0, 3.0, 6.0)) -> None:
+    """挪 PDF，遇 Windows 文件占用退避重试。
+
+    现场（2026-11-29）：详解写完、阶段走到「归位入库」才弹
+    「[WinError 32] 另一个程序正在使用此文件」——WPS/阅读器/资源管理器的预览缩略图
+    都会短暂持有句柄；一次失败就整篇判死，前面几十秒的模型调用全白费。
+    """
+    last: Exception | None = None
+    for i, wait in enumerate((0.0,) + tuple(waits)):
+        if wait:
+            time.sleep(wait)
+        try:
+            os.replace(src, str(dest))
+            return
+        except OSError as ex:       # WinError 32/5：被占用；其它错误照样重试后抛
+            last = ex
+            job["notes"].append("PDF 被占用，第 %d 次重试…" % i) if i else None
+    raise ValueError("PDF 正被其它程序占用（WPS、PDF 阅读器、资源管理器预览或杀软扫描）："
+                     "详解已存草稿，关闭占用程序后重试本篇不会重复调用模型。原始错误：%s"
+                     % str(last)[:160])
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _archive_pdf(src: str, dest: Path, job: dict) -> str:
+    """把收件箱 PDF 归位：优先原子改名；被占用则「复制归档＋源文件延后删」。
+
+    现场（WPS 的 PDF 预览/索引进程长期持有句柄）：改名必失败，但读与复制仍允许
+    （实测 9.7 MB 论文 copy2 成功、os.remove 报 WinError 32）。一直等到用户关软件
+    不是办法——先把正本落到主题目录、登记完好，残留源文件记入 pending_unlink，
+    占用解除后由 sync_from_folder / 启动钩子自动删掉。
+    返回 "move" | "copy"。
+    """
+    try:
+        _move_retry(src, dest, job)
+        return "move"
+    except ValueError as err:
+        try:
+            shutil.copy2(src, dest)
+            if os.path.getsize(str(dest)) != os.path.getsize(src) or \
+                    _sha256(src) != _sha256(str(dest)):
+                raise OSError("复制的 PDF 与源文件校验不一致")
+        except Exception:
+            try:
+                os.remove(str(dest))
+            except OSError:
+                pass
+            raise err
+        job["notes"].append("PDF 被其它程序占用：已复制归档，源文件待占用解除后自动删除")
+        try:
+            inbox.mark_pending_unlink(os.path.basename(src))
+        except OSError:
+            pass
+        try:
+            os.remove(src)
+        except OSError:
+            pass
+        return "copy"
+
+
 def _read_scanned(rel: str, src: str, job: dict) -> tuple:
     """无文本层 PDF 的兜底读取（2026-11-23）：此前一律判"软件无法通读，请手动归类"，
     扫描版教材/讲义永远卡在收件箱。先用系统 OCR 识别页图，识别不出再退回"仅凭题录"。
 
     返回 (source_kind, pages, full_text)，source_kind：ocr=识别出可用文本 | meta=仅题录。
-    不超过 _OCR_FULL_PAGES 页的整本识别；更长的只认前 12 页＋中间、末页各 1 页
+    不超过 ocr_pages 页的整本识别；更长的只认前 min(8,页数) 页＋中间、末页各 1 页
     （够判断是什么书），并标 job["partial"]——没通读就不装通读，调用方不写详解。"""
     import fitz
     from backend.domain import pdfocr, pdftext as _pt
@@ -527,14 +848,16 @@ def _read_scanned(rel: str, src: str, job: dict) -> tuple:
         raise
     except Exception as ex:
         raise ValueError("PDF 无法打开（文件可能已损坏）: %s" % ex)
-    idx = list(range(n)) if n <= _OCR_FULL_PAGES else sorted(set(list(range(12)) + [n // 2, n - 1]))
+    cap = _ocr_pages()
+    head = min(8, n)
+    idx = list(range(n)) if n <= cap else sorted(set(list(range(head)) + [n // 2, n - 1]))
     got = pdfocr.ocr_pages(src, idx) if n else {}
     pages = _pt.merge_pages(rel, src, got) if got else []
     text = "\n\n".join(p for p in pages if p).strip()
     if len(text) < 40:       # 一页标题/版权页通常只有几十字符——够判断"这是什么"就算识别成功
         job["notes"].append("扫描版：没有文本层，OCR 也未识别出内容——仅凭题录归位")
         return "meta", pages, text
-    partial = n > _OCR_FULL_PAGES
+    partial = n > cap
     job["partial"] = partial
     job["notes"].append("扫描版：已 OCR 识别 %d/%d 页%s" % (
         len(got), n, "（长文档只认了开头，未通读）" if partial else ""))
@@ -555,6 +878,9 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
         raise ValueError("收件箱文件路径非法")
     if not os.path.isfile(src):
         raise ValueError("收件箱里的 PDF 不存在: " + e["file"])
+    if _is_locked(src):
+        job["notes"].append("PDF 正被其它程序占用（WPS/阅读器/预览服务）：将改用复制方式归档，"
+                            "源文件在占用解除后自动清理")
     rel = inbox.INBOX_REL + "/" + e["file"]
     pages = _pt.load_cached(rel, src) or []
     full_text = "\n\n".join(p for p in pages if p).strip()
@@ -562,32 +888,52 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
     if len(full_text) < 400:
         source_kind, pages, full_text = _read_scanned(rel, src, job)
 
-    # ② 归类判断
+    # ② 归类判断（上次归位失败留下的草稿可直接复用，省一次完整模型调用）
     job["stage"] = STAGES[1]
-    head_text = full_text[:20000] if source_kind != "meta" else (
-        "（扫描版：没有文本层，OCR 也没识别出内容。请仅依据上面的题录、文件名与用户主题提示判断主题；"
-        "pdf_name/digest_name 用题录或文件名里的信息命名，index_row 题录缺失的项跳过，不要编造内容。）")
-    decision = _ask_json(_classify_prompt(e, criteria, head_text),
-                         max_tokens=6000, temperature=0.2)
     topics = inbox.topic_dirs() + ["_待分类"]
-    topic = _match_topic(str(decision.get("topic") or ""), topics, e.get("hint") or "")
-    pdf_name = inbox._safe_name(decision.get("pdf_name") or "")
-    digest_name = _safe_md_name(decision.get("digest_name") or "")
-    index_row = str(decision.get("index_row") or "").strip()[:600] or _fallback_index_row(e)
-    reason = str(decision.get("reason") or "").strip()[:400]
-    suggest = str(decision.get("suggest_new_topic") or "").strip()[:80]
+    key = _draft_key(src)
+    draft = _load_draft(key) if depth == "full" else None
+    if draft and draft.get("digest_md"):
+        job["notes"].append("复用上次草稿（归位曾失败），本次不再调用模型")
+        topic = _match_topic(str(draft.get("topic") or ""),
+                             topics, e.get("hint") or "")
+        pdf_name = inbox._safe_name(draft.get("pdf_name") or "")
+        digest_name = _safe_md_name(draft.get("digest_name") or "")
+        index_row = draft.get("index_row") or _fallback_index_row(e)
+        reason = str(draft.get("reason") or "")
+        suggest = str(draft.get("suggest") or "")
+        digest_md, brief_md = draft.get("digest_md") or "", draft.get("brief_md") or ""
+        decision = {"secondary_topics": draft.get("secondaries") or []}
+        job.update(topic=topic, pdf_name=pdf_name, digest_name=digest_name,
+                   reason=reason, suggest_new_topic=suggest, detail_chars=len(digest_md))
+    else:
+        head_text = full_text[:20000] if source_kind != "meta" else (
+            "（扫描版：没有文本层，OCR 也没识别出内容。请仅依据上面的题录、文件名与用户主题提示判断主题；"
+            "pdf_name/digest_name 用题录或文件名里的信息命名，index_row 题录缺失的项跳过，不要编造内容。）")
+        decision = _ask_json(_classify_prompt(e, criteria, head_text),
+                             max_tokens=6000, temperature=0.2)
+        topic = _match_topic(str(decision.get("topic") or ""), topics, e.get("hint") or "")
+        pdf_name = inbox._safe_name(decision.get("pdf_name") or "")
+        digest_name = _safe_md_name(decision.get("digest_name") or "")
+        index_row = str(decision.get("index_row") or "").strip()[:600] or _fallback_index_row(e)
+        reason = str(decision.get("reason") or "").strip()[:400]
+        suggest = str(decision.get("suggest_new_topic") or "").strip()[:80]
+        job.update(topic=topic, pdf_name=pdf_name, digest_name=digest_name,
+                   reason=reason, suggest_new_topic=suggest)
 
     # ③ 撰写详解 + 内容简介节（完整模式）。没通读就不写详解：扫描件只在整本
     #    识别且文本量够时才写；长扫描件/仅题录的一律跳过并在备注里说明
-    digest_md, brief_md = "", ""
+    digest_md = "" if not draft else (draft.get("digest_md") or "")
+    brief_md = "" if not draft else (draft.get("brief_md") or "")
     can_digest = source_kind == "text" or (
         source_kind == "ocr" and not job.get("partial") and len(full_text) >= 6000)
-    if depth == "full" and not can_digest:
+    if depth == "full" and not can_digest and not digest_md:
         job["notes"].append("可读文本不足（扫描版），未写详解——仅归位登记，简介如实标注")
-    if depth == "full" and can_digest:
+    if depth == "full" and can_digest and not digest_md:
         job["stage"] = STAGES[2]
-        out = chat(_digest_prompt(e, full_text[:120000], pdf_name, digest_name, ocr=(source_kind == "ocr")),
-                   max_tokens=16000, temperature=0.4)
+        out = chat(_digest_prompt(e, _digest_excerpt(full_text), pdf_name, digest_name, ocr=(source_kind == "ocr")),
+                   max_tokens=16000, temperature=0.4,
+                   on_fallback=lambda lab: job["notes"].append("详解调用改用备用档案：%s" % lab))
         parts = out.split("===CONTENT_BRIEF===")
         digest_md = _strip_md_fence(parts[0])
         brief_md = _strip_md_fence(parts[1]) if len(parts) > 1 and parts[1].strip() else ""
@@ -605,13 +951,20 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
             "（扫描版，无可提取文本，未通读）" if source_kind == "meta"
             else "（扫描版，正文经 OCR 识别，未写详解）", reason or "")
 
+    # ③.5 落草稿：模型调用已花钱，先存盘再挪文件——挪不动也不至于白跑一遍
+    if depth == "full" and (digest_md or brief_md):
+        _save_draft(key, {"topic": topic, "pdf_name": pdf_name, "digest_name": digest_name,
+                          "index_row": index_row, "reason": reason, "suggest": suggest,
+                          "secondaries": decision.get("secondary_topics") or [],
+                          "digest_md": digest_md, "brief_md": brief_md, "at": _now()})
+
     # ④ 归位入库（挪 PDF + 写详解）
     job["stage"] = STAGES[3]
     topic_dir = Path(str(config.library_root())) / "文献PDF" / topic
     if not topic_dir.is_dir():
         raise ValueError("主题文件夹不存在: " + topic)
     dest = _dedupe_dest(topic, pdf_name)
-    Path(src).replace(dest)
+    job["archive"] = _archive_pdf(src, dest, job)
     final_pdf = dest.name
     final_digest = ""
     if digest_md:
@@ -662,6 +1015,7 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
 
     # ⑥ 核销收件箱条目（PDF 已挪走，不再删文件）
     inbox.remove(e["id"], delete_file=False)
+    _drop_draft(key)      # 归位成功，草稿作废
     job.update(ok=True, stage=STAGES[4], topic=topic, pdf_name=final_pdf,
                digest_name=final_digest, reason=reason, suggest_new_topic=suggest,
                detail_chars=len(digest_md), source=source_kind)
@@ -706,7 +1060,7 @@ def start_sort(eids=None, depth: str = "full", hints=None, light_ids=None, notif
                 raise ValueError("light_ids 里有不在本批的条目: %s" % eid)
         now = _now()
         _state.update(running=True, started=now, finished="", depth=depth,
-                      total=len(entries), done=0,
+                      total=len(entries), done=0, preflight="",
                       jobs=[{"id": e["id"], "title": e.get("title") or e.get("file") or "",
                              "file": e.get("file") or "", "stage": "排队中", "ok": None,
                              "error": "", "topic": "", "pdf_name": "", "digest_name": "",
@@ -721,6 +1075,14 @@ def start_sort(eids=None, depth: str = "full", hints=None, light_ids=None, notif
 def _worker(entries: list, depth: str, notify=None, sid: str = "", light=None) -> None:
     light = light or set()
     try:
+        try:                      # 批次开跑前查一次余额：不足就写在每张卡片的备注里
+            warn = preflight()
+            _state["preflight"] = warn
+            if warn:
+                for j in _state["jobs"]:
+                    j["notes"].append("余额预警：" + warn)
+        except Exception:
+            pass
         criteria = _topic_criteria()
         for i, e in enumerate(entries):
             job = _state["jobs"][i]

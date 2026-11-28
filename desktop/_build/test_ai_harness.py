@@ -523,6 +523,43 @@ class SortPipelineTests(_Base):
         self.assertFalse(st["running"])
         return st, got
 
+    def test_move_locked_keeps_draft_and_retry_skips_llm(self):
+        """归档彻底失败（连复制都不行）：详解落草稿；重试只挪文件，不再调模型。"""
+        eid = _put("p_lock.pdf", _FIX / "paper_text.pdf")
+        with mock.patch.object(ai, "_archive_pdf", side_effect=ValueError("PDF 正被其它程序占用")):
+            st, _ = self._run([eid], "full")
+        job = st["jobs"][0]
+        self.assertFalse(job["ok"])
+        self.assertIn("占用", job["error"])
+        self.assertEqual(job["topic"], "01_冲击波方法")          # 决策已回填到卡片
+        drafts = list(ai._draft_dir().glob("*.json"))
+        self.assertEqual(len(drafts), 1)
+        with mock.patch.object(ai, "chat", side_effect=AssertionError("命中草稿后不应再调模型")):
+            st2, _ = self._run([eid], "full")
+        job2 = st2["jobs"][0]
+        self.assertTrue(job2["ok"], job2.get("error"))
+        self.assertTrue(any("复用上次草稿" in n for n in job2["notes"]))
+        self.assertTrue((self.lib / "文献PDF" / job2["topic"] / job2["pdf_name"]).is_file())
+        self.assertEqual(list(ai._draft_dir().glob("*.json")), [])
+
+    def test_locked_pdf_archived_by_copy_then_source_pending(self):
+        """只读占用（WPS 预览）：复制归档成功，源文件残留记入 pending_unlink，不再重复收件。"""
+        eid = _put("p_copy.pdf", _FIX / "paper_text.pdf")
+        with mock.patch.object(ai, "_move_retry", side_effect=ValueError("占用")), \
+                mock.patch.object(ai.os, "remove", side_effect=PermissionError("locked")):
+            st, _ = self._run([eid], "full")
+        job = st["jobs"][0]
+        self.assertTrue(job["ok"], job.get("error"))
+        self.assertEqual(job["archive"], "copy")
+        self.assertTrue(any("复制归档" in n for n in job["notes"]))
+        self.assertTrue((_inbox() / "p_copy.pdf").exists())          # 源文件删不掉
+        doc = json.loads((_inbox() / "_索引.json").read_text(encoding="utf-8"))
+        self.assertIn("p_copy.pdf", [x["file"] for x in doc.get("pending_unlink") or []])
+        # 解锁后的第一次对账：既不重复收件，也顺手把残留源文件删掉
+        self.assertEqual(inbox.sync_from_folder(), 0)
+        self.assertFalse((_inbox() / "p_copy.pdf").exists())
+        self.assertEqual(inbox.pending_unlinks(), [])
+
     def test_text_paper_full_sort(self):
         eid = _put("p_text.pdf", _FIX / "paper_text.pdf")
         st, got = self._run([eid], "full")
@@ -597,7 +634,7 @@ class SortPipelineTests(_Base):
         self.assertEqual(job["source"], "ocr")
         self.assertTrue(job["partial"])
         self.assertEqual(job["detail_chars"], 0)
-        self.assertEqual(len(m.call_args[0][1]), 14)             # 长文档只认开头/中间/末页
+        self.assertEqual(len(m.call_args[0][1]), 10)             # 长文档只认开头 8 页＋中间、末页
         self.assertEqual(m.call_args[0][1][:1] + m.call_args[0][1][-2:], [0, 17, 34])
         brief = (self.lib / "文献PDF" / job["topic"] / _BRIEF).read_text(encoding="utf-8")
         self.assertIn("OCR 识别，未写详解", brief)

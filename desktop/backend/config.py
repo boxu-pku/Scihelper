@@ -190,6 +190,8 @@ AI_DEFAULTS = {
     "allow_local": False,      # 仅放行环回（127.0.0.1/::1，如本地 Ollama），其余内网仍拒
     "timeout_s": 300,
     "default_depth": "full",   # full=完整梳理（详解+登记） | light=轻量（归类挪文件+登记索引）
+    "digest_chars": 30000,     # 详解输入上限（字符）：0=不截断；原硬编码 120000 一篇烧 6~10 万 token
+    "ocr_pages": 12,           # 长扫描件挑页上限：页数 ≤ 该值整本识别，否则首/中/尾抽样
 }
 
 # 厂商≠连接配置：智谱 Coding 与按量付费是两个 profile，但界面都归到“智谱 GLM”。
@@ -300,13 +302,20 @@ def ai_cfg() -> dict:
     a = _load_toml().get("ai", {})
     catalog = _read_ai_catalog()
     cfg = dict(AI_DEFAULTS)
-    for k in ("base_url", "api_key", "model", "allow_local", "timeout_s"):
+    for k in ("base_url", "api_key", "model", "allow_local", "timeout_s",
+              "digest_chars", "ocr_pages"):
         if k in a and not catalog["profiles"]:
             cfg[k] = a[k]
     active = next((p for p in catalog["profiles"] if p["id"] == catalog["active_profile_id"]), None)
     if active:
         for k in ("base_url", "api_key", "model", "allow_local", "timeout_s"):
             cfg[k] = active[k]
+    for k in ("digest_chars", "ocr_pages"):     # 成本/耗时参数：全局，不随档案走
+        if k in a:
+            try:
+                cfg[k] = int(a[k])
+            except (TypeError, ValueError):
+                pass
     try:
         cfg["timeout_s"] = max(30, min(900, int(cfg["timeout_s"])))
     except (TypeError, ValueError):
