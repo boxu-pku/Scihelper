@@ -2,11 +2,28 @@
 import { computed, ref, watch } from "vue"
 import PaperCard from "../components/PaperCard.vue"
 import { state, topicById, STATUS, setCardView } from "../store"
+import { apiGet } from "../api"
+import { readerHref } from "../openPaper"
 
 const topic = computed(() => topicById(state.route.id))
 const sort = ref(localStorage.getItem("lit-sort") || "default")
 const statusF = ref("")
 const tagF = ref("")
+const crossref = ref([])
+
+async function loadCrossref(name) {
+  crossref.value = []
+  if (!name) return
+  try {
+    const d = await apiGet("/api/catalog/topic?name=" + encodeURIComponent(name))
+    crossref.value = d.crossref || []
+  } catch { crossref.value = [] }
+}
+watch(() => topic.value?.name, name => loadCrossref(name), { immediate: true })
+
+function openCrossref(c) {
+  location.hash = readerHref(c.rel)
+}
 const tagUniverse = computed(() => {
   const s = new Set()
   for (const p of topic.value?.papers || []) for (const t of p.tags || []) s.add(t)
@@ -71,6 +88,21 @@ watch(sort, v => localStorage.setItem("lit-sort", v))
       </table>
     </div>
     <div v-else class="empty-box">当前筛选下没有文献</div>
+
+    <section v-if="crossref.length" class="crossref-box">
+      <div class="crossref-head">
+        <h2>交叉引用（其它主题，不重复存放）</h2>
+        <span class="chip blue">{{ crossref.length }}</span>
+        <span class="muted small">同一篇文献只有一份文件，这里只是本主题的入口</span>
+      </div>
+      <div v-for="c in crossref" :key="c.id + c.rel" class="crossref-item" @click="openCrossref(c)">
+        <div class="crossref-main">
+          <span class="crossref-file">{{ c.file }}</span>
+          <span class="muted small">{{ [c.year, c.venue].filter(Boolean).join(" · ") }}</span>
+        </div>
+        <span class="chip">{{ c.from_topic }}</span>
+      </div>
+    </section>
   </div>
   <div v-else class="empty-box">主题不存在（左侧选择主题）</div>
 </template>
@@ -89,6 +121,17 @@ watch(sort, v => localStorage.setItem("lit-sort", v))
 .cards-area.grid > :deep(.paper-card) { min-width: 0; }   /* nowrap 标题不撑爆轨道 */
 .cards-area.list { display: flex; flex-direction: column; gap: 8px; }
 .table-view { width: 100%; border-collapse: collapse; overflow: hidden; }
+.crossref-box { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 14px; }
+.crossref-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.crossref-head h2 { font-size: 15px; font-weight: 600; }
+.crossref-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 10px; border-radius: var(--radius);
+  background: var(--bg-card); border: 1px solid var(--border); margin-bottom: 6px; cursor: pointer;
+}
+.crossref-item:hover { border-color: var(--primary); }
+.crossref-main { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.crossref-file { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table-view th {
   text-align: left; font-size: 12px; color: var(--text-3); font-weight: 600;
   padding: 9px 10px; border-bottom: 1px solid var(--border-strong);

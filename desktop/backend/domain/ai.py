@@ -297,6 +297,23 @@ def _match_topic(name: str, topics: list, hint: str) -> str:
 
 # ================================================================ 文件操作（主题文件夹侧）
 
+def _match_secondaries(raw, topics: list, primary: str) -> list:
+    """secondary_topics 归一：只留现有主题、去掉主主题、最多 3 个。"""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw[:8]:
+        name = str(item or "").strip()
+        hit = _match_topic(name, topics, "") if name else ""
+        if hit and hit != "_待分类" and hit != primary and hit not in out:
+            out.append(hit)
+    return out[:3]
+
+
 def _safe_md_name(name) -> str:
     """详解/内容文件名净化：只留 basename、去非法字符、强制 .md 后缀、限长。"""
     fn = os.path.basename(str(name or "").strip())
@@ -433,14 +450,18 @@ def _classify_prompt(e: dict, criteria: str, head_text: str) -> list:
             head_text,
             "",
             "## 输出要求",
-            '1. topic：只能从上面【】内的主题名中选一个；用户主题提示（hint）明确指向某主题时优先遵循；确实都不合适选 "_待分类"。',
-            "2. suggest_new_topic：若认为应新开主题，给出建议名（仅提示，不自动创建），否则空串。",
-            '3. pdf_name：按库内惯例「作者姓 年份 - 中文核心内容关键词」，中文关键词，不带 .pdf 后缀。',
-            "4. digest_name：配套详解文件名「作者_年份_中文短语详解」，不带 .md 后缀。",
-            '5. index_row：总索引「出处」列内容，格式：作者列表（可含机构），"英文原题"，期刊 卷, 页 (年份) · DOI: https://doi.org/…（题录缺失的项跳过，不要编造）。',
-            "6. reason：归类理由 1-2 句。",
+            '1. topic：主主题，只能从上面【】内的主题名中选一个；用户主题提示（hint）明确指向某主题时优先遵循；确实都不合适选 "_待分类"。',
+            "2. secondary_topics：这篇文献同时对该主题有用的其它主题名数组（0-3 个，必须来自上面【】）；"
+            "判断依据是论文内容与那些主题的收录判据直接相关，而不是泛泛相关。没有就给 []。"
+            "文件只会存一份在主主题，其它主题只登记交叉引用，不要复制文件。",
+            '3. suggest_new_topic：若认为应新开主题，给出建议名（仅提示，不自动创建），否则空串。',
+            '4. pdf_name：按库内惯例「作者姓 年份 - 中文核心内容关键词」，中文关键词，不带 .pdf 后缀。',
+            "5. digest_name：配套详解文件名「作者_年份_中文短语详解」，不带 .md 后缀。",
+            '6. index_row：总索引「出处」列内容，格式：作者列表（可含机构），"英文原题"，期刊 卷, 页 (年份) · DOI: https://doi.org/…（题录缺失的项跳过，不要编造）。',
+            "7. reason：归类理由 1-2 句；若给了 secondary_topics，用半句说明为什么也对它们有用。",
             "",
-            '只输出 JSON：{"topic": "...", "suggest_new_topic": "", "pdf_name": "...", "digest_name": "...", "reason": "...", "index_row": "..."}',
+            '只输出 JSON：{"topic": "...", "secondary_topics": [], "suggest_new_topic": "", '
+            '"pdf_name": "...", "digest_name": "...", "reason": "...", "index_row": "..."}',
         ])},
     ]
 
@@ -616,6 +637,26 @@ def _sort_one(e: dict, depth: str, criteria: str, job: dict) -> None:
         _append_topic_brief(topic, brief_md)
     _seed_refs(final_pdf, e)
     job["brief"] = bool(brief_md)   # 轻量归位没有加简介节——汇报里要如实说"待补"
+
+    # ⑤b 多主题归属：同一文件不复制，其它主题只登记交叉引用（2026-11-28）
+    secondaries = _match_secondaries(decision.get("secondary_topics"), topics, topic)
+    if secondaries:
+        try:
+            from backend.domain import catalog
+            catalog.scan()   # 登记刚归位的这个文件（哈希缓存，单文件开销）
+            rel = dest.relative_to(config.library_root()).as_posix()
+            paper_id = catalog.paper_id_of_rel(rel)
+            done = []
+            for t2 in secondaries:
+                if catalog.add_secondary(paper_id, t2, "见 " + topic):
+                    catalog.render_topic(t2)   # 目标主题的文末交叉引用块立刻可见
+                    done.append(t2)
+                else:
+                    job["notes"].append("「%s」已有该文献条目，未重复登记" % t2)
+            job["secondary"] = done
+            catalog.resync_topic(topic)   # 主主题：解析新追加的简介节
+        except Exception as err:   # 目录库异常不能把一次成功的梳理判失败
+            job["notes"].append("目录库登记失败（文献已归位）：%s" % err)
 
     # ⑥ 核销收件箱条目（PDF 已挪走，不再删文件）
     inbox.remove(e["id"], delete_file=False)
