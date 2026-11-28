@@ -88,9 +88,13 @@ async function del() {
 }
 
 async function runOne() {
-  if (!hasWatch.value) { say("先保存订阅，再检索"); return }
+  if (!hasWatch.value && !form.value.query.trim()) { say("先填检索式"); return }
   busy.value = "run"
   try {
+    // 先落盘当前编辑，避免「改了主题/检索式但没点保存就直接检索」跑到旧配置
+    const s = await apiPost("/api/literature/watch", form.value)
+    form.value = toForm(s.watch)
+    sel.value = s.watch.id
     const r = await apiPost("/api/literature/run", { id: form.value.id })
     say("✓ " + r.msg + (r.error ? `（部分源失败：${r.error}）` : ""))
     await loadOverview()
@@ -112,10 +116,14 @@ async function runAll() {
 }
 
 async function learn() {
-  if (!hasWatch.value) { say("先保存订阅，再分析范围"); return }
+  if (!form.value.query.trim()) { say("先填检索式"); return }
   busy.value = "learn"
   scope.value = null
   try {
+    // 未保存的新订阅先落盘，保证范围分析绑定的是当前编辑的主题
+    const s = await apiPost("/api/literature/watch", form.value)
+    form.value = toForm(s.watch)
+    sel.value = s.watch.id
     const r = await apiGet("/api/literature/scope?id=" + encodeURIComponent(form.value.id))
     scope.value = r
     posPick.value = []
@@ -293,7 +301,7 @@ onMounted(async () => {
 
           <div class="actions">
             <button class="primary" :disabled="!!busy" @click="save">{{ busy === "save" ? "保存中…" : "保存" }}</button>
-            <button :disabled="!!busy || !hasWatch" @click="runOne">{{ busy === "run" ? "检索中…" : "▶ 立即检索" }}</button>
+            <button :disabled="!!busy || !form.query.trim()" @click="runOne">{{ busy === "run" ? "检索中…" : "▶ 立即检索" }}</button>
             <button :disabled="!!busy || !hasWatch" @click="clearTerms">清空词约束</button>
             <span class="grow"></span>
             <button class="danger" :disabled="!!busy || !hasWatch" @click="del">删除</button>
@@ -303,7 +311,7 @@ onMounted(async () => {
         <div class="card scope">
           <div class="card-head">
             <span class="card-title">按文献库已有反馈定范围</span>
-            <button class="small" :disabled="!!busy || !hasWatch" @click="learn">
+            <button class="small" :disabled="!!busy || !form.query.trim()" @click="learn">
               {{ busy === "learn" ? "分析中…" : "🔍 分析库内范围" }}
             </button>
           </div>
