@@ -30,6 +30,8 @@ if ($LASTEXITCODE -ne 0) { throw "LLM 调用韧性测试失败（重试/档案�
 if ($LASTEXITCODE -ne 0) { throw "目录库回归测试失败（扫描/多主题链接/交叉引用渲染）" }
 & $Python -X utf8 (Join-Path $Desktop "_build\test_literature_scope.py")
 if ($LASTEXITCODE -ne 0) { throw "每日检索回归测试失败（订阅编辑/范围学习/已入库去重）" }
+& $Python -X utf8 (Join-Path $Desktop "_build\test_splash.py")
+if ($LASTEXITCODE -ne 0) { throw "启动提示窗回归测试失败（建窗/撤窗/转圈光标）" }
 
 $Index = Join-Path $Desktop "frontend_dist\index.html"
 $SourceFiles = @()

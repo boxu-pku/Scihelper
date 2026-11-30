@@ -18,9 +18,49 @@ from pathlib import Path
 import threading
 import time
 
+# 2026-11-30 用户需求：双击后鼠标要有"转圈等待"，别让人觉得没点上。
+# 必须在 uvicorn / backend.main / pywebview 这些重导入之前就把提示窗挂出来——
+# 本机从进程启动到主窗口可见要 3–6 s，这段空窗期就是用户说的"启动慢"。
+_SPLASH = None
+if "--headless" not in sys.argv and "--float" not in sys.argv:
+    try:
+        from backend import splash as _splash
+
+        _SPLASH = _splash
+        _splash.start()
+    except Exception:
+        _SPLASH = None
+
+
+def _close_splash() -> None:
+    """主窗口就绪（或启动失败/重复启动退场）时收掉提示窗；可重复调用。"""
+    if _SPLASH is not None:
+        try:
+            _SPLASH.close()
+        except Exception:
+            pass
+
+
+_T0 = time.time()
+
+
+def _trace(msg: str) -> None:
+    """启动耗时分段打点：LITLIB_STARTUP_TRACE=1 时写 %TEMP%\\litlib_startup.log。"""
+    if not os.environ.get("LITLIB_STARTUP_TRACE"):
+        return
+    try:
+        path = os.path.join(os.environ.get("TEMP", "."), "litlib_startup.log")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("%6.2f s  %s\n" % (time.time() - _T0, msg))
+    except Exception:
+        pass
+
+
 import uvicorn
 
 from backend import config, platform
+
+_trace("启动器模块导入完成（splash 已请求）")
 
 
 def _log(message: str, *, error: bool = False) -> None:
@@ -67,6 +107,7 @@ def _ensure_library(*, headless: bool = False) -> Path:
         if headless:
             raise RuntimeError(str(exc)) from exc
     while True:
+        _close_splash()          # 首启引导是模态框，提示窗得先让位
         choice = platform.ask_library_choice()
         if choice == "cancel":
             raise SystemExit(0)
@@ -179,7 +220,7 @@ def _probe_desktop(host: str, port: int) -> bool:
     import http.client
     import json
     try:
-        c = http.client.HTTPConnection(host, port, timeout=2)
+        c = http.client.HTTPConnection(host, port, timeout=0.4)
         c.request("GET", "/health")
         d = json.loads(c.getresponse().read())
         return d.get("app") == "desktop"
@@ -191,7 +232,7 @@ def _port_in_use(port: int, host: str = "127.0.0.1") -> bool:
     """端口上有没有人在 LISTEN（不关心是谁）。"""
     import socket
     try:
-        with socket.create_connection((host, port), timeout=1):
+        with socket.create_connection((host, port), timeout=0.4):
             return True
     except OSError:
         return False
@@ -583,6 +624,7 @@ def main() -> None:
         lib = _ensure_library(headless=args.headless)
     except Exception as e:
         _log("[launcher] 错误: %s" % e, error=True)
+        _close_splash()
         _alert("科研通启动失败：\n\n%s" % e)
         raise SystemExit(1)
 
@@ -612,6 +654,7 @@ def main() -> None:
     # 正常桌面重复启动先激活旧窗口，不再初始化一份后端和触发端口绑定错误。
     if not args.float and not args.headless:
         if _probe_desktop(host, port):
+            _close_splash()
             if _activate_running(host, port):
                 return
             _startup_note("service alive but window not attached; aborting duplicate start")
@@ -628,12 +671,14 @@ def main() -> None:
                               % (port, pid, _is_our_process(pid)))
 
     _log("[launcher] 库根: %s" % lib)
+    _trace("库根就绪，准备起服务")
 
     if args.float:   # 悬浮小窗：不走主窗口/二次启动置顶逻辑
         _run_float(host, port)
         return
 
     server = _create_server(host, port)
+    _trace("backend.main 导入 + uvicorn 配置完成")
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     # bind 失败（端口被占/重复启动）时 uvicorn 线程会直接退出——给等待循环加失败出口，
@@ -643,12 +688,14 @@ def main() -> None:
         if not t.is_alive():
             if _activate_running(host, port):
                 raise SystemExit(0)   # 已把现有窗口带到前台，本次启动静默退场
+            _close_splash()
             _alert("科研通启动失败：端口 %d 被其他程序占用。\n\n"
                    "可换端口启动：命令行加 --port 8791" % port)
             raise SystemExit("[launcher] 服务启动失败：端口 %d 被占用（试试 --port 换端口）" % port)
         time.sleep(0.05)
 
     url = "http://%s:%d/" % (host, port)
+    _trace("uvicorn 已监听 " + url)
     if args.headless:
         _log("[launcher] headless 模式: %s" % url)
         try:
@@ -663,7 +710,10 @@ def main() -> None:
     # --browser 走 Edge --app 应用窗口（带 ?app=1 心跳看门狗，关窗数秒后自动退出）作备选。
     use_webview = "--webview" in sys.argv or "--browser" not in sys.argv
     if use_webview:
+        _trace("开始 import webview")
         import webview
+
+        _trace("webview 导入完成，准备建窗")
         ui = config.ui_cfg()
         main_title = str(ui.get("title", "科研通"))
         state = {"tray": None, "quitting": False, "hiding": False, "hide_tip_shown": False}
@@ -790,6 +840,15 @@ def main() -> None:
 
             window.events.closing += _on_closing
             window.events.closed += lambda: setattr(server, "should_exit", True)
+            # 页面 DOM 就绪 → 撤掉启动提示窗（用户看到的就是真界面，不是白框）
+            try:
+                def _on_loaded():
+                    _trace("页面 loaded，撤 splash")
+                    _close_splash()
+
+                window.events.loaded += _on_loaded
+            except Exception:
+                pass
             # 任务栏/Dock 图标：独立 AppUserModelID（Windows）+ start(icon=) 窗口图标
             platform.set_app_id("ReKang.LitLib")
 
@@ -801,6 +860,11 @@ def main() -> None:
                 pass
 
             def _after_start():
+                _trace("webview.start 回调（窗口已创建）")
+                # 兜底：loaded 事件万一不触发（页面异常/事件名变动），2.5 s 后也收窗，
+                # 不让提示窗压在真界面上面。
+                if _SPLASH is not None:
+                    threading.Timer(2.5, _close_splash).start()
                 try:
                     time.sleep(0.4)
                     from backend import tray as tray_mod
@@ -848,6 +912,7 @@ def main() -> None:
 
     # 软件窗口标记 ?app=1：前端据此启用心跳看门狗（点 ✕ 即完全退出）
     _log("[launcher] 应用窗口回退（平台抽象）")
+    _close_splash()
     platform.open_browser_window(url + "/?app=1")
     try:
         while t.is_alive():
