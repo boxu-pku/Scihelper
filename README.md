@@ -70,6 +70,15 @@ powershell -ExecutionPolicy Bypass -File _build\build_installer.ps1
 # -SkipFrontend 可跳过前端构建（前端没改时）
 ```
 
+**发版**（构建 → 打 tag → 建 GitHub Release → 上传安装包与 SHA256SUMS）
+
+```powershell
+cd desktop
+powershell -ExecutionPolicy Bypass -File _build\release.ps1
+# 先改版本号：backend\main.py 的 version 与 _build\litlib.iss 的 MyAppVersion，两处必须一致
+# -DryRun 只做检查不发版；-SkipBuild 复用现有安装包；-Draft 建草稿；-NotesFile 用现成说明
+```
+
 **老版网页版**（零第三方依赖，仅标准库，端口 8765–8780）
 
 ```powershell
