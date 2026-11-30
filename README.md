@@ -8,7 +8,7 @@
 
 ## 它是什么
 
-做高压 / 冲击 / 动加载这类研究，文献是几千个 PDF 加一堆笔记，散在目录里。科研通把 `D:\Re-Kang\研究文献库` 这种目录直接渲染成仪表盘：
+做高压 / 冲击 / 动加载这类研究，文献是几千个 PDF 加一堆笔记，散在目录里。科研通把 `D:\我的文献库` 这种目录直接渲染成仪表盘：
 
 - 每个 PDF 一张卡片，星级、状态、优先级、标签一点就改；
 - 全文搜索同时覆盖日报、详解、简介、我的笔记和 **PDF 正文**，一篇论文的多处命中合并成一张卡；
@@ -92,7 +92,7 @@ python webapp\app.py
 desktop/        科研通桌面版：backend(FastAPI) + frontend(Vue3) + _build(PyInstaller/Inno) + manual(用户手册)
 webapp/         老版网页版：stdlib http.server + static 前端资产，冻结维护
 docs/           设计文档、升级方案、网页版使用说明
-data/           运行期题录数据（refs.json、citedoi.json），桌面版与网页版共用
+data/           运行期题录数据（refs.json、citedoi.json），本机生成、不进版本库（.gitignore）
 .github/        CI
 ```
 

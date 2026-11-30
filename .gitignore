@@ -21,3 +21,7 @@ desktop/.venv-build/
 desktop/_build/work*/
 desktop/build/
 desktop/dist/
+
+# 题录数据不入库（2026-11-30）：含本人文献库题录，公开仓库不再跟踪
+data/refs.json
+data/citedoi.json
