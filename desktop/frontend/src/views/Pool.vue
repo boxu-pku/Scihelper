@@ -10,6 +10,7 @@ const themeF = ref("")
 const sort = ref("date")
 const msg = ref("")
 const busy = ref("")
+const cnBusy = ref(false)
 
 async function fetchPool() {
   const d = await apiGet("/api/pool")
@@ -115,6 +116,21 @@ async function unarchiveAll() {
     msg.value = "撤销失败：" + (err.message || "未知原因")
   }
 }
+// 2026-11-30：池里缺中文标题的老条目一次性补译（AI 不可用就如实报 0 条，池不动）
+async function fillCn() {
+  if (cnBusy.value) return
+  cnBusy.value = true
+  msg.value = "正在把缺中文标题的条目译成中文…"
+  try {
+    const r = await apiPost("/api/pool", { fill_cn: true })
+    msg.value = `补上 ${r.translated || 0} 条中文标题（还缺 ${r.left || 0} 条，已改 ${r.updated || 0} 条）`
+    await fetchPool()
+  } catch (err) {
+    msg.value = "补标题失败：" + (err.message || "未知原因")
+  } finally {
+    cnBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -139,6 +155,10 @@ async function unarchiveAll() {
         </select>
       </label>
       <span class="muted small">当前 {{ list.length }} 条</span>
+      <button class="small ghost" style="margin-left:auto" :disabled="cnBusy" @click="fillCn"
+              title="把还没有中文标题的池条目批量译成中文（英文原文仍保留，鼠标悬停/次要行可核对）">
+        {{ cnBusy ? "翻译中…" : "🌐 补中文标题" }}
+      </button>
     </div>
     <div class="pool-tabs">
       <button v-for="[k, label, c] in tabs" :key="k" :class="{ small: true, primary: tab === k }"
@@ -158,7 +178,10 @@ async function unarchiveAll() {
     <div v-if="list.length" class="pool-list">
       <div v-for="e in list" :key="e.id" class="card pool-item">
         <div class="pi-head">
-          <a class="pi-title" :href="e.url || '#'" target="_blank" rel="noopener">{{ e.title }}</a>
+          <div class="pi-titles">
+            <a class="pi-title" :href="e.url || '#'" target="_blank" rel="noopener">{{ e.title_cn || e.title }}</a>
+            <div v-if="e.title_cn" class="pi-title-en">{{ e.title }}</div>
+          </div>
           <span v-if="e.theme" class="chip blue" title="按主题文件夹归类（自动）">{{ e.theme.replace(/^\d+_/, "") }}</span>
         </div>
         <div class="muted small pi-meta">{{ e.cite || "" }} · 检出于 {{ e.added || "" }}{{ e.doi ? " · DOI " + e.doi : "" }}</div>
@@ -199,7 +222,10 @@ async function unarchiveAll() {
 .pool-list { display: flex; flex-direction: column; gap: 10px; }
 .pool-item { padding: 13px 16px; }
 .pi-head { display: flex; align-items: baseline; gap: 8px; }
-.pi-title { font-weight: 600; font-size: 14px; color: var(--text); }
+.pi-titles { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pi-title { font-weight: 600; font-size: 14px; color: var(--text); word-break: break-word; }
+/* 中文标题打头、英文原文小字垫底（2026-11-30：用户要看中文一眼判相关） */
+.pi-title-en { font-size: 12px; color: var(--text-3); line-height: 1.35; word-break: break-word; }
 .pi-meta { margin-top: 2px; }
 .pi-note { margin-top: 4px; }
 .pi-comment { margin-top: 6px; font-size: 12.5px; background: var(--warn-soft); border-left: 3px solid var(--warn); border-radius: 6px; padding: 4px 10px; }

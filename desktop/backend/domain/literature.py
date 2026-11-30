@@ -748,6 +748,8 @@ def format_records(recs: list, *, head: str = "") -> str:
         if r.get("source") == "openalex" and r.get("topics"):
             bits.append("/".join(r["topics"][:1]))
         lines.append("[%d] %s" % (i, r.get("title") or "(无标题)"))
+        if r.get("title_cn"):          # 聊天里也先给中文，原文仍在上一行，别丢
+            lines.append("     中文：%s" % r["title_cn"])
         meta = " · ".join(bits)
         if r.get("authors"):
             meta = (r["authors"] + " ｜ " + meta) if meta else r["authors"]
@@ -785,6 +787,8 @@ def _to_pool_entry(r: dict, query: str = "", req: str = "") -> dict:
         bits.append("被引 %s" % r["cites"])
     e = {
         "title": str(r.get("title") or "")[:300],
+        # 中文标题只给眼睛用：池列表按它排序渲染，英文原文留在 title 里做去重/核验
+        "title_cn": str(r.get("title_cn") or "")[:200],
         "url": url,
         "doi": doi,
         "cite": " · ".join([b for b in bits if b])[:300],
@@ -812,6 +816,119 @@ def pool_add(records: list, query: str = "", req: str = "") -> int:
         return int(D.add_pool_entries(entries) or 0)
     except Exception:
         return 0          # 池写失败不该让整次检索崩掉，md 日志还在
+
+
+# ================================================================ 中文标题（2026-11-30）
+# 用户反馈：「文献池里全是英文的，我以前都是中文的，我一眼就能看出来是不是符合」。
+# 池条目的 title 必须保持英文原文（库内按标题去重、DOI 核验都用它），所以另存一份
+# title_cn 给眼睛用；界面上中文打头、英文小字垫底，两边都不丢。
+
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+_TITLE_MARK = re.compile(r"⟦\s*(\d+)\s*⟧")
+_TITLE_SYSTEM = (
+    "你是科研文献标题的翻译器。输入若干条英文论文标题，每条以 ⟦n⟧ 开头。\n"
+    "要求：1) 逐条译成简洁、术语准确的简体中文标题，一条一行，不要句号；\n"
+    "2) 数值、单位、公式符号、材料/装置/方法名保留原样；VISAR、EOS、DFT、Hugoniot、"
+    "EXAFS 等通行缩写直接留英文；\n"
+    "3) 不添加原文没有的信息，不加译注、不加『研究』『论文』这类凑字前缀；\n"
+    "4) 输出格式：每行 ⟦n⟧ 中文标题，与输入一一对应，不要任何其它文字。"
+)
+
+
+def has_cjk(text: str) -> bool:
+    return bool(_CJK.search(str(text or "")))
+
+
+def translate_titles(titles: list, batch: int = 12, timeout: float = 45.0) -> list:
+    """英文标题 → 简体中文标题；返回与入参等长的列表，翻不出来的位置是空串。
+
+    两条硬约束：AI 没配 / 额度不足 / 网络抽风都不能抛异常，池子照常入库（界面退回英文）；
+    已经是中文的标题直接跳过，不浪费 token。
+    """
+    src = [str(t or "").strip()[:300] for t in (titles or [])]
+    out = [""] * len(src)
+    todo = [i for i, t in enumerate(src) if t and not has_cjk(t)]
+    if not todo:
+        return out
+    try:
+        from backend.domain import ai as AI
+    except Exception:
+        return out
+    for k in range(0, len(todo), max(1, batch)):
+        chunk = todo[k:k + max(1, batch)]
+        payload = "\n\n".join("⟦%d⟧ %s" % (n + 1, src[i]) for n, i in enumerate(chunk))
+        try:
+            raw = AI.chat(
+                [{"role": "system", "content": _TITLE_SYSTEM},
+                 {"role": "user", "content": payload}],
+                max_tokens=min(3072, 160 * len(chunk) + 256),
+                temperature=0.2, thinking=False, require_complete=True, timeout=timeout)
+        except Exception:
+            continue
+        hits = [(m.start(), int(m.group(1))) for m in _TITLE_MARK.finditer(raw or "")]
+        for pos, (start, num) in enumerate(hits):
+            end = hits[pos + 1][0] if pos + 1 < len(hits) else len(raw)
+            body = _TITLE_MARK.sub("", raw[start:end]).strip().strip("*·-— ").strip()
+            if 1 <= num <= len(chunk) and body:
+                out[chunk[num - 1]] = body[:200]
+    return out
+
+
+def attach_titles_cn(records: list) -> int:
+    """给检索记录补 title_cn（就地改）；返回补上的条数。AI 拿不到就静默跳过。"""
+    need = [r for r in (records or [])
+            if isinstance(r, dict) and not r.get("title_cn") and not has_cjk(r.get("title"))]
+    if not need:
+        return 0
+    for r, cn in zip(need, translate_titles([r.get("title") for r in need])):
+        if cn:
+            r["title_cn"] = cn
+    return sum(1 for r in need if r.get("title_cn"))
+
+
+# 0.9.22 时代的残留：Crossref 标题解析曾拿到 list，落进池里变成 "['...']"
+_LIST_TITLE = re.compile(r"^\[\s*['\"](.+?)['\"]\s*\]$", re.S)
+
+
+def unwrap_list_title(text: str) -> str:
+    """把 "['Some Title']" 拆回 "Some Title"；不是这个形状就原样返回。"""
+    t = str(text or "").strip()
+    m = _LIST_TITLE.match(t)
+    return (m.group(1).strip() if m else t)[:300]
+
+
+def fill_missing_titles_cn(limit: int = 80) -> dict:
+    """回填池里缺中文标题的条目（老数据一次性补齐 / 池页「补中文标题」按钮）。
+
+    先修 "['...']" 这种列表残留，再按"同一英文标题只翻一次"批量翻译；
+    AI 没配或额度不足时返回条数 0，池不动。"""
+    from backend.domain import data as D
+    pool = D.load().get("pool", [])
+    fixes, need = {}, []
+    for e in pool:
+        pid = e.get("id")
+        title = str(e.get("title") or "")
+        fixed = unwrap_list_title(title)
+        if fixed != title:
+            fixes[pid] = {"title": fixed}
+            title = fixed
+        if not str(e.get("title_cn") or "").strip() and title and not has_cjk(title):
+            need.append((pid, title))
+    uniq: dict = {}
+    for pid, title in need:
+        uniq.setdefault(title, []).append(pid)
+    titles = list(uniq)[:max(1, int(limit or 1))]
+    done = 0
+    if titles:
+        for title, cn in zip(titles, translate_titles(titles)):
+            if not cn:
+                continue
+            done += 1
+            for pid in uniq[title]:
+                fixes.setdefault(pid, {})["title_cn"] = cn
+    updated = D.set_pool_titles(fixes) if fixes else 0
+    return {"missing": len(need), "translated": done, "updated": updated,
+            "left": max(0, len(need) - done)}
 
 
 _MUTE_MIN_BAD = 3         # 至少 3 条低相关才开始学「跑偏词」，避免个例误伤
@@ -1101,7 +1218,13 @@ def run_watch(w: dict, limit: int = None) -> dict:
     except Exception:      # 库不可读（还没建库）不影响检索本身
         lib_n, lib_sample = 0, []
     w["last_run"] = time.strftime("%Y-%m-%d %H:%M")
-    return {"watch": w, "records": uniq[:limit], "error": err, "muted": muted,
+    kept = uniq[:limit]
+    # 中文标题（2026-11-30）：只翻真正要进池/进报告的那几条，AI 不可用就整段跳过
+    try:
+        attach_titles_cn(kept)
+    except Exception:
+        pass
+    return {"watch": w, "records": kept, "error": err, "muted": muted,
             "in_library": lib_n, "in_library_sample": lib_sample}
 
 
@@ -1213,7 +1336,10 @@ def _render_watch_section(r: dict) -> list:
         cite = ("被引 %s" % x["cites"]) if x.get("cites") else ""
         meta = " · ".join([b for b in (str(x.get("year") or ""), _venue(x),
                                        cite, src) if b])
-        lines.append("%d. **%s**" % (i, x.get("title") or ""))
+        cn = x.get("title_cn") or ""
+        lines.append("%d. **%s**" % (i, cn or x.get("title") or ""))
+        if cn and x.get("title"):       # 中文打头、英文原文垫一行，方便核对是不是同一篇
+            lines.append("   %s" % x["title"])
         if meta:
             lines.append("   %s" % meta)
         if x.get("authors"):

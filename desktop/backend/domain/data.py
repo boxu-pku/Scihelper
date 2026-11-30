@@ -515,6 +515,34 @@ def add_pool_entries(entries):
         return added
 
 
+def set_pool_titles(pairs):
+    """批量回填池条目标题（2026-11-30 中文标题）：pairs = {id: {"title"/"title_cn": 值}}。
+
+    只动标题字段，不碰 rele / status / file / comment；一次读写落盘。
+    返回真正改动的条数。"""
+    n = 0
+    with _lock:
+        doc = load()
+        for e in doc.get("pool", []):
+            patch = pairs.get(e.get("id"))
+            if not patch:
+                continue
+            changed = False
+            for key in ("title", "title_cn"):
+                if key not in patch:
+                    continue
+                val = str(patch.get(key) or "").strip()[:300 if key == "title" else 200]
+                if str(e.get(key) or "") != val:
+                    e[key] = val
+                    changed = True
+            if changed:
+                e["updated"] = _now()
+                n += 1
+        if n:
+            _save_locked(doc)
+    return n
+
+
 def update_pool_entry(pid, patch):
     """用户反馈：relevance（相关度 1–5）；status 仅内部核销用。
     2026-08-28 issue 12:54：flag_doi=true 标记"DOI/链接错误待核查"，次日每日任务核实修正。"""

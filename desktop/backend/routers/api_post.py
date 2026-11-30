@@ -113,6 +113,13 @@ async def api_pool_post(request: Request):
         if isinstance(body.get("add"), list):
             data.add_pool_entries(body["add"])
             return lit_json({"ok": True})
+        # 2026-11-30：池里补齐中文标题（老条目一次性回填；AI 不可用时如实返回 0 条）
+        if body.get("fill_cn"):
+            from backend.domain import literature
+            res = await run_in_threadpool(literature.fill_missing_titles_cn,
+                                          int(body.get("limit") or 80))
+            res["ok"] = True
+            return lit_json(res)
         pid = str(body.get("id") or "")
         if not pid:
             raise ValueError("缺少 id 参数")

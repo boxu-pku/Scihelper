@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from backend import config
 from backend.routers import api_get, api_post, files, tasks, topics, inbox, rn, ai, reader, catalog, literature
 
-app = FastAPI(title="科研通", version="0.9.24")
+app = FastAPI(title="科研通", version="0.9.25")
 
 app.include_router(api_get.router)
 app.include_router(api_post.router)

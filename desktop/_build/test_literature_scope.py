@@ -170,5 +170,47 @@ class DailyWatchTest(unittest.TestCase):
         self.assertIn("本次共 1 条候选", text)
 
 
+class TitleCnTest(unittest.TestCase):
+    """0.9.25：池条目中文标题（英文原文必须留着，中文只给眼睛看）。"""
+
+    def test_translate_parses_markers(self):
+        fake = "⟦1⟧ 冲击压缩下 NiO 的状态方程\n\n⟦2⟧ 巨行星与褐矮星内部的材料性质"
+        with mock.patch("backend.domain.ai.chat", return_value=fake):
+            out = literature.translate_titles(
+                ["Equation of state of NiO studied by shock compression",
+                 "Material properties for the interiors of massive giant planets"])
+        self.assertEqual(out[0], "冲击压缩下 NiO 的状态方程")
+        self.assertIn("褐矮星", out[1])
+
+    def test_translate_survives_failure_and_skips_chinese(self):
+        with mock.patch("backend.domain.ai.chat", side_effect=RuntimeError("额度不足")):
+            out = literature.translate_titles(["English title here", "Another English one"])
+        self.assertEqual(out, ["", ""])            # 失败只返回空串，绝不抛
+        with mock.patch("backend.domain.ai.chat") as m:
+            out = literature.translate_titles(["金刚石冲击熔化"])
+        m.assert_not_called()                      # 已是中文不再花 token
+        self.assertEqual(out, [""])
+
+    def test_pool_entry_keeps_both_titles(self):
+        e = literature._to_pool_entry({"title": "Equation of state of NiO",
+                                       "doi": "10.1000/nio", "title_cn": "NiO 的状态方程"})
+        self.assertEqual(e["title"], "Equation of state of NiO")   # 去重/核验靠它
+        self.assertEqual(e["title_cn"], "NiO 的状态方程")
+
+    def test_report_puts_chinese_first(self):
+        rec = {"title": "Equation of state of NiO", "title_cn": "NiO 的状态方程",
+               "source": "crossref", "year": 2026}
+        lines = literature._render_watch_section(
+            {"watch": {"name": "甲", "query": "q", "days": 7}, "records": [rec],
+             "error": "", "muted": [], "in_library": 0})
+        self.assertEqual(lines[1], "1. **NiO 的状态方程**")
+        self.assertEqual(lines[2], "   Equation of state of NiO")   # 英文原文垫底可核对
+
+    def test_unwrap_list_title(self):
+        self.assertEqual(literature.unwrap_list_title("['A title']"), "A title")
+        self.assertEqual(literature.unwrap_list_title('["B title"]'), "B title")
+        self.assertEqual(literature.unwrap_list_title("Plain title"), "Plain title")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
