@@ -132,7 +132,10 @@ def api_literature_daily(force: bool = False):
 
 
 # 老版静态目录（老 app.js 原样指向新后端做全功能回归验收；正式前端为 frontend_dist）
-_legacy_static = config.app_root() / "static"
+# 2026-11-30：网页版整体挪进 webapp/，静态资源随之；打包产物不含 static，此处仅 dev 生效。
+_legacy_static = config.app_root() / "webapp" / "static"
+if not (_legacy_static / "index.html").is_file():
+    _legacy_static = config.app_root() / "static"
 if (_legacy_static / "index.html").is_file():
     app.mount("/static", StaticFiles(directory=_legacy_static, html=True), name="legacy_static")
 

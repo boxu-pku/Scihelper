@@ -13,9 +13,10 @@ import os
 import re
 from datetime import datetime
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-LIB_ROOT = os.path.dirname(APP_DIR) + os.sep
-EXPORT_DIR = os.path.join(APP_DIR, "导出")
+APP_DIR = os.path.dirname(os.path.abspath(__file__))   # webapp/
+REPO_ROOT = os.path.dirname(APP_DIR)                 # 仓库根（文献库浏览器/）
+LIB_ROOT = os.path.dirname(REPO_ROOT) + os.sep       # 研究文献库\
+EXPORT_DIR = os.path.join(REPO_ROOT, "导出")
 
 CSL_TYPE = {  # refs 类型 → CSL type（当前一一对应，留映射位以备扩展）
     "article-journal": "article-journal", "thesis": "thesis", "report": "report",

@@ -13,7 +13,9 @@ import re
 import threading
 from datetime import datetime
 
-LIB_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep  # 研究文献库\
+APP_DIR = os.path.dirname(os.path.abspath(__file__))    # webapp/
+REPO_ROOT = os.path.dirname(APP_DIR)                    # 仓库根（文献库浏览器/）
+LIB_ROOT = os.path.dirname(REPO_ROOT) + os.sep          # 研究文献库\
 PDF_DIR = os.path.join(LIB_ROOT, "文献PDF")
 REPORT_DIR = os.path.join(LIB_ROOT, "文献日报")
 PHD_DIR = os.path.join(LIB_ROOT, "PHD_thesis")

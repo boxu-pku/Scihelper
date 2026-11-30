@@ -17,8 +17,9 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-LIB_ROOT = os.path.dirname(APP_DIR) + os.sep
+APP_DIR = os.path.dirname(os.path.abspath(__file__))   # webapp/
+REPO_ROOT = os.path.dirname(APP_DIR)                 # 仓库根（文献库浏览器/）
+LIB_ROOT = os.path.dirname(REPO_ROOT) + os.sep       # 研究文献库\
 JOURNAL_DIR = os.path.join(LIB_ROOT, "探索笔记")
 ATTACH_DIR = os.path.join(JOURNAL_DIR, "附件")     # 截图落盘（第二批）
 TRASH_DIR = os.path.join(JOURNAL_DIR, "回收站")    # 页面删除先进回收站（第二批）

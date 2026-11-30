@@ -7,8 +7,9 @@
 import os
 import threading
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(APP_DIR, "data")
+APP_DIR = os.path.dirname(os.path.abspath(__file__))   # webapp/
+REPO_ROOT = os.path.dirname(APP_DIR)                 # 仓库根（文献库浏览器/）
+DATA_DIR = os.path.join(REPO_ROOT, "data")
 USERDATA = os.path.join(DATA_DIR, "userdata.json")
 KEEP = 5
 

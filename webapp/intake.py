@@ -13,8 +13,9 @@ import base64
 import os
 import re
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-LIB_ROOT = os.path.dirname(APP_DIR) + os.sep
+APP_DIR = os.path.dirname(os.path.abspath(__file__))   # webapp/
+REPO_ROOT = os.path.dirname(APP_DIR)                 # 仓库根（文献库浏览器/）
+LIB_ROOT = os.path.dirname(REPO_ROOT) + os.sep       # 研究文献库\
 PDF_DIR = os.path.join(LIB_ROOT, "文献PDF")
 INBOX = os.path.join(PDF_DIR, "_待分类")
 MAX_MB = 80

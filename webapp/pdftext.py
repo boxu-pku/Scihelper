@@ -15,9 +15,10 @@ import re
 import threading
 from datetime import datetime
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-LIB_ROOT = os.path.dirname(APP_DIR) + os.sep
-DATA_DIR = os.path.join(APP_DIR, "data")
+APP_DIR = os.path.dirname(os.path.abspath(__file__))   # webapp/
+REPO_ROOT = os.path.dirname(APP_DIR)                 # 仓库根（文献库浏览器/）
+LIB_ROOT = os.path.dirname(REPO_ROOT) + os.sep       # 研究文献库\
+DATA_DIR = os.path.join(REPO_ROOT, "data")
 CACHE_DIR = os.path.join(DATA_DIR, "pdftext")
 
 _lock = threading.RLock()
